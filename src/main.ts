@@ -1,3 +1,7 @@
+import { renderMasterKnob as projectMasterKnob } from "./ui/daw-panel";
+import { setLibraryOpen as closeProjectLibrary } from "./ui/library";
+import { setMachineBrowserOpen as closeProjectMachineBrowser } from "./ui/machine-browser";
+import { exportDrumMidi as exportProjectDrumMidi } from "./ui/drum-export";
 /**
  * SY-1 Main Entry Point
  */
@@ -7,6 +11,9 @@ import { getAnalogState } from "./engine/analog";
 import "./ui/skins.css";
 import "./ui/keyboard.css";
 import "./ui/studio.css";
+import "./ui/yazd-design.css";
+import "./ui/tehran-design.css";
+import "./ui/bushehr-design.css";
 import { installAudioUnlock } from "./engine/bus";
 import { DRUM_NOTES, DRUM_VOICES, stopDrums } from "./engine/drums";
 import { applySkin } from "./ui/skins";
@@ -191,23 +198,23 @@ function initApp(): void {
           return getDrumLabelsForTrack(ft.machineId, ft.patch, ft.presetId)[v];
         }
       });
-      setMidiInputInterceptor((cmd, d1, d2, ch) => {
+      setMidiInputInterceptor((cmd, d1, d2, ch, receivedAtMs) => {
         if (cmd === 0x90) {
-          if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch);
-          else studioEngine.liveNoteOff(d1, ch);
+          if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch, receivedAtMs);
+          else studioEngine.liveNoteOff(d1, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0x80) {
-          studioEngine.liveNoteOff(d1, ch);
+          studioEngine.liveNoteOff(d1, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0xe0) {
           const val14 = (d2 << 7) | d1;
-          studioEngine.livePitchBend((val14 - 8192) / 8192, ch);
+          studioEngine.livePitchBend((val14 - 8192) / 8192, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0xb0 && (d1 === 64 || d1 === 1)) {
-          studioEngine.liveCC(d1, d2, ch);
+          studioEngine.liveCC(d1, d2, ch, receivedAtMs);
           return true;
         }
         return false;
@@ -222,12 +229,13 @@ function initApp(): void {
       setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording.captureController(cmd,d1,d2,ch));
       setKeyboardTarget(null);
       hideStudioPanel();
+      applySkin(getMachine().skin);
       renderPanel();
       syncArpButton();
       fitPanel();
     };
 
-    initStudioPanel({ onClose: exitStudioMode });
+    initStudioPanel({onClose:exitStudioMode,instrumentHeader:()=>({output:projectMasterKnob(),connections:""}),closeInstrumentMenus:()=>{closeProjectLibrary(false);closeProjectMachineBrowser(false);},exportInstrumentPattern:()=>exportProjectDrumMidi(false)});
     setStudioOpenHandler(enterStudioMode);
     const readyHydrate = hydrateStudioFromStorage();
     synthRecording = initSynthRecording(studioEngine, { ready: readyHydrate, openStudio: enterStudioMode, autosave: scheduleAutosave, save: saveStudioProjectNow });
