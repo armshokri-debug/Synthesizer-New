@@ -191,23 +191,23 @@ function initApp(): void {
           return getDrumLabelsForTrack(ft.machineId, ft.patch, ft.presetId)[v];
         }
       });
-      setMidiInputInterceptor((cmd, d1, d2, ch) => {
+      setMidiInputInterceptor((cmd, d1, d2, ch, receivedAtMs) => {
         if (cmd === 0x90) {
-          if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch);
-          else studioEngine.liveNoteOff(d1, ch);
+          if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch, receivedAtMs);
+          else studioEngine.liveNoteOff(d1, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0x80) {
-          studioEngine.liveNoteOff(d1, ch);
+          studioEngine.liveNoteOff(d1, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0xe0) {
           const val14 = (d2 << 7) | d1;
-          studioEngine.livePitchBend((val14 - 8192) / 8192, ch);
+          studioEngine.livePitchBend((val14 - 8192) / 8192, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0xb0 && (d1 === 64 || d1 === 1)) {
-          studioEngine.liveCC(d1, d2, ch);
+          studioEngine.liveCC(d1, d2, ch, receivedAtMs);
           return true;
         }
         return false;
