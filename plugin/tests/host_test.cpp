@@ -571,5 +571,32 @@ int main() {
     r.head.ppq = 0;
     check(r.render(4096, 32) > 0.001, "valid MIDI still sounds after malformed host position and unsupported SysEx");
   }
+  std::printf("Host automation timeline and stale echo regression\n");
+  {
+    Run r("sy1");
+    r.render(128, 32);
+    r.p.engine().takeOutgoing();
+    auto* macro = r.p.getParameters()[0];
+    macro->setValueNotifyingHost(0.25f);
+    r.render(32, 32);
+    auto calls = r.p.engine().takeOutgoing();
+    check(std::none_of(calls.begin(), calls.end(), [](const auto& c){return c.first=="hostMacro";}),
+          "host automation is not applied to an earlier engine quantum");
+    macro->setValueNotifyingHost(0.5f);
+    r.render(256, 32);
+    calls = r.p.engine().takeOutgoing();
+    check(std::count_if(calls.begin(), calls.end(), [](const auto& c){return c.first=="hostMacro";}) == 2,
+          "host changes in successive quantum intervals preserve their order");
+    r.p.setMacroFromUi(0, 0.5f);
+    r.render(128,32);
+    r.p.engine().takeOutgoing();
+    macro->setValueNotifyingHost(0.75f);
+    r.render(256,32);
+    macro->setValueNotifyingHost(0.5f);
+    r.render(256,32);
+    calls=r.p.engine().takeOutgoing();
+    check(std::count_if(calls.begin(), calls.end(), [](const auto& c){return c.first=="hostMacro";}) == 2,
+          "same-value UI echo does not suppress a later host edit");
+  }
   return failures ? 1 : 0;
 }

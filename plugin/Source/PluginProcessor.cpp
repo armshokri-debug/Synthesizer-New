@@ -64,18 +64,71 @@ void SY1Processor::timerCallback() {
   }
 }
 
-/** Macros that moved since the last engine block go to the engine (slots 128..143 of the MIDI map).
- *  The first values seen are only remembered, so loading a project never moves a knob. */
-void SY1Processor::macrosToEngine() {
-  for (int i = 0; i < kMacros; i++) {
-    const float v = macros_[static_cast<size_t>(i)]->get();
-    float& last = lastMacro_[static_cast<size_t>(i)];
-    if (std::isnan(last)) { last = v; continue; }
-    if (std::fabs(v - last) < 1e-6f) continue;
+/** Host parameters are exposed by JUCE as callback-level values, not VST3
+ * sample-offset queues. Preserve each observed change at the host callback's
+ * sample boundary. The legacy engine applies it at the first quantum start
+ * at or after that boundary (never early). This is NOT sample-accurate ramps. */
+void SY1Processor::captureHostMacros(int64_t sample) {
+  MacroSnapshot snapshot;
+  snapshot.sample = sample;
+  for (size_t i = 0; i < kMacros; ++i) {
+    const float v = macros_[i]->get();
+    if (!std::isfinite(v)) continue;
+    const float echo = echo_[i].load(std::memory_order_acquire);
+    float& last = lastMacro_[i];
+    if (!std::isfinite(last)) { last = v; continue; }
+    const bool changed = std::fabs(v - last) >= 1e-6f;
+    if (!changed && std::fabs(v - echo) >= 1e-6f) continue;
+    // Consume a matching UI echo, including a same-value edit; do not leave
+    // it armed to swallow an unrelated later host automation value.
+    float expected = echo;
+    if (echo >= 0) echo_[i].compare_exchange_strong(expected, -1.0f, std::memory_order_acq_rel);
+    if (!changed) continue;
     last = v;
-    const float echo = echo_[static_cast<size_t>(i)].exchange(-1, std::memory_order_acq_rel);
-    if (std::fabs(v - echo) < 1e-6f) continue; // the engine already applied this player edit
-    engine_.hostCall("hostMacro", "[" + num(i) + ", " + num(v) + "]");
+    if (std::fabs(v - echo) < 1e-6f) continue;
+    snapshot.changed |= uint32_t{1} << i;
+    snapshot.values[i] = v;
+  }
+  if (!snapshot.changed) return;
+  // The queue covers more callbacks than can fit in the 128-sample horizon,
+  // even at a one-sample host block. Defensive saturation retains latest
+  // values without allocating or discarding unrelated slots.
+  if (macroCount_ == kMacroQueueCapacity) {
+    auto& tail = macroQueue_[(macroWrite_ + kMacroQueueCapacity - 1) % kMacroQueueCapacity];
+    for (size_t i = 0; i < kMacros; ++i)
+      if (snapshot.changed & (uint32_t{1} << i)) tail.values[i] = snapshot.values[i];
+    tail.changed |= snapshot.changed;
+    tail.sample = snapshot.sample;
+    return;
+  }
+  macroQueue_[macroWrite_] = snapshot;
+  macroWrite_ = (macroWrite_ + 1) % kMacroQueueCapacity;
+  ++macroCount_;
+}
+
+void SY1Processor::macrosToEngine(int64_t quantumStart) {
+  // Changes within one quantum are consolidated by slot: the legacy patch
+  // engine cannot represent their sub-quantum trajectory.
+  MacroSnapshot due;
+  while (macroCount_ && macroQueue_[macroRead_].sample <= quantumStart) {
+    const auto& next = macroQueue_[macroRead_];
+    for (size_t i = 0; i < kMacros; ++i)
+      if (next.changed & (uint32_t{1} << i)) due.values[i] = next.values[i];
+    due.changed |= next.changed;
+    macroRead_ = (macroRead_ + 1) % kMacroQueueCapacity;
+    --macroCount_;
+  }
+  for (size_t i = 0; i < kMacros; ++i)
+    if (due.changed & (uint32_t{1} << i))
+      engine_.hostCall("hostMacro", "[" + num(i) + ", " + num(due.values[i]) + "]");
+}
+
+void SY1Processor::resetMacroTimeline() {
+  macroRead_ = macroWrite_ = macroCount_ = 0;
+  for (size_t i = 0; i < kMacros; ++i) {
+    lastMacro_[i] = macros_[i]->get();
+    echo_[i].store(-1, std::memory_order_release);
+    feedback_[i].store(-1, std::memory_order_release);
   }
 }
 
@@ -116,7 +169,7 @@ void SY1Processor::prepareToPlay(double sampleRate, int) {
   pending_.reserve(kInputCapacity);
   outOrder_ = 0;
   hostPrepared_ = true;
-  for (size_t i = 0; i < kMacros; i++) lastMacro_[i] = macros_[i]->get();
+  resetMacroTimeline();
 }
 
 
@@ -194,6 +247,7 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
   if (!hostPrepared_ || !engine_.ready() || buffer.getNumChannels() < 2) { buffer.clear(); midi.clear(); return; }
   if (n <= 0) return;
   readPlayHead();
+  captureHostMacros(dawPos_);
   for (const auto meta : midi) {
     // The existing engine bridge supports only these three-byte channel messages.
     // Skip unsupported messages before constructing MidiMessage (SysEx may allocate).
@@ -214,7 +268,7 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
     outT0 = engine_.time();
     rendered = true;
     hostClockFor(q0);
-    macrosToEngine();
+    macrosToEngine(q0);
     size_t k = 0;
     for (; k < pending_.size() && pending_[k].t < q0 + wa::RQ; k++)
       handleMidi(pending_[k].m, std::max<int64_t>(0, pending_[k].t - q0) / rate_);
@@ -294,10 +348,8 @@ void SY1Processor::setStateInformation(const void* data, int sizeInBytes) {
       const float value = static_cast<float>(values[static_cast<int>(i)]);
       if (std::isfinite(value)) static_cast<juce::AudioProcessorParameter*>(macros_[i])->setValue(std::clamp(value, 0.0f, 1.0f));
     }
-    lastMacro_[i] = macros_[i]->get();
-    echo_[i].store(-1);
-    feedback_[i].store(-1);
   }
+  resetMacroTimeline();
   if (replaceLive) {
     pending_.clear();
     outPending_.clear();

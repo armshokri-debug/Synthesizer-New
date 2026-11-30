@@ -77,11 +77,18 @@ class SY1Processor : public juce::AudioProcessor, private juce::Timer {
   static constexpr int kMacros = 16;
   std::array<juce::AudioParameterFloat*, kMacros> macros_{};
   std::array<float, kMacros> lastMacro_ = [] { std::array<float, kMacros> a; a.fill(std::numeric_limits<float>::quiet_NaN()); return a; }();
+  // One timestamped snapshot per changed host callback; bounded by the 128-frame FIFO horizon.
+  struct MacroSnapshot { int64_t sample = 0; uint32_t changed = 0; std::array<float, kMacros> values{}; };
+  static constexpr size_t kMacroQueueCapacity = 256;
+  std::array<MacroSnapshot, kMacroQueueCapacity> macroQueue_{};
+  size_t macroRead_ = 0, macroWrite_ = 0, macroCount_ = 0;
   std::array<std::atomic<float>, kMacros> feedback_{};
   std::array<std::atomic<float>, kMacros> echo_{};
   std::array<bool, kMacros> gesturing_{};
   void timerCallback() override;
-  void macrosToEngine();
+  void captureHostMacros(int64_t sample);
+  void macrosToEngine(int64_t quantumStart);
+  void resetMacroTimeline();
   void readPlayHead();
   void hostClockFor(int64_t q0);
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // lets queued UI work see that the plugin is gone
