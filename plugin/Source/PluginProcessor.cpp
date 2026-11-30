@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 
 #include <BinaryData.h>
+#include <algorithm>
 
 #if !SY1_HEADLESS_TEST
  #include "PluginEditor.h"
@@ -97,11 +98,13 @@ void SY1Processor::prepareToPlay(double sampleRate, int) {
   // known before the block renders, so each one sounds at its exact sample. The DAW is told about
   // these 128 samples and moves the recorded audio back by them.
   setLatencySamples(wa::RQ);
-  if (!engine_.ready() || sampleRate != rate_) {
+  hostPrepared_ = false;
+  if (!std::isfinite(sampleRate) || sampleRate <= 0) return;
+  if (!engine_.ready() || sampleRate != rate_ || !pendingState_.empty()) {
     // (audio is not running during prepareToPlay, so the engine can be read here)
     if (pendingState_.empty() && engine_.ready()) engine_.saveState();
     const std::string state = !pendingState_.empty() ? pendingState_ : (engine_.ready() ? engine_.state() : std::string());
-    startEngine(sampleRate, state);
+    if (!startEngine(sampleRate, state)) return;
     pendingState_.clear();
   }
   lastBpm_ = -1;
@@ -109,8 +112,10 @@ void SY1Processor::prepareToPlay(double sampleRate, int) {
   dawPos_ = 0;
   pending_.clear();
   outPending_.clear();
-  outPending_.reserve(4096);
-  pending_.reserve(2048);
+  outPending_.reserve(kOutputCapacity);
+  pending_.reserve(kInputCapacity);
+  outOrder_ = 0;
+  hostPrepared_ = true;
   for (size_t i = 0; i < kMacros; i++) lastMacro_[i] = macros_[i]->get();
 }
 
@@ -131,11 +136,12 @@ void SY1Processor::readPlayHead() {
   if (!ph) return;
   const auto pos = ph->getPosition();
   if (!pos) return;
-  if (const auto bpm = pos->getBpm()) host_.bpm = *bpm;
+  if (const auto bpm = pos->getBpm(); bpm && std::isfinite(*bpm) && *bpm > 0 && *bpm <= 10000) host_.bpm = *bpm;
   host_.playing = pos->getIsPlaying();
-  if (const auto ppq = pos->getPpqPosition()) { host_.ppq = *ppq; host_.hasPpq = true; }
+  if (const auto ppq = pos->getPpqPosition(); ppq && std::isfinite(*ppq) && std::fabs(*ppq) < 1e9) { host_.ppq = *ppq; host_.hasPpq = true; }
   host_.looping = pos->getIsLooping();
-  if (const auto loop = pos->getLoopPoints()) { host_.loopStart = loop->ppqStart; host_.loopEnd = loop->ppqEnd; }
+  if (const auto loop = pos->getLoopPoints(); loop && std::isfinite(loop->ppqStart) && std::isfinite(loop->ppqEnd) && std::fabs(loop->ppqStart) < 1e9 && std::fabs(loop->ppqEnd) < 1e9) { host_.loopStart = loop->ppqStart; host_.loopEnd = loop->ppqEnd; }
+  else host_.looping = false;
 }
 
 /** Before the engine block that covers DAW samples [q0, q0 + 128): the DAW's tempo, Play/Stop and,
@@ -185,10 +191,17 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
   std::unique_lock<std::mutex> lock(lifecycle_, std::try_to_lock);
   if (!lock.owns_lock()) { buffer.clear(); midi.clear(); return; }
   const int n = buffer.getNumSamples();
-  if (!engine_.ready() || buffer.getNumChannels() < 2) { buffer.clear(); return; }
+  if (!hostPrepared_ || !engine_.ready() || buffer.getNumChannels() < 2) { buffer.clear(); midi.clear(); return; }
+  if (n <= 0) return;
   readPlayHead();
-  for (const auto meta : midi)
-    if (pending_.size() < 8192) pending_.push_back({dawPos_ + meta.samplePosition, meta.getMessage()});
+  for (const auto meta : midi) {
+    // The existing engine bridge supports only these three-byte channel messages.
+    // Skip unsupported messages before constructing MidiMessage (SysEx may allocate).
+    if (meta.numBytes != 3 || meta.samplePosition < 0 || meta.samplePosition >= n) continue;
+    const auto kind = meta.data[0] & 0xf0;
+    if (kind != 0x80 && kind != 0x90 && kind != 0xb0 && kind != 0xe0) continue;
+    if (pending_.size() < kInputCapacity) pending_.push_back({dawPos_ + meta.samplePosition, meta.getMessage()});
+  }
   float* L = buffer.getWritePointer(0);
   float* R = buffer.getWritePointer(1);
   double outBase = 0, outT0 = 0;
@@ -222,13 +235,18 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
       if (b0 == 0xb9 && b1 == 123) {
         outPending_.erase(std::remove_if(outPending_.begin(), outPending_.end(), [](const Pending& p) { return p.m.isNoteOn(); }), outPending_.end());
       }
-      if (outPending_.size() >= 4096) return;
+      if (outPending_.size() >= kOutputCapacity || !std::isfinite(t)) return;
       // (an event already in the past goes at the start of this buffer)
       const double at = std::max(static_cast<double>(dawPos_), outBase + (t - outT0) * rate_);
-      outPending_.push_back({static_cast<int64_t>(std::llround(at)), juce::MidiMessage(b0, b1, b2)});
+      if (at >= static_cast<double>(std::numeric_limits<int64_t>::max())) return;
+      outPending_.push_back({static_cast<int64_t>(std::llround(at)), juce::MidiMessage(b0, b1, b2), outOrder_++});
     });
   if (!outPending_.empty()) {
-    std::stable_sort(outPending_.begin(), outPending_.end(), [](const Pending& a, const Pending& b) { return a.t < b.t; });
+    // Explicit insertion order retains the previous stable ordering of simultaneous MIDI events.
+    // Unlike stable_sort, the usual introsort implementation needs no temporary heap buffer.
+    std::sort(outPending_.begin(), outPending_.end(), [](const Pending& a, const Pending& b) {
+      return a.t < b.t || (a.t == b.t && a.order < b.order);
+    });
     size_t k = 0;
     for (; k < outPending_.size() && outPending_[k].t < dawPos_ + n; k++)
       midi.addEvent(outPending_[k].m, static_cast<int>(std::clamp<int64_t>(outPending_[k].t - dawPos_, 0, n - 1)));
@@ -260,13 +278,17 @@ void SY1Processor::getStateInformation(juce::MemoryBlock& destData) {
 
 void SY1Processor::setStateInformation(const void* data, int sizeInBytes) {
   if (!data || sizeInBytes < 10) return;
-  std::lock_guard<std::mutex> lock(lifecycle_);
   juce::MemoryInputStream in(data, static_cast<size_t>(sizeInBytes), false);
   if (in.readString() != "SY1STATE1") return;
   const std::string s = in.readString().toStdString();
   const auto state = juce::JSON::parse(juce::String(s));
   if (!state.isObject()) return;
   const auto values = juce::JSON::parse(state.getProperty("sy1.host.macros", "").toString());
+  std::lock_guard<std::mutex> lock(lifecycle_);
+  // Validate/construct the replacement first. Failed recall must not mutate
+  // macro values or clear the previous working engine and its pending events.
+  const bool replaceLive = hostPrepared_ && rate_ > 0;
+  if (replaceLive && !startEngine(rate_, s)) return;
   for (size_t i = 0; i < kMacros; i++) {
     if (values.isArray() && values.size() == kMacros && (values[static_cast<int>(i)].isDouble() || values[static_cast<int>(i)].isInt())) {
       const float value = static_cast<float>(values[static_cast<int>(i)]);
@@ -276,16 +298,14 @@ void SY1Processor::setStateInformation(const void* data, int sizeInBytes) {
     echo_[i].store(-1);
     feedback_[i].store(-1);
   }
-  if (rate_ > 0) {
-    suspendProcessing(true);
-    startEngine(rate_, s);
+  if (replaceLive) {
     pending_.clear();
     outPending_.clear();
+    outOrder_ = 0;
     // the new engine has not heard the DAW's tempo or Play state yet: send them again at the next block
     lastBpm_ = -1;
     wasPlaying_ = false;
     uiPlaying_.store(false, std::memory_order_relaxed);
-    suspendProcessing(false);
     // the window is rebuilt on the message thread (hosts may load a state from any thread)
     std::weak_ptr<int> alive = alive_;
     juce::MessageManager::callAsync([this, alive] {

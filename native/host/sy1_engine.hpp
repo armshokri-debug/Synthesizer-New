@@ -30,21 +30,29 @@ class Sy1Engine {
   }
   /** Build the engine. storageJson: the saved plugin state ("" = fresh). */
   bool init(double sampleRate, const std::string& shimJs, const std::string& engineJs, const std::string& storageJson, std::string& err) {
-    {  // calls queued for the engine being replaced do not carry over
+    // Construct and validate away from the active runtime. On any failure,
+    // preserve the old runtime, its queued calls, audio FIFO and state snapshot.
+    auto next = std::make_unique<WaJs>(sampleRate);
+    err = next->eval(shimJs, "wa-shim.js");
+    if (!err.empty()) return false;
+    err = next->eval("__loadStorage(" + quote(storageJson) + ");", "<state>");
+    if (!err.empty()) return false;
+    err = next->eval(engineJs, "engine.js");
+    if (!err.empty()) return false;
+    err = next->eval("globalThis.__ctx = __makeCtx(); SY1E.initMachine(); SY1E.prepareAudio();", "<start>");
+    if (!err.empty()) return false;
+    auto snapshot = next->dumpStorage();
+    if (snapshot.empty()) { err = "Could not serialize initial engine state"; return false; }
+    {  // Lifecycle serialization is required by the caller.
       std::lock_guard<std::mutex> l(inMu_);
       in_.clear();
+      drainScratch_.clear();
+      js_ = std::move(next);
     }
-    js_ = std::make_unique<WaJs>(sampleRate);
-    err = js_->eval(shimJs, "wa-shim.js");
-    if (!err.empty()) return false;
-    err = js_->eval("__loadStorage(" + quote(storageJson) + ");", "<state>");
-    if (!err.empty()) return false;
-    err = js_->eval(engineJs, "engine.js");
-    if (!err.empty()) return false;
-    err = js_->eval("globalThis.__ctx = __makeCtx(); SY1E.initMachine(); SY1E.prepareAudio();", "<start>");
-    if (!err.empty()) return false;
-    fifoPos_ = wa::RQ;  // first sample renders a block
-    saveState();
+    fifoPos_ = wa::RQ;
+    blocks_ = 0;
+    quiet_ = 0;
+    states_.publish(std::move(snapshot));
     return true;
   }
   bool ready() const { return js_ != nullptr; }

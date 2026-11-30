@@ -36,6 +36,18 @@ int main() {
   assert(engine.init(48000, shim, bundle, "", error));
   const auto initial = engine.state();
   assert(!initial.empty());
+  // Failed init must preserve the previous runtime, queued controls and snapshot.
+  auto* priorRuntime = engine.js();
+  engine.post("setSynthParam", "[\"cutoff\",987]");
+  assert(!engine.init(48000, shim, "throw Error('replacement failure');", "", error));
+  assert(!error.empty() && engine.ready() && engine.js() == priorRuntime);
+  assert(engine.state() == initial);
+  float probeL[128], probeR[128];
+  engine.process(probeL, probeR, 128, [](int) {});
+  assert(engine.js()->evalString("String(SY1E.getSynthPatch().cutoff)") == "987");
+  sy1::Sy1Engine empty;
+  assert(!empty.init(48000, "throw Error('initial failure');", bundle, "", error));
+  assert(!empty.ready());
   // A stopped renderer returns its last state at the existing bounded timeout.
   assert(engine.freshState(0) == initial);
   std::atomic<unsigned> snapshots{0};

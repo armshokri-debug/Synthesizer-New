@@ -56,6 +56,7 @@ class SY1Processor : public juce::AudioProcessor, private juce::Timer {
   sy1::Sy1Engine engine_;
   std::mutex lifecycle_; // state replacement and rendering never use QuickJS concurrently
   double rate_ = 0;
+  bool hostPrepared_ = false; // protected by lifecycle_
   std::string pendingState_;
   std::mutex pendingStateMu_;
   juce::String error_;
@@ -67,7 +68,9 @@ class SY1Processor : public juce::AudioProcessor, private juce::Timer {
   // MIDI events waiting for their engine block, and the last drum step sent
   int64_t dawPos_ = 0;
   struct HostPos { bool playing = false, hasPpq = false, looping = false; double bpm = 0, ppq = 0, loopStart = 0, loopEnd = 0; } host_;
-  struct Pending { int64_t t; juce::MidiMessage m; };
+  static constexpr size_t kInputCapacity = 8192, kOutputCapacity = 4096;
+  struct Pending { int64_t t; juce::MidiMessage m; uint64_t order = 0; };
+  uint64_t outOrder_ = 0;
   std::vector<Pending> pending_;
   std::vector<Pending> outPending_;  // MIDI out waiting for its DAW block (drum hits)
   int64_t nextAllowed_ = 0;

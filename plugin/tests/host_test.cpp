@@ -551,5 +551,25 @@ int main() {
     check(identical, "every output sample matches with editor reads active, stalled and resumed");
   }
   std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
+  std::printf("Native host malformed input and zero-block regression\n");
+  {
+    Run r("sy1");
+    juce::AudioBuffer<float> empty(2, 0);
+    juce::MidiBuffer none;
+    r.p.processBlock(empty, none);
+    r.head.bpm = std::numeric_limits<double>::quiet_NaN();
+    r.head.ppq = std::numeric_limits<double>::infinity();
+    r.head.playing = true;
+    juce::AudioBuffer<float> audio(2, 32);
+    juce::MidiBuffer events;
+    const uint8_t payload[] = {1, 2, 3, 4, 5, 6};
+    events.addEvent(juce::MidiMessage::createSysExMessage(payload, sizeof(payload)), 0);
+    events.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0);
+    r.p.processBlock(audio, events);
+    r.head.playing = false;
+    r.head.bpm = 120;
+    r.head.ppq = 0;
+    check(r.render(4096, 32) > 0.001, "valid MIDI still sounds after malformed host position and unsupported SysEx");
+  }
   return failures ? 1 : 0;
 }
