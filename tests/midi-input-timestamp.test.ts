@@ -9,7 +9,7 @@ describe("Web MIDI input timestamp boundary", () => {
   });
   test("does not invent a timestamp when the input has none", () => {
     for (const timeStamp of [undefined, null, NaN, Infinity, -1, "42"]) {
-      expect(readMidiInputTimestamp({ timeStamp })).toBeUndefined();
+      expect(readMidiInputTimestamp({ timeStamp })).toBe(undefined);
     }
   });
 });
