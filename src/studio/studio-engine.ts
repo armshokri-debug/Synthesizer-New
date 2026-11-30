@@ -183,6 +183,8 @@ export interface ScheduledDispatchRecord {
 export interface StudioEngineOptions {
   /** Custom clock source (for deterministic non-browser testing). */
   clockNow?: () => number;
+  /** Paired performance-domain clock, used only with the deterministic audio clock. */
+  midiPerformanceNow?: () => number;
   /** Disable binding to global tempo listener (for isolated unit tests). */
   isolatedTempo?: boolean;
   /** Initial BPM when isolatedTempo is true. */
@@ -281,6 +283,7 @@ export class SY1StudioEngine {
   private maxLiveRamBytes: number = getLiveRecordingRamBudgetBytes();
 
   private clockNowOverride: (() => number) | null;
+  private midiPerformanceNowOverride: (() => number) | null;
   private isolatedTempo: boolean;
   private masterMeterBuf: Float32Array | null = null;
   private stateListeners = new Set<() => void>();
@@ -289,6 +292,7 @@ export class SY1StudioEngine {
 
   constructor(opts: StudioEngineOptions = {}) {
     this.clockNowOverride = opts.clockNow || null;
+    this.midiPerformanceNowOverride = this.clockNowOverride ? opts.midiPerformanceNow ?? null : null;
     this.isolatedTempo = !!opts.isolatedTempo;
     this.bpm = opts.initialBpm ?? getTempo();
     this.anchorBpm = this.bpm;
@@ -1410,11 +1414,13 @@ export class SY1StudioEngine {
   /** Keep live monitoring immediate; correct recorded arrival only inside a known epoch. */
   private resolveLiveCaptureTime(now: number, receivedAtMs?: number): number {
     if (!this.recording) return now;
-    const ctx = getAudioCtxIfAny();
-    const at = !this.clockNowOverride && ctx?.state === "running" &&
-      !this.pendingLoopWrap && this.recordingStartAt !== null &&
-      typeof performance !== "undefined"
-      ? estimateMidiCaptureTime(receivedAtMs, performance.now(), now,
+    const callbackAtMs = this.clockNowOverride
+      ? this.midiPerformanceNowOverride?.()
+      : getAudioCtxIfAny()?.state === "running" && typeof performance !== "undefined"
+        ? performance.now() : undefined;
+    const at = callbackAtMs !== undefined &&
+      !this.pendingLoopWrap && this.recordingStartAt !== null
+      ? estimateMidiCaptureTime(receivedAtMs, callbackAtMs, now,
           Math.max(this.anchorAudioTime, this.recordingStartAt, this.lastLiveCaptureAt))
       : now;
     this.lastLiveCaptureAt = at;
