@@ -1,4 +1,5 @@
 import { drumPatternMidi } from "./track-drum-patterns";
+import { estimateMidiCaptureTime } from "./midi-input-clock";
 import { LiveDrumSequence } from "./live-drum-sequence";
 import { arpStepBeats } from "./track-arpeggiator";
 /**
@@ -182,6 +183,8 @@ export interface ScheduledDispatchRecord {
 export interface StudioEngineOptions {
   /** Custom clock source (for deterministic non-browser testing). */
   clockNow?: () => number;
+  /** Paired performance-domain clock, used only with the deterministic audio clock. */
+  midiPerformanceNow?: () => number;
   /** Disable binding to global tempo listener (for isolated unit tests). */
   isolatedTempo?: boolean;
   /** Initial BPM when isolatedTempo is true. */
@@ -231,6 +234,7 @@ export class SY1StudioEngine {
   private countInEnd: number | null = null;
   // The capture boundary is not the moving transport anchor (which changes at loops).
   private recordingStartAt: number | null = null;
+  private lastLiveCaptureAt = 0;
   private pendingRecordingStart: ((at: number) => void) | null = null;
   // Standalone generated notes are heard directly. Avoid monitoring them a second
   // time through the MIDI lookahead on the same pass; later loop passes replay them.
@@ -279,6 +283,7 @@ export class SY1StudioEngine {
   private maxLiveRamBytes: number = getLiveRecordingRamBudgetBytes();
 
   private clockNowOverride: (() => number) | null;
+  private midiPerformanceNowOverride: (() => number) | null;
   private isolatedTempo: boolean;
   private masterMeterBuf: Float32Array | null = null;
   private stateListeners = new Set<() => void>();
@@ -287,6 +292,7 @@ export class SY1StudioEngine {
 
   constructor(opts: StudioEngineOptions = {}) {
     this.clockNowOverride = opts.clockNow || null;
+    this.midiPerformanceNowOverride = this.clockNowOverride ? opts.midiPerformanceNow ?? null : null;
     this.isolatedTempo = !!opts.isolatedTempo;
     this.bpm = opts.initialBpm ?? getTempo();
     this.anchorBpm = this.bpm;
@@ -926,6 +932,7 @@ export class SY1StudioEngine {
         track.beginRegionTake(total, track.armed ? this.recordingMode : "overdub");
       }
       this.recording = true;
+      this.lastLiveCaptureAt = 0;
       this.recordingStartAt = this.playing
         ? Math.max(this.nowAudioTime(), this.pendingLoopWrap ? -Infinity : this.anchorAudioTime) : null;
       this.performanceCaptureTimes = new WeakMap();
@@ -1404,7 +1411,31 @@ export class SY1StudioEngine {
     if (!running) this.stopLiveArpTimer();
   }
 
-  liveNoteOn(midi: number, velocity = 0.85, midiChannel = 0): void {
+  /** Keep live monitoring immediate; correct recorded arrival only inside a known epoch. */
+  private resolveLiveCaptureTime(now: number, receivedAtMs?: number): number {
+    if (!this.recording) return now;
+    const callbackAtMs = this.clockNowOverride
+      ? this.midiPerformanceNowOverride?.()
+      : getAudioCtxIfAny()?.state === "running" && typeof performance !== "undefined"
+        ? performance.now() : undefined;
+    // A short, valid arrival timestamp can prove that an event originated
+    // before Record/count-in ended even if its callback ran after the boundary.
+    // Monitor it immediately, but do not insert it into the recorded take.
+    if (callbackAtMs !== undefined && !this.pendingLoopWrap &&
+        this.recordingStartAt !== null && now >= this.recordingStartAt) {
+      const arrival = estimateMidiCaptureTime(receivedAtMs, callbackAtMs, now, 0);
+      if (arrival < this.recordingStartAt - 1e-6) return arrival;
+    }
+    const at = callbackAtMs !== undefined &&
+      !this.pendingLoopWrap && this.recordingStartAt !== null
+      ? estimateMidiCaptureTime(receivedAtMs, callbackAtMs, now,
+          Math.max(this.anchorAudioTime, this.recordingStartAt, this.lastLiveCaptureAt))
+      : now;
+    this.lastLiveCaptureAt = at;
+    return at;
+  }
+
+  liveNoteOn(midi: number, velocity = 0.85, midiChannel = 0, receivedAtMs?: number): void {
     if (!this.clockNowOverride) this.prepareAudioSync();
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const vel = Math.max(1 / 127, Math.min(1, Number(velocity) || 0.85));
@@ -1419,7 +1450,8 @@ export class SY1StudioEngine {
 
     const now = this.nowAudioTime();
     this.finishRecordingLoopBoundary(now);
-    const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
+    const captureAt = this.resolveLiveCaptureTime(now, receivedAtMs);
+    const tick = this.recording ? Math.round(this.getCurrentTick(captureAt)) : 0;
 
     for (const track of targets) {
       heldSet.add(track.id);
@@ -1432,14 +1464,14 @@ export class SY1StudioEngine {
       }
       track.noteOn(m, vel, 0);
 
-      if (this.canCapturePerformanceAt(now) && track.armed) {
+      if (this.canCapturePerformanceAt(captureAt) && track.armed) {
         this.recordNoteOn(track, m, vel, tick);
       }
     }
     this.notifyKeys();
   }
 
-  liveNoteOff(midi: number, midiChannel = 0): void {
+  liveNoteOff(midi: number, midiChannel = 0, receivedAtMs?: number): void {
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const heldSet = this.liveHeldTracksByMidi.get(m);
     const targets =
@@ -1449,14 +1481,15 @@ export class SY1StudioEngine {
 
     const now = this.nowAudioTime();
     this.finishRecordingLoopBoundary(now);
-    const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
+    const captureAt = this.resolveLiveCaptureTime(now, receivedAtMs);
+    const tick = this.recording ? Math.round(this.getCurrentTick(captureAt)) : 0;
 
     for (const track of targets) {
       heldSet?.delete(track.id);
       if (track.liveArpeggiator.noteOff(m, track.patch)) continue;
       track.noteOff(m, 0);
 
-      if (this.canCapturePerformanceAt(now) && track.armed) {
+      if (this.canCapturePerformanceAt(captureAt) && track.armed) {
         this.recordNoteOff(track, m, tick);
       }
     }
@@ -1464,35 +1497,37 @@ export class SY1StudioEngine {
     this.notifyKeys();
   }
 
-  livePitchBend(norm: number, midiChannel = 0): void {
+  livePitchBend(norm: number, midiChannel = 0, receivedAtMs?: number): void {
     const v = Math.max(-1, Math.min(1, Number(norm) || 0));
     const targets = this.resolveLiveTargets(midiChannel);
     const now = this.nowAudioTime();
     this.finishRecordingLoopBoundary(now);
-    const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
+    const captureAt = this.resolveLiveCaptureTime(now, receivedAtMs);
+    const tick = this.recording ? Math.round(this.getCurrentTick(captureAt)) : 0;
     for (const track of targets) {
       track.setPitchBend(v);
-      if (this.canCapturePerformanceAt(now) && track.armed) {
+      if (this.canCapturePerformanceAt(captureAt) && track.armed) {
         track.addEvent({ type: "pitchBend", tick, value: v });
       }
     }
   }
 
-  liveCC(cc: number, value: number, midiChannel = 0): void {
+  liveCC(cc: number, value: number, midiChannel = 0, receivedAtMs?: number): void {
     const targets = this.resolveLiveTargets(midiChannel);
     const now = this.nowAudioTime();
     this.finishRecordingLoopBoundary(now);
-    const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
+    const captureAt = this.resolveLiveCaptureTime(now, receivedAtMs);
+    const tick = this.recording ? Math.round(this.getCurrentTick(captureAt)) : 0;
     const val7 = Math.max(0, Math.min(127, Math.round(value)));
     for (const track of targets) {
       if (cc === 64) {
         track.setSustainPedal(val7 >= 64, 0);
-        if (this.canCapturePerformanceAt(now) && track.armed) {
+        if (this.canCapturePerformanceAt(captureAt) && track.armed) {
           track.addEvent({ type: "cc", tick, cc: 64, value: val7 });
         }
       } else if (cc === 1) {
         track.setModWheel(val7 / 127);
-        if (this.canCapturePerformanceAt(now) && track.armed) {
+        if (this.canCapturePerformanceAt(captureAt) && track.armed) {
           track.addEvent({ type: "cc", tick, cc: 1, value: val7 });
         }
       }
