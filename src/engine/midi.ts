@@ -12,7 +12,14 @@ export interface MidiInputInfo {
   name: string;
 }
 
-export type MidiInputInterceptor = (cmd: number, d1: number, d2: number, channel: number) => boolean;
+/** Event timestamp in the browser performance time domain (milliseconds).
+ * Undefined means the input did not provide a usable timestamp. */
+export function readMidiInputTimestamp(event: { timeStamp?: unknown }): number | undefined {
+  const value = event.timeStamp;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export type MidiInputInterceptor = (cmd: number, d1: number, d2: number, channel: number, receivedAtMs?: number) => boolean;
 let inputInterceptor: MidiInputInterceptor | null = null;
 
 export function setMidiInputInterceptor(fn: MidiInputInterceptor | null): void {
@@ -166,7 +173,7 @@ function dispatchMidi(e: any, data: any): void {
 
   if (inputInterceptor) {
     if (activityBlinkCallback) activityBlinkCallback();
-    if (inputInterceptor(cmd, d1, d2, ch)) return;
+    if (inputInterceptor(cmd, d1, d2, ch, readMidiInputTimestamp(e))) return;
   }
 
   const selectedChannel = cc.getMidiChannel();
