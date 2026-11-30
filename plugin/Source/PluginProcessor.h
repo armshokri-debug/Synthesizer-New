@@ -20,7 +20,7 @@ class SY1Processor : public juce::AudioProcessor, private juce::Timer {
   void macroGesture(int slot, bool begin);
 
   void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-  void releaseResources() override {}
+  void releaseResources() override;
   bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
   void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -71,6 +71,10 @@ class SY1Processor : public juce::AudioProcessor, private juce::Timer {
   static constexpr size_t kInputCapacity = 8192, kOutputCapacity = 4096;
   struct Pending { int64_t t; juce::MidiMessage m; uint64_t order = 0; };
   uint64_t outOrder_ = 0;
+  bool inputRecoveryPending_ = false, outputRecoveryPending_ = false;
+  std::array<std::array<bool, 128>, 16> deliveredNotes_{};
+  void flushOutputNotes(juce::MidiBuffer& midi);
+  void trackDeliveredMidi(const juce::MidiMessage& message);
   std::vector<Pending> pending_;
   std::vector<Pending> outPending_;  // MIDI out waiting for its DAW block (drum hits)
   int64_t nextAllowed_ = 0;

@@ -148,6 +148,7 @@ class WaJs {
    *  takes them after each block (audio thread only, no allocation while playing). */
   struct MidiOut { uint8_t b0, b1, b2; double t; };
   std::vector<MidiOut> midiOut = [] { std::vector<MidiOut> v; v.reserve(1024); return v; }();
+  bool midiOutOverflow = false; // audio-thread only, consumed by the processor
   // Hardware feedback to the host; fixed-size, consumed on the audio thread.
   std::array<double, 16> macroOut = [] { std::array<double, 16> a; a.fill(std::numeric_limits<double>::quiet_NaN()); return a; }();
 
@@ -503,7 +504,8 @@ class WaJs {
   }
   static JSValue fnMidiOut(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
     WaJs* h = self(c);
-    if (argc < 4 || h->midiOut.size() >= 1024) return JS_UNDEFINED;
+    if (argc < 4) return JS_UNDEFINED;
+    if (h->midiOut.size() >= 1024) { h->midiOutOverflow = true; return JS_UNDEFINED; }
     int32_t b0 = 0, b1 = 0, b2 = 0;
     double t = 0;
     JS_ToInt32(c, &b0, argv[0]);

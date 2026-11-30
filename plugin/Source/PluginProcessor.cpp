@@ -153,13 +153,12 @@ void SY1Processor::prepareToPlay(double sampleRate, int) {
   setLatencySamples(wa::RQ);
   hostPrepared_ = false;
   if (!std::isfinite(sampleRate) || sampleRate <= 0) return;
-  if (!engine_.ready() || sampleRate != rate_ || !pendingState_.empty()) {
-    // (audio is not running during prepareToPlay, so the engine can be read here)
-    if (pendingState_.empty() && engine_.ready()) engine_.saveState();
-    const std::string state = !pendingState_.empty() ? pendingState_ : (engine_.ready() ? engine_.state() : std::string());
-    if (!startEngine(sampleRate, state)) return;
-    pendingState_.clear();
-  }
+  // Every prepare establishes a new sample-clock epoch. Reusing a partial
+  // render FIFO or sounding voices with dawPos_=0 could replay stale audio.
+  if (pendingState_.empty() && engine_.ready()) engine_.saveForRestart();
+  const std::string state = !pendingState_.empty() ? pendingState_ : (engine_.ready() ? engine_.state() : std::string());
+  if (!startEngine(sampleRate, state)) return;
+  pendingState_.clear();
   lastBpm_ = -1;
   wasPlaying_ = false;
   dawPos_ = 0;
@@ -168,10 +167,43 @@ void SY1Processor::prepareToPlay(double sampleRate, int) {
   outPending_.reserve(kOutputCapacity);
   pending_.reserve(kInputCapacity);
   outOrder_ = 0;
+  inputRecoveryPending_ = false;
+  outputRecoveryPending_ = true; // release any notes delivered in the previous epoch
   hostPrepared_ = true;
   resetMacroTimeline();
 }
 
+void SY1Processor::releaseResources() {
+  std::lock_guard<std::mutex> lock(lifecycle_);
+  if (hostPrepared_ && engine_.ready()) engine_.saveForRestart();
+  hostPrepared_ = false;
+  pending_.clear();
+  outPending_.clear();
+  inputRecoveryPending_ = false;
+  outputRecoveryPending_ = true;
+  uiPlaying_.store(false, std::memory_order_relaxed);
+  resetMacroTimeline();
+}
+
+void SY1Processor::flushOutputNotes(juce::MidiBuffer& midi) {
+  for (size_t ch = 0; ch < deliveredNotes_.size(); ++ch) {
+    auto& notes = deliveredNotes_[ch];
+    if (std::any_of(notes.begin(), notes.end(), [](bool down) { return down; })) {
+      midi.addEvent(juce::MidiMessage::allNotesOff(static_cast<int>(ch) + 1), 0);
+      notes.fill(false);
+    }
+  }
+  outputRecoveryPending_ = false;
+}
+
+void SY1Processor::trackDeliveredMidi(const juce::MidiMessage& message) {
+  const int channel = message.getChannel();
+  if (channel < 1 || channel > 16) return;
+  auto& notes = deliveredNotes_[static_cast<size_t>(channel - 1)];
+  if (message.isAllNotesOff() || message.isAllSoundOff()) notes.fill(false);
+  else if (message.isNoteOn()) notes[static_cast<size_t>(message.getNoteNumber())] = true;
+  else if (message.isNoteOff()) notes[static_cast<size_t>(message.getNoteNumber())] = false;
+}
 
 void SY1Processor::handleMidi(const juce::MidiMessage& m, double at) {
   if (m.isNoteOn()) engine_.hostCall("midiNoteOn", "[" + num(m.getNoteNumber()) + ", " + num(m.getFloatVelocity()) + ", " + num(m.getChannel()) + "]", at);
@@ -254,7 +286,14 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
     if (meta.numBytes != 3 || meta.samplePosition < 0 || meta.samplePosition >= n) continue;
     const auto kind = meta.data[0] & 0xf0;
     if (kind != 0x80 && kind != 0x90 && kind != 0xb0 && kind != 0xe0) continue;
-    if (pending_.size() < kInputCapacity) pending_.push_back({dawPos_ + meta.samplePosition, meta.getMessage()});
+    if (pending_.size() >= kInputCapacity) {
+      // Losing an arbitrary note-off can leave a voice or sustain latched.
+      // Abandon the overloaded batch and recover at the next engine boundary.
+      pending_.clear();
+      inputRecoveryPending_ = true;
+      break;
+    }
+    pending_.push_back({dawPos_ + meta.samplePosition, meta.getMessage()});
   }
   float* L = buffer.getWritePointer(0);
   float* R = buffer.getWritePointer(1);
@@ -269,6 +308,10 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
     rendered = true;
     hostClockFor(q0);
     macrosToEngine(q0);
+    if (inputRecoveryPending_) {
+      engine_.hostCall("allNotesOff", "[]");
+      inputRecoveryPending_ = false;
+    }
     size_t k = 0;
     for (; k < pending_.size() && pending_[k].t < q0 + wa::RQ; k++)
       handleMidi(pending_[k].m, std::max<int64_t>(0, pending_[k].t - q0) / rate_);
@@ -284,17 +327,24 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
   // MIDI out (drum hits as GM notes): each event goes where its sound is in the output, so a MIDI
   // track recording SY-1 lines up with SY-1's audio
   midi.clear();
+  if (outputRecoveryPending_) flushOutputNotes(midi);
+  bool outputOverflow = rendered && engine_.takeMidiOutOverflow();
   if (rendered)
     engine_.takeMidiOut([&](uint8_t b0, uint8_t b1, uint8_t b2, double t) {
+      if (outputOverflow) return;
       if (b0 == 0xb9 && b1 == 123) {
         outPending_.erase(std::remove_if(outPending_.begin(), outPending_.end(), [](const Pending& p) { return p.m.isNoteOn(); }), outPending_.end());
       }
-      if (outPending_.size() >= kOutputCapacity || !std::isfinite(t)) return;
+      if (outPending_.size() >= kOutputCapacity || !std::isfinite(t)) { outputOverflow = true; return; }
       // (an event already in the past goes at the start of this buffer)
       const double at = std::max(static_cast<double>(dawPos_), outBase + (t - outT0) * rate_);
-      if (at >= static_cast<double>(std::numeric_limits<int64_t>::max())) return;
+      if (at >= static_cast<double>(std::numeric_limits<int64_t>::max())) { outputOverflow = true; return; }
       outPending_.push_back({static_cast<int64_t>(std::llround(at)), juce::MidiMessage(b0, b1, b2), outOrder_++});
     });
+  if (outputOverflow) {
+    outPending_.clear();
+    flushOutputNotes(midi);
+  }
   if (!outPending_.empty()) {
     // Explicit insertion order retains the previous stable ordering of simultaneous MIDI events.
     // Unlike stable_sort, the usual introsort implementation needs no temporary heap buffer.
@@ -302,8 +352,10 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
       return a.t < b.t || (a.t == b.t && a.order < b.order);
     });
     size_t k = 0;
-    for (; k < outPending_.size() && outPending_[k].t < dawPos_ + n; k++)
+    for (; k < outPending_.size() && outPending_[k].t < dawPos_ + n; k++) {
       midi.addEvent(outPending_[k].m, static_cast<int>(std::clamp<int64_t>(outPending_[k].t - dawPos_, 0, n - 1)));
+      trackDeliveredMidi(outPending_[k].m);
+    }
     if (k) outPending_.erase(outPending_.begin(), outPending_.begin() + static_cast<long>(k));
   }
   dawPos_ += n;
@@ -354,6 +406,8 @@ void SY1Processor::setStateInformation(const void* data, int sizeInBytes) {
     pending_.clear();
     outPending_.clear();
     outOrder_ = 0;
+    inputRecoveryPending_ = false;
+    outputRecoveryPending_ = true;
     // the new engine has not heard the DAW's tempo or Play state yet: send them again at the next block
     lastBpm_ = -1;
     wasPlaying_ = false;

@@ -90,6 +90,23 @@ class Sy1Engine {
     for (const auto& m : js_->midiOut) each(m.b0, m.b1, m.b2, m.t);
     js_->midiOut.clear();
   }
+  bool takeMidiOutOverflow() {
+    const bool overflow = js_->midiOutOverflow;
+    js_->midiOutOverflow = false;
+    return overflow;
+  }
+  // Called only with rendering stopped and the lifecycle lock held.
+  // Flush queued UI edits and the debounced patch before rebuilding the runtime.
+  void saveForRestart() {
+    {
+      std::lock_guard<std::mutex> lock(inMu_);
+      drainScratch_.swap(in_);
+    }
+    for (const auto& c : drainScratch_) js_->callEngine(c.name, c.args);
+    drainScratch_.clear();
+    js_->flushPatchSave();
+    saveState();
+  }
   /** The DAW's clock for the next block (audio thread). */
   void setHostClock(bool playing, double ppq, double bpm) { js_->host.playing = playing; js_->host.ppq = ppq; js_->host.bpm = bpm; }
   /** Render n frames (any block size), one 128-frame engine block at a time. */

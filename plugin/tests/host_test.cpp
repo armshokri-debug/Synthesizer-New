@@ -550,7 +550,6 @@ int main() {
     }
     check(identical, "every output sample matches with editor reads active, stalled and resumed");
   }
-  std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
   std::printf("Native host malformed input and zero-block regression\n");
   {
     Run r("sy1");
@@ -598,5 +597,39 @@ int main() {
     check(std::count_if(calls.begin(), calls.end(), [](const auto& c){return c.first=="hostMacro";}) == 2,
           "same-value UI echo does not suppress a later host edit");
   }
+  std::printf("Host lifecycle and MIDI overflow recovery\n");
+  {
+    Run r("sy1");
+    r.render(512, 128);
+    r.p.engine().takeOutgoing();
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer flood;
+    for (int k=0;k<8193;++k) flood.addEvent(juce::MidiMessage::controllerEvent(1,74,k%128),0);
+    r.p.processBlock(audio, flood);
+    const auto calls = r.p.engine().takeOutgoing();
+    check(std::any_of(calls.begin(),calls.end(),[](const auto& c){return c.first=="allNotesOff";}),
+          "overloaded input batch recovers by releasing voices rather than dropping arbitrary note-offs");
+    r.p.engine().post("setSynthParam","[\"cutoff\",987]");
+    r.p.releaseResources();
+    r.p.prepareToPlay(48000,32);
+    check(r.p.engine().js()->evalString("String(SY1E.getSynthPatch().cutoff)")=="987",
+          "same-rate prepare flushes queued patch edits and restores saved state");
+    check(r.p.getLatencySamples()==128, "reprepare preserves plugin latency compensation");
+  }
+  {
+    Run r("kerman");
+    r.render(512,128);
+    r.p.engine().js()->eval("__wa.midiOut(153,36,100,__wa.time())");
+    r.out.clear();
+    r.render(512,128);
+    check(std::any_of(r.out.begin(),r.out.end(),[](const auto& e){return e.second.isNoteOn() && e.second.getChannel()==10;}),
+          "generated MIDI is delivered before overflow");
+    r.p.engine().js()->eval("for(let i=0;i<1025;i++) __wa.midiOut(153,36,100,__wa.time())");
+    r.out.clear();
+    r.render(512,128);
+    check(std::any_of(r.out.begin(),r.out.end(),[](const auto& e){return e.second.isAllNotesOff() && e.second.getChannel()==10;}),
+          "engine output overflow releases previously delivered notes on the affected channel");
+  }
+  std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
   return failures ? 1 : 0;
 }
