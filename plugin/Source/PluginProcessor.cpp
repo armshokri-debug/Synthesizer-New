@@ -7,12 +7,6 @@
  #include "PluginEditor.h"
 #endif
 
-static std::string num(double v) {
-  char b[64];
-  std::snprintf(b, sizeof b, "%.10g", v);
-  return b;
-}
-
 static std::string resource(const char* name) {
   int size = 0;
   if (const char* d = BinaryData::getNamedResource(name, size)) return std::string(d, static_cast<size_t>(size));
@@ -120,7 +114,7 @@ void SY1Processor::macrosToEngine(int64_t quantumStart) {
   }
   for (size_t i = 0; i < kMacros; ++i)
     if (due.changed & (uint32_t{1} << i))
-      engine_.hostCall("hostMacro", "[" + num(i) + ", " + num(due.values[i]) + "]");
+      engine_.hostNumbers("hostMacro", {static_cast<double>(i), due.values[i]});
 }
 
 void SY1Processor::resetMacroTimeline() {
@@ -206,13 +200,13 @@ void SY1Processor::trackDeliveredMidi(const juce::MidiMessage& message) {
 }
 
 void SY1Processor::handleMidi(const juce::MidiMessage& m, double at) {
-  if (m.isNoteOn()) engine_.hostCall("midiNoteOn", "[" + num(m.getNoteNumber()) + ", " + num(m.getFloatVelocity()) + ", " + num(m.getChannel()) + "]", at);
-  else if (m.isNoteOff()) engine_.hostCall("midiNoteOff", "[" + num(m.getNoteNumber()) + ", " + num(m.getChannel()) + "]", at);
-  else if (m.isPitchWheel()) engine_.hostCall("midiPitchBend", "[" + num((m.getPitchWheelValue() - 8192) / 8192.0) + ", " + num(m.getChannel()) + "]", at);
-  else if (m.isAllNotesOff() || m.isAllSoundOff()) engine_.hostCall("midiPanic", "[" + num(m.getChannel()) + "]", at);
+  if (m.isNoteOn()) engine_.hostNumbers("midiNoteOn", {static_cast<double>(m.getNoteNumber()), m.getFloatVelocity(), static_cast<double>(m.getChannel())}, at);
+  else if (m.isNoteOff()) engine_.hostNumbers("midiNoteOff", {static_cast<double>(m.getNoteNumber()), static_cast<double>(m.getChannel())}, at);
+  else if (m.isPitchWheel()) engine_.hostNumbers("midiPitchBend", {(m.getPitchWheelValue() - 8192) / 8192.0, static_cast<double>(m.getChannel())}, at);
+  else if (m.isAllNotesOff() || m.isAllSoundOff()) engine_.hostNumbers("midiPanic", {static_cast<double>(m.getChannel())}, at);
   // every other controller (mod wheel and sustain too): MIDI Learn mappings first, then the built-ins
   else if (m.isController())
-    engine_.hostCall("hostCC", "[" + num(m.getChannel()) + ", " + num(m.getControllerNumber()) + ", " + num(m.getControllerValue()) + "]", at);
+    engine_.hostNumbers("hostCC", {static_cast<double>(m.getChannel()), static_cast<double>(m.getControllerNumber()), static_cast<double>(m.getControllerValue())}, at);
 }
 
 void SY1Processor::readPlayHead() {
@@ -234,7 +228,7 @@ void SY1Processor::readPlayHead() {
 void SY1Processor::hostClockFor(int64_t q0) {
   if (host_.bpm > 0 && std::fabs(host_.bpm - lastBpm_) > 1e-6) {
     lastBpm_ = host_.bpm;
-    engine_.hostCall("setHostTempo", "[" + num(host_.bpm) + "]");
+    engine_.hostNumbers("setHostTempo", {host_.bpm});
     uiBpm_.store(host_.bpm, std::memory_order_relaxed);
   }
   const bool playing = host_.playing && host_.hasPpq && host_.bpm > 0;
@@ -259,7 +253,7 @@ void SY1Processor::hostClockFor(int64_t q0) {
       const int64_t t = q0 + static_cast<int64_t>(std::llround(dt * sr));
       if (t < nextAllowed_) continue;  // already played (blocks look ahead into each other)
       nextAllowed_ = t + stepSamples / 2;
-      engine_.hostCall("hostStep", "[" + num(static_cast<double>(k)) + ", " + num(dt) + "]");
+      engine_.hostNumbers("hostStep", {static_cast<double>(k), dt});
     }
   };
   const double end = ppqQ + look;

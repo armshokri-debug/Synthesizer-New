@@ -1,0 +1,5 @@
+# Numeric host dispatch and consolidated native acceptance
+
+This candidate removes JSON document parsing and temporary string concatenation from the production numerical MIDI, CC, pitch, macro and tempo/step dispatch path. Existing decimal precision, timing wrapper, JS call ordering, job draining and UI JSON mirrors remain unchanged by design. String/general UI calls and host Play/Stop still use the existing route. QuickJS array/string allocation, state serialization, locks, and the 128-frame quantization still remain. No performance result or complete sample-accurate automation is claimed.
+
+New native acceptance workflow is prepared for the final PR or manual dispatch where available. It builds the exact candidate Intel VST3, runs DSP, native state, JUCE host and pluginval checks, and packages only a validated binary plus evidence. No installer, merge, deployment or tests have been run in this batch. The missing rebuilt Native C++ checkpoint and actual Ableton device acceptance remain release blockers.

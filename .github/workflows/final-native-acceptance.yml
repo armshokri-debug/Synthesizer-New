@@ -1,0 +1,79 @@
+name: Final native candidate acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  intel-vst3:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'integration/full-audio-studio-candidate'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - name: Record exact candidate identity
+        run: |
+          mkdir -p acceptance
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD | tee acceptance/source-commit.txt
+          { sw_vers; uname -m; xcodebuild -version; clang++ --version; } | tee acceptance/environment.txt
+      - name: Prepare resources
+        run: |
+          npm ci
+          npm run lint
+          bash plugin/prepare.sh
+      - name: DSP and runtime regressions
+        run: |
+          bash native/tests/perf/check_cpu_fix.sh 2>&1 | tee acceptance/dsp.txt
+          node native/tests/timer_cancel.mjs 2>&1 | tee acceptance/timers.txt
+      - name: Build production VST3 and host checks
+        run: |
+          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DSY1_TESTS=ON 2>&1 | tee acceptance/configure.txt
+          cmake --build plugin/build --config Release --target SY1_VST3 SY1HostTest SY1UiEventsTest SY1UiScopeTest SY1StateSnapshotsTest SY1StateRuntimeTest --parallel 3 2>&1 | tee acceptance/build.txt
+      - name: Run native and JUCE host regressions
+        run: |
+          ctest --test-dir plugin/build -C Release --output-on-failure --timeout 120 2>&1 | tee acceptance/ctest.txt
+          plugin/build/SY1HostTest_artefacts/Release/SY1HostTest 2>&1 | tee acceptance/host.txt
+      - name: Sign and validate exact binary
+        run: |
+          bundle=plugin/build/SY1_artefacts/Release/VST3/SY-1.vst3
+          binary="$bundle/Contents/MacOS/SY-1"
+          test "$(lipo -archs "$binary")" = x86_64
+          codesign --force --deep --sign - "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          curl --fail --location --retry 3 https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip -o "$RUNNER_TEMP/pluginval.zip"
+          echo "3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f  $RUNNER_TEMP/pluginval.zip" | shasum -a 256 -c -
+          ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP/pluginval"
+          "$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval" --strictness-level 5 --validate "$PWD/$bundle" 2>&1 | tee acceptance/pluginval.txt
+      - name: Package validated candidate without installer
+        run: |
+          mkdir -p package/SY1-Native-Candidate/VST3
+          ditto plugin/build/SY1_artefacts/Release/VST3/SY-1.vst3 package/SY1-Native-Candidate/VST3/SY-1.vst3
+          cp -R acceptance package/SY1-Native-Candidate/acceptance
+          (cd package/SY1-Native-Candidate && shasum -a 256 VST3/SY-1.vst3/Contents/MacOS/SY-1 > SHA256.txt)
+          printf '%s\n' 'Development candidate, ad-hoc signed, not notarized; physical Ableton acceptance remains required. No deployment or installation performed.' > package/SY1-Native-Candidate/README.txt
+          ditto -c -k --keepParent package/SY1-Native-Candidate SY1-Native-Candidate.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SY1-Native-Candidate-Intel
+          path: SY1-Native-Candidate.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-acceptance-logs
+          path: acceptance/
+          if-no-files-found: warn

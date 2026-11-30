@@ -131,6 +131,30 @@ class WaJs {
     return err;
   }
 
+  /** Typed numerical DAW events: avoid parsing a JSON document per hot-path
+   * MIDI/automation event. The caller retains legacy decimal rounding and
+   * the same mirror payload. This still allocates inside QuickJS. */
+  std::string callEngineNumbers(const char* name, const double* values, size_t count, double offsetSec = 0) {
+    JS_UpdateStackTop(rt_);
+    JSValue args[3] = {JS_NewString(ctx_, name), JS_NewArray(ctx_), JS_UNDEFINED};
+    bool valid = !JS_IsException(args[0]) && !JS_IsException(args[1]);
+    for (size_t i = 0; valid && i < count; ++i)
+      valid = JS_SetPropertyUint32(ctx_, args[1], static_cast<uint32_t>(i), JS_NewFloat64(ctx_, values[i])) >= 0;
+    if (offsetSec != 0) {
+      char offset[48];
+      std::snprintf(offset, sizeof offset, "%.12g", offsetSec);
+      offsetSec = std::strtod(offset, nullptr);
+    }
+    args[2] = JS_NewFloat64(ctx_, offsetSec);
+    JSValue result = valid ? JS_Call(ctx_, dispatch_, JS_UNDEFINED, 3, args) : JS_EXCEPTION;
+    std::string err;
+    if (JS_IsException(result)) err = exceptionText();
+    JS_FreeValue(ctx_, result);
+    for (auto value : args) JS_FreeValue(ctx_, value);
+    runJobs();
+    return err;
+  }
+
   /** Render one 128-frame quantum of the destination, then run due JS timers. */
   void render(float* L, float* R) {
     g.render(dest_, L, R);

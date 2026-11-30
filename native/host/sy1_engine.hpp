@@ -10,6 +10,8 @@
 #include <chrono>
 #include <thread>
 #include <cstring>
+#include <initializer_list>
+#include <string_view>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -81,6 +83,30 @@ class Sy1Engine {
   void hostCall(const std::string& name, const std::string& argsJson, double offsetSec = 0) {
     js_->callEngine(name, argsJson, offsetSec);
     out_.push(name, argsJson);
+  }
+  /** Numeric host ingress with the same %.10g conversion and JSON mirror
+   * representation as the old processor path, but no temporary std::string
+   * concatenations and no full JSON parsing in the JS dispatch. */
+  void hostNumbers(const char* name, std::initializer_list<double> numbers, double offsetSec = 0) {
+    if (numbers.size() > 3 || !std::isfinite(offsetSec)) return;
+    double rounded[3] = {};
+    char json[192];
+    size_t used = 0, count = 0;
+    json[used++] = '[';
+    for (double value : numbers) {
+      if (!std::isfinite(value)) return;
+      if (count) { json[used++] = ','; json[used++] = ' '; }
+      const int written = std::snprintf(json + used, sizeof json - used, "%.10g", value);
+      if (written < 0 || static_cast<size_t>(written) >= sizeof json - used - 2) return;
+      char* end = nullptr;
+      rounded[count++] = std::strtod(json + used, &end);
+      if (end != json + used + written) return;
+      used += static_cast<size_t>(written);
+    }
+    json[used++] = ']';
+    json[used] = '\0';
+    js_->callEngineNumbers(name, rounded, count, offsetSec);
+    out_.push(name, std::string_view(json, used));
   }
   /** The engine's audio clock (seconds; audio thread). */
   double time() const { return js_->g.ctx.currentTime(); }

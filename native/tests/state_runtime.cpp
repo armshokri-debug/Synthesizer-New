@@ -28,12 +28,25 @@ int main() {
     assert(js.eval("__dumpStorage=()=> 'recovered';").empty());
     assert(js.dumpStorage() == "recovered");
   }
+  // Numeric bridge resolves instrumented globals and preserves event offsets
+  // and the promise-job boundary of the existing JSON path.
+  {
+    sy1::WaJs js(48000);
+    assert(js.eval("globalThis.__evOffset=0; globalThis.record=[]; globalThis.SY1E={call(n,a){record.push([n,a,__evOffset]);Promise.resolve().then(()=>record.push('job'));}};").empty());
+    assert(js.callEngine("hostCC", "[1, 74, 127]", 0.00012345678912345).empty());
+    const double args[] = {1,74,127};
+    assert(js.callEngineNumbers("hostCC", args, 3, 0.00012345678912345).empty());
+    assert(js.evalString("String(JSON.stringify(record[0])===JSON.stringify(record[2])&&record[1]==='job'&&record[3]==='job'&&__evOffset===0)") == "true");
+  }
   const auto shim = readFile("native/js/wa-shim.js");
   const auto bundle = readFile("native/js/dist/engine.js");
   assert(!shim.empty() && !bundle.empty());
   sy1::Sy1Engine engine;
   std::string error;
   assert(engine.init(48000, shim, bundle, "", error));
+  engine.hostNumbers("hostCC", {1, 74, 127});
+  auto mirrored = engine.takeOutgoing();
+  assert(mirrored.size() == 1 && mirrored[0].first == "hostCC" && mirrored[0].second == "[1, 74, 127]");
   const auto initial = engine.state();
   assert(!initial.empty());
   // Failed init must preserve the previous runtime, queued controls and snapshot.

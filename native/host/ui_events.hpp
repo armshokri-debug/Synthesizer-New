@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 namespace sy1 {
@@ -12,15 +13,15 @@ class UiEvents {
   using Event = std::pair<std::string, std::string>;
   static constexpr size_t capacity = 4096;
   UiEvents() : slots_(std::make_unique<std::array<Event, capacity>>()) {
-    for (auto& event : *slots_) event.second.reserve(96);
+    for (auto& event : *slots_) { event.first.reserve(32); event.second.reserve(96); }
   }
   // One producer: engine/audio thread. Slots retain their string capacity.
-  bool push(const std::string& name, const std::string& args) {
+  bool push(std::string_view name, std::string_view args) {
     const size_t write = write_.load(std::memory_order_relaxed);
     if (write - read_.load(std::memory_order_acquire) == capacity) return false;
     auto& slot = (*slots_)[write % capacity];
-    slot.first = name;
-    slot.second = args;
+    slot.first.assign(name);
+    slot.second.assign(args);
     write_.store(write + 1, std::memory_order_release);
     return true;
   }
