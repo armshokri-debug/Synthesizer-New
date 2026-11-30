@@ -1418,6 +1418,14 @@ export class SY1StudioEngine {
       ? this.midiPerformanceNowOverride?.()
       : getAudioCtxIfAny()?.state === "running" && typeof performance !== "undefined"
         ? performance.now() : undefined;
+    // A short, valid arrival timestamp can prove that an event originated
+    // before Record/count-in ended even if its callback ran after the boundary.
+    // Monitor it immediately, but do not insert it into the recorded take.
+    if (callbackAtMs !== undefined && !this.pendingLoopWrap &&
+        this.recordingStartAt !== null && now >= this.recordingStartAt) {
+      const arrival = estimateMidiCaptureTime(receivedAtMs, callbackAtMs, now, 0);
+      if (arrival < this.recordingStartAt - 1e-6) return arrival;
+    }
     const at = callbackAtMs !== undefined &&
       !this.pendingLoopWrap && this.recordingStartAt !== null
       ? estimateMidiCaptureTime(receivedAtMs, callbackAtMs, now,
