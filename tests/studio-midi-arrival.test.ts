@@ -49,4 +49,34 @@ describe("Studio MIDI arrival capture", () => {
       expect(track.events.some(e => e.type === "cc" && e.tick === 504 && e.cc === 1 && e.value === 70)).toBe(true);
     } finally { engine.dispose(); }
   });
+  test("late callbacks from count-in do not contaminate the recorded take", async () => {
+    const { engine, track, setTime } = setup();
+    try {
+      engine.setRecordingSettings({ countIn: true });
+      await engine.record({ midiOnly: true });
+      // At 120 BPM, a four-beat count-in starting at 10 ends at 12.
+      setTime(12.025); engine.liveNoteOn(72, 0.8, 0, 11980);
+      setTime(12.05); engine.liveCC(1, 70, 0, 11990);
+      setTime(12.075); engine.liveNoteOff(72);
+      setTime(12.125); engine.liveNoteOn(74, 0.8, 0, 12100);
+      setTime(12.25); engine.liveNoteOff(74, 0, 12200);
+      setTime(12.3); await engine.stop();
+      expect(track.getNoteSpans(engine.getTotalTicks()).map(n => [n.midi,n.startTick,n.endTick])).toEqual([[74,96,192]]);
+      expect(track.events.some(e => e.type === "cc" && e.cc === 1 && e.value === 70)).toBe(false);
+    } finally { engine.dispose(); }
+  });
+
+  test("timestamp correction resumes inside a completed loop epoch", async () => {
+    const { engine, track, setTime } = setup();
+    try {
+      engine.setLoopRange(1, 1); engine.setLoopEnabled(true);
+      await engine.record({ midiOnly: true });
+      for (let i=1; i<=39; i++) { setTime(10+i/20); engine.stepScheduler(10+i/20); }
+      setTime(12.125); engine.stepScheduler(12.125);
+      engine.liveNoteOn(74, 0.8, 0, 12100);
+      setTime(12.25); engine.liveNoteOff(74, 0, 12200);
+      setTime(12.3); await engine.stop();
+      expect(track.getNoteSpans(engine.getTotalTicks()).map(n => [n.midi,n.startTick,n.endTick])).toEqual([[74,96,192]]);
+    } finally { engine.dispose(); }
+  });
 });
