@@ -2,7 +2,7 @@
 // no audio or WASM success is simulated by this loader.
 import {existsSync,readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {stripTypeScriptTypes} from 'node:module';
+const ts=(await import(process.env.SY1_TYPESCRIPT_PATH || 'typescript')).default;
 export async function resolve(spec,ctx,next){
   if(spec.endsWith('?worker&url'))return {url:'data:text/javascript,export default '+encodeURIComponent(JSON.stringify(spec)),shortCircuit:true};
   if(spec.startsWith('.')&&ctx.parentURL?.startsWith('file:')){
@@ -12,6 +12,6 @@ export async function resolve(spec,ctx,next){
   return next(spec,ctx);
 }
 export async function load(url,ctx,next){
-  if(url.startsWith('file:')&&url.endsWith('.ts'))return {format:'module',source:stripTypeScriptTypes(readFileSync(fileURLToPath(url),'utf8'),{mode:'transform'}),shortCircuit:true};
+  if(url.startsWith('file:')&&url.endsWith('.ts'))return {format:'module',source:ts.transpileModule(readFileSync(fileURLToPath(url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText,shortCircuit:true};
   return next(url,ctx);
 }

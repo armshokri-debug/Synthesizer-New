@@ -89,6 +89,8 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - name: Install isolated pinned fixture transpiler
+        run: npm install --prefix "$RUNNER_TEMP/fixture-ts" --no-save --ignore-scripts --no-audit --no-fund typescript@5.9.3
       - name: Install pinned Emscripten 3.1.74
         run: |
           set -euo pipefail
@@ -102,6 +104,7 @@ jobs:
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           set -u
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          export SY1_TYPESCRIPT_PATH="$RUNNER_TEMP/fixture-ts/node_modules/typescript/lib/typescript.js"
           mkdir -p "$RUNNER_TEMP/shared-evidence"
           node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/shared-evidence/v12.json"
           bash native/web/validate.sh "$RUNNER_TEMP/shared-evidence/v12.json" "$RUNNER_TEMP/shared-evidence/assets" 2>&1 | tee "$RUNNER_TEMP/shared-evidence/validation.log"
