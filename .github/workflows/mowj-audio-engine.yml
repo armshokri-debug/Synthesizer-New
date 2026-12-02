@@ -117,10 +117,15 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
           SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)" node scripts/mowj-candidate-check.mjs | tee "$RUNNER_TEMP/shared-evidence/candidate.log"
+      - name: Package locally launchable candidate
+        run: |
+          cp scripts/Launch-MOWJ.command dist/
+          chmod +x dist/Launch-MOWJ.command
+          (cd dist && zip -qr "$RUNNER_TEMP/MOWJ-Studio-Candidate.zip" .)
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-studio-candidate
-          path: dist/
+          path: ${{ runner.temp }}/MOWJ-Studio-Candidate.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

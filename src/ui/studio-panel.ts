@@ -23,7 +23,8 @@ import { bindRegionControls, renderRegions } from "./studio-regions";
  * - Resizable Bottom Dock switching between Piano Roll, Mixer, and unchanged Original Synth Instrument View
  */
 
-import { browserLatencyPreference, setBrowserLatencyPreference, getAudioCtxIfAny, getMasterVolume, setMasterVolume } from "../engine/bus";
+import {auditionSharedArrangement} from "../engine/shared/studio-audition.mjs";
+import { getOutputDevice, onMasterVolumeChange, masterGainFor, browserLatencyPreference, setBrowserLatencyPreference, getAudioCtxIfAny, getMasterVolume, setMasterVolume } from "../engine/bus";
 import { DRUM_NOTES, DrumVoice, STEP_EDITS, emptyPattern } from "../engine/drums";
 import { escapeHtml, SYNTH_PARAMS, synthDenorm, synthNorm, parseScalaScl } from "../engine/params";
 import { fmtBpm } from "../engine/tempo";
@@ -185,6 +186,7 @@ let suppressDirtyTracking = false;
 let rafId = 0;
 let initialized = false;
 let exporting = false;
+let sharedAudition: AbortController | null = null;
 let exportingStems = false;
 let statusMessage = "";
 let statusTone: StatusTone = "info";
@@ -1015,6 +1017,7 @@ export function renderStudioHtml(): string {
                   <button type="button" class="st-btn st-tiny-btn" data-st-action="paste-region-in-place"${studioEngine.regions.canPaste() && !tr.recording ? "" : " disabled"} title="Paste at original position (Cmd/Ctrl+Shift+V)">Paste in place</button>
                 </div>
                 <div class="st-menu-sep"></div>
+              ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="audition-shared-mix"${tr.playing||tr.recording?" disabled":""}>${sharedAudition?"Stop shared mix":"Audition shared mix"}</button>`:""}
               ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="export-shared-wav"${exporting||exportingStems?" disabled":""}>Export shared-engine WAV</button>`:""}
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-wav" data-st-action="export-wav"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Mix</button>
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-stems" data-st-action="export-stems"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Stems</button>
@@ -1678,6 +1681,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   };
 
   studioEngine.onChange(() => {
+    sharedAudition?.abort();
     const isRec = studioEngine.getTransportSnapshot().recording;
 
     if (studioEngine.isActive()) {
@@ -2623,6 +2627,28 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           downloadBlob(blob, `sy1-studio-${bpm}bpm.mid`);
           setStatus("Exported SMF-1 MIDI", "ok");
           renderStudioPanel();
+          break;
+        }
+        case "audition-shared-mix": {
+          if(sharedAudition){sharedAudition.abort();break;}
+          const state=studioEngine.getTransportSnapshot();
+          if(state.playing||state.recording)break;
+          const controller=new AbortController();
+          sharedAudition=controller;
+          try {
+            const project=studioEngine.exportNativePlayback();
+            setStatus("Preparing shared mix…","info");
+            renderStudioPanel();
+            void auditionSharedArrangement(project,{
+              signal:controller.signal,latencyHint:browserLatencyPreference(),sinkId:getOutputDevice(),
+              volume:()=>masterGainFor(getMasterVolume()),
+              onVolume:(update:(gain:number)=>void)=>onMasterVolumeChange(v=>update(masterGainFor(v))),
+              onReady:({live,frozen}:{live:number;frozen:number})=>{setStatus(`Playing shared mix · ${live} live · ${frozen} frozen`,"info");const label=container.querySelector("#st-status");if(label)label.textContent=statusMessage;}
+            }).then(()=>setStatus("Shared mix finished","ok")).catch(error=>{
+              if(controller.signal.aborted)setStatus("Shared mix stopped","info");
+              else setStatus(error instanceof Error?error.message:String(error),"error");
+            }).finally(()=>{sharedAudition=null;renderStudioPanel();});
+          } catch(error){sharedAudition=null;setStatus(String(error),"error");renderStudioPanel();}
           break;
         }
         case "export-shared-wav":

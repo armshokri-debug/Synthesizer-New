@@ -5,7 +5,8 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   constructor(options){
     super();const {module,project,initialTransport}=options.processorOptions;
     this.engine=createStudioWasm(module,sampleRate,project);
-    this.offlineFrames=options.processorOptions.offlineFrames??0;
+    this.renderFrames=options.processorOptions.renderFrames??0;
+    this.remaining=this.renderFrames;
     this.panic=false;
     if(initialTransport){const {beat,bpm,playing,loop=false,loopStart=0,loopEnd=0}=initialTransport;if(!this.engine.transport(beat,bpm,playing,loop,loopStart,loopEnd))throw Error('Invalid initial transport');}
     this.frames=new Float64Array(1024);this.data=new Uint8Array(4096);this.head=0;this.tail=0;this.last=-1;this.failed=false;
@@ -31,9 +32,11 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   }
   process(_inputs,outputs){
     const out=outputs[0];if(!out||out.length!==2)return true;
-    const l=out[0],r=out[1];l.fill(0);r.fill(0);if(this.failed)return true;
-    for(let start=0;start<l.length;start+=256){
-      const n=Math.min(256,l.length-start),first=currentFrame+start,end=first+n;
+    const l=out[0],r=out[1];
+    if(this.failed){l.fill(0);r.fill(0);return true;}
+    const count=this.renderFrames?Math.min(l.length,this.remaining):l.length;
+    for(let start=0;start<count;start+=256){
+      const n=Math.min(256,count-start),first=currentFrame+start,end=first+n;
       while(this.head!==this.tail&&this.frames[this.head]<end){
         const i=this.head,offset=this.frames[i]-first;this.head=(i+1)%1024;
         if(!this.engine.canRouteLive(this.data[i*4],!!this.data[i*4+3])){this.port.postMessage({type:'error',reason:'queued MIDI target is frozen'});continue;}
@@ -44,9 +47,13 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       }
       this.panic=false;
     }
-    if(this.offlineFrames && currentFrame+l.length>=this.offlineFrames){
-      this.port.postMessage({type:'rendered',frames:this.offlineFrames});
-      this.offlineFrames=0;
+    if(this.renderFrames){
+      this.remaining-=count;
+      if(!this.remaining){
+        if(count<l.length){l.fill(0,count);r.fill(0,count);}
+        this.port.postMessage({type:'rendered',frames:this.renderFrames});
+        return false;
+      }
     }
     return true;
   }

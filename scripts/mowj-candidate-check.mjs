@@ -8,7 +8,7 @@ import {CdpClient,waitForCdp,sleep} from './studio-cdp.mjs';
 const dir=await mkdtemp(join(tmpdir(),'mowj-candidate-'));
 const port=19286;
 const chrome=spawn(process.env.SY1_CHROME_BIN||'chromium',[
-  '--headless','--no-sandbox','--disable-dev-shm-usage','--disable-gpu',
+  '--headless','--autoplay-policy=no-user-gesture-required','--no-sandbox','--disable-dev-shm-usage','--disable-gpu',
   '--user-data-dir='+dir,'--remote-debugging-port='+port,'about:blank'
 ],{stdio:'ignore'});
 const exited=once(chrome,'exit');
@@ -40,9 +40,38 @@ try {
       if(header.getUint16(22,true)!==2||header.getUint32(24,true)!==sampleRate||header.getUint16(34,true)!==24||bytes.length!==44+6*sampleRate||!bytes.subarray(44).some(b=>b!==0))throw Error('Invalid shared stereo mix at '+count);
       rows.push({tracks:count,rate:sampleRate,bytes:bytes.length});
     }
+    SY1_STUDIO.open();
+    const click=action=>{
+      const button=document.querySelector('[data-st-action="'+action+'"]');
+      if(!button||button.disabled)throw Error('Missing Studio action '+action);
+      button.click();
+    };
+    click('toggle-export-menu');
+    const status=()=>document.querySelector('#st-status')?.textContent;
+    async function waitForStatus(expected){
+      await new Promise((resolve,reject)=>{
+        const observer=new MutationObserver(check);
+        const timer=setTimeout(()=>finish(Error('Timed out waiting for '+expected+'; last status '+status())),15000);
+        function finish(error){clearTimeout(timer);observer.disconnect();error?reject(error):resolve();}
+        function check(){
+          if(status()?.startsWith(expected))finish();
+          else if(document.querySelector('#st-status.is-error'))finish(Error(status()));
+        }
+        observer.observe(document.querySelector('#sy1-studio'),{subtree:true,childList:true,characterData:true});
+        check();
+      });
+    }
+    click('audition-shared-mix');
+    await waitForStatus('Playing shared mix');
+    const until=performance.now()+350;
+    while(performance.now()<until){}
+    await waitForStatus('Shared mix finished');
+    click('audition-shared-mix');
+    click('audition-shared-mix');
+    await waitForStatus('Shared mix stopped');
     return rows;
   })()`),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Candidate validation timed out')),180000);})]);
-  console.log('PASS candidate project reload, MIDI retention and compiled stereo WAV export',JSON.stringify(rows));
+  console.log('PASS candidate project reload, MIDI retention and compiled stereo WAV export; 100-track real-time audition across a UI stall and cancellation',JSON.stringify(rows));
 }finally{
   clearTimeout(timeout);c?.close();chrome.kill();
   if(chrome.exitCode===null && chrome.signalCode===null)await exited;

@@ -19,7 +19,7 @@ export async function renderSharedArrangement(project, rate, frames, transport, 
   await context.audioWorklet.addModule(new URL('studio-worklet.mjs', url));
   const node = new AudioWorkletNode(context, 'sy1-shared-studio-experimental', {
     numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
-    processorOptions: {module, project, initialTransport: transport, offlineFrames: frames}
+    processorOptions: {module, project, initialTransport: transport, renderFrames: frames}
   });
   let timer;
   const completion = new Promise((resolve, reject) => {

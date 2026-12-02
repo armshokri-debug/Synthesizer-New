@@ -11,11 +11,11 @@ async function loadModule(base){
   const response=await fetch(base+'studio.wasm');if(!response.ok)throw Error(`WASM fetch failed: ${response.status}`);
   return WebAssembly.compile(await response.arrayBuffer());
 }
-async function constructNode(context,project,module,base){
+async function constructNode(context,project,module,base,playbackOptions={}){
   if(context.state!=='suspended')throw Error('Suspend AudioContext before constructing experimental engine');
   await context.audioWorklet.addModule(base+'studio-worklet.mjs');
   if(context.state!=='suspended')throw Error('Context resumed during preparation');
-  const node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],processorOptions:{module,project}});
+  const node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],processorOptions:{...playbackOptions,module,project}});
   // AudioWorklet initialization may require the context to resume; caller
   // must await ready before connecting output or issuing commands.
   let closed=false,settled=false,resolveReady,rejectReady;
@@ -23,6 +23,8 @@ async function constructNode(context,project,module,base){
   // The caller can attach its readiness handler after preparation; do not
   // emit an unhandled rejection if initialization fails before that point.
   ready.catch(()=>{});
+  let resolveFinished;
+  const finished=new Promise(resolve=>{resolveFinished=resolve;});
   const listeners=new Set();
   const notify=reason=>{for(const listener of listeners)listener(reason);};
   const fail=reason=>{
@@ -34,11 +36,12 @@ async function constructNode(context,project,module,base){
   node.port.onmessage=({data})=>{
     if(closed)return;
     if(data?.type==='ready'&&!settled){settled=true;resolveReady();}
+    else if(data?.type==='rendered' && data.frames===playbackOptions.renderFrames)resolveFinished();
     else if(data?.type==='error')fail(data.reason??'Shared Studio error');
   };
   node.port.onmessageerror=()=>fail('Shared Studio message error');
   node.onprocessorerror=()=>fail('Shared Studio processor failed');
-  return {node,ready,onError(listener){listeners.add(listener);return()=>listeners.delete(listener);},dispose(){if(!settled){settled=true;rejectReady(Error('Shared Studio disposed'));}close();listeners.clear();}};
+  return {node,ready,finished,onError(listener){listeners.add(listener);return()=>listeners.delete(listener);},dispose(){if(!settled){settled=true;rejectReady(Error('Shared Studio disposed'));}close();listeners.clear();}};
 }
 export async function prepareSharedStudioNode(context, project, base='./shared-studio/') {
   if(context.state!=='suspended')throw Error('Suspend AudioContext before constructing experimental engine');
@@ -54,13 +57,13 @@ export async function createScalableStudioSession(context,base='./shared-studio/
   let closed=false,busy=false;const candidates=new Set();
   return {
     get sampleRate(){return context.sampleRate;},
-    async prepare(project,bpm,frames,options){
+    async prepare(project,bpm,frames,options,playbackOptions={}){
       if(closed||busy||context.state!=='suspended')throw Error('Scalable Studio must be suspended and available');
       busy=true;
       try{
         const result=await coordinator.prepare(project,context.sampleRate,bpm,frames,worker.render,options);
         if(closed||context.state!=='suspended')throw Error('Scalable Studio preparation cancelled');
-        const node=await constructNode(context,result.project,module,base);
+        const node=await constructNode(context,result.project,module,base,playbackOptions);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
         candidates.add(node);
         return {...node,report:result.report,dispose(){candidates.delete(node);node.dispose();}};
