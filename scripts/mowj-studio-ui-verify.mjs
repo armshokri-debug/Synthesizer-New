@@ -34,13 +34,15 @@ try{
   await click('#st-add-track-btn');
   assert.equal(await cdp.evaluate("SY1_STUDIO.engine.getTracks().length"),before+1);
   // Real note/region data, not a hardcoded illustrative arrangement.
-  await cdp.evaluate("(()=>{const e=SY1_STUDIO.engine;while(e.getTracks().length<3)e.addTrack();e.getTracks().slice(0,3).forEach((t,i)=>t.replaceNoteSpans([{midi:60+i*3,startTick:0,endTick:480,velocity:.7},{midi:64+i*3,startTick:720,endTick:1200,velocity:.8}]));e.setFocusedTrack(e.getTracks()[1].id)})()");
+  await cdp.evaluate("(()=>{const e=SY1_STUDIO.engine;while(e.getTracks().length<3)e.addTrack();e.setBars(12);const tracks=e.getTracks().slice(0,3),names=['tabriz','bam','kashan'];tracks.forEach((t,i)=>{e.setTrackMachine(t.id,names[i]);t.replaceNoteSpans(Array.from({length:10},(_,n)=>({midi:60+i*3+[0,2,4,5,7,5,4,2,0,4][n],startTick:n*480+(i===2?9600:0),endTick:n*480+400+(i===2?9600:0),velocity:.6+(n%3)*.1})));});e.setFocusedTrack(tracks[1].id);const region=e.regions.regions(tracks[1].id)[0];if(region)e.regions.select(region.id)})()");
   await click('.mw-nav-current');
   for(const [width,height] of [[1440,900],[1280,800],[1024,768],[820,1180],[390,844]]){
     await cdp.send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     await sleep(120);
     const m=await cdp.evaluate("(()=>{const e=document.querySelector('.st-daw'),d=document.querySelector('.st-dock'),r=e.getBoundingClientRect(),q=d.getBoundingClientRect();return {root:document.documentElement.scrollWidth,inner:innerWidth,visible:q.height>0,inside:r.left>=-1&&r.right<=innerWidth+1&&q.bottom<=innerHeight+1}})()");
     assert(m.root<=m.inner+1&&m.visible&&m.inside,"layout overflow "+width+"x"+height+" "+JSON.stringify(m));
+    if(width>=1000){const h=await cdp.evaluate("document.querySelector('.st-arr-toolbar').getBoundingClientRect().height");assert(h<=62,"desktop toolbar unexpectedly wrapped: "+h);}
+    assert(await cdp.evaluate("!!document.querySelector('#mw-arr-snap')"),"arrangement snap missing");
     const {data}=await cdp.send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(out+"/"+width+"x"+height+".png",Buffer.from(data,"base64"));
   }
   assert.deepEqual(errors,[]);

@@ -919,6 +919,11 @@ export function renderStudioHtml(): string {
     </div>`;
   }
 
+  const dockTabsHtml=`<div class="st-dock-tabs" role="tablist" aria-label="Studio views">
+                <button type="button" class="st-dock-tab${activeDockTab === "piano-roll" && !dockCollapsed ? " is-active" : ""}" id="st-tab-pianoroll" role="tab" aria-selected="${activeDockTab === "piano-roll" && !dockCollapsed}" data-st-action="dock-tab" data-st-dock-tab="piano-roll" aria-label="Piano Roll">${stIcon("notes")}<span class="st-dock-label">Piano Roll</span></button>
+                <button type="button" class="st-dock-tab${activeDockTab === "mixer" && !dockCollapsed ? " is-active" : ""}" id="st-tab-mixer" role="tab" aria-selected="${activeDockTab === "mixer" && !dockCollapsed}" data-st-action="dock-tab" data-st-dock-tab="mixer" aria-label="Mixer">${stIcon("mixer")}<span class="st-dock-label">Mixer</span></button>
+
+              </div>`;
   const instrumentNav=`<button type="button" class="st-btn st-ghost-btn" id="st-tab-instrument" data-st-action="open-track-instrument" title="Return to Instrument" aria-label="Instrument">${stIcon("instrument")}<span>Instrument</span></button>`;
   const topbarLeftHtml=`${mowjWeb ? "" : instrumentNav}<input type="text" class="st-name-input" id="st-project-name" value="${escapeHtml(tr.projectName)}" maxlength="80" aria-label="Project name" placeholder="Untitled Project"/>`;
 
@@ -1108,6 +1113,7 @@ export function renderStudioHtml(): string {
                 }
               </div>
               <div class="st-arr-tb-right">
+                ${mowjWeb ? `<label class="mw-snap-field"><span>Snap</span><select id="mw-arr-snap" class="st-select" aria-label="Arrangement snap grid">${STUDIO_REGION_SNAP_OPTIONS.map(opt=>`<option value="${opt.ticks}"${studioEngine.regions.grid===opt.ticks?" selected":""}>${escapeHtml(opt.label)}</option>`).join("")}</select></label>` : ""}
                 <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-out" aria-label="Zoom out timeline">−</button>
                 <input type="range" class="st-range st-arr-zoom-range" id="st-arr-zoom" min="1" max="4" step="0.25" value="${arrZoom.toFixed(2)}" aria-label="Arrangement horizontal zoom" />
                 <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-in" aria-label="Zoom in timeline">+</button>
@@ -1142,12 +1148,9 @@ export function renderStudioHtml(): string {
           </div>
 
           <section class="st-dock" id="st-dock" aria-label="Studio Bottom Editor">
+            ${mowjWeb ? dockTabsHtml : ""}
             <div class="st-dock-head">
-              <div class="st-dock-tabs" role="tablist" aria-label="Studio views">
-                <button type="button" class="st-dock-tab${activeDockTab === "piano-roll" && !dockCollapsed ? " is-active" : ""}" id="st-tab-pianoroll" role="tab" aria-selected="${activeDockTab === "piano-roll" && !dockCollapsed}" data-st-action="dock-tab" data-st-dock-tab="piano-roll" aria-label="Piano Roll">${stIcon("notes")}<span class="st-dock-label">Piano Roll</span></button>
-                <button type="button" class="st-dock-tab${activeDockTab === "mixer" && !dockCollapsed ? " is-active" : ""}" id="st-tab-mixer" role="tab" aria-selected="${activeDockTab === "mixer" && !dockCollapsed}" data-st-action="dock-tab" data-st-dock-tab="mixer" aria-label="Mixer">${stIcon("mixer")}<span class="st-dock-label">Mixer</span></button>
-
-              </div>
+              ${mowjWeb ? "" : dockTabsHtml}
               <div class="st-dock-focused">
                 <span class="st-dock-track-name">${escapeHtml(focusedMachine.name)}</span>
                 <select class="st-select st-dock-preset-sel" data-st-select="preset" data-track-id="${escapeHtml(focused.id)}" aria-label="${escapeHtml(focusedMachine.name)} preset">
@@ -2805,7 +2808,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       studioEngine.setBars(Number(el.value));
       return;
     }
-    if (el.id === "st-arr-snap") {
+    if (el.id === "st-arr-snap" || el.id === "mw-arr-snap") {
       studioEngine.regions.grid = Math.max(0, Number(el.value) || 0);
       renderStudioPanel();
       return;
