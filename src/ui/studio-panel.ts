@@ -23,7 +23,7 @@ import { bindRegionControls, renderRegions } from "./studio-regions";
  * - Resizable Bottom Dock switching between Piano Roll, Mixer, and unchanged Original Synth Instrument View
  */
 
-import { getMasterVolume, setMasterVolume } from "../engine/bus";
+import { browserLatencyPreference, setBrowserLatencyPreference, getAudioCtxIfAny, getMasterVolume, setMasterVolume } from "../engine/bus";
 import { DRUM_NOTES, DrumVoice, STEP_EDITS, emptyPattern } from "../engine/drums";
 import { escapeHtml, SYNTH_PARAMS, synthDenorm, synthNorm, parseScalaScl } from "../engine/params";
 import { fmtBpm } from "../engine/tempo";
@@ -763,6 +763,8 @@ function stIcon(name: keyof typeof STUDIO_ICONS): string {
 }
 
 export function renderStudioHtml(): string {
+  const audioContext=getAudioCtxIfAny();
+  const latencyMs=(value:number|undefined)=>typeof value==="number"&&Number.isFinite(value)?(value*1000).toFixed(1)+" ms":"unavailable";
   const mowjWeb = typeof document !== "undefined" && !!document.documentElement?.classList && !document.documentElement.classList.contains("is-plugin");
   const tr = studioEngine.getTransportSnapshot();
   const tracks = studioEngine.getTracks();
@@ -973,6 +975,11 @@ export function renderStudioHtml(): string {
             <div class="st-export-menu" id="st-export-menu" role="menu" aria-label="${studioMenuKind === "settings" ? "Studio settings" : "Project actions"}"${exportMenuOpen ? "" : " hidden"}>
               <div class="st-menu-title">${studioMenuKind === "settings" ? "Studio settings" : "Project actions"}</div>
               <div class="st-menu-view"${studioMenuKind !== "settings" ? " hidden" : ""}>
+                ${mowjWeb && exportMenuOpen && studioMenuKind==="settings" ? `<div class="st-menu-label">Browser audio</div>
+                <label class="st-setting-field">Latency preference <select id="st-latency-mode" title="Applies when the next audio context starts">
+                ${["interactive","balanced","playback"].map(mode=>`<option value="${mode}"${mode===browserLatencyPreference()?" selected":""}>${mode}</option>`).join("")}</select></label>
+                <div class="st-menu-label">${audioContext?audioContext.sampleRate+" Hz":"Audio inactive"} · Base ${latencyMs(audioContext?.baseLatency)} · Output ${latencyMs(audioContext?.outputLatency)}</div>
+                <div class="st-menu-label">Scheduler underruns ${studioEngine.getSchedulerDiagnostics().underruns} · Skipped note-ons ${studioEngine.getSchedulerDiagnostics().skippedNoteOns}</div>`:""}
                 <label class="st-setting-field">Tempo <input id="st-bpm-input" type="number" min="40" max="240" step="1" value="${tr.bpm}" aria-label="Tempo BPM" /><span>BPM</span></label>
                 <button type="button" class="st-menu-item${studioEngine.isFiniteScoreExperimentEnabled()?" is-checked":""}" role="menuitemcheckbox" aria-checked="${studioEngine.isFiniteScoreExperimentEnabled()}" id="st-stable-audio-toggle" data-st-action="toggle-stable-audio"${tr.playing||tr.recording?" disabled":""} title="Experimental audio-clock scheduling for supported tracks; other tracks retain the original scheduler">${studioEngine.isFiniteScoreExperimentEnabled()?"✓ ":""}Audio stability preview</button>
                 <button type="button" class="st-menu-item${recSettings.countIn ? " is-checked" : ""}" id="st-countin-btn" role="menuitemcheckbox" aria-checked="${recSettings.countIn}" data-st-action="count-in">${recSettings.countIn ? "✓ " : ""}1-Bar Count-in</button>
@@ -1008,6 +1015,7 @@ export function renderStudioHtml(): string {
                   <button type="button" class="st-btn st-tiny-btn" data-st-action="paste-region-in-place"${studioEngine.regions.canPaste() && !tr.recording ? "" : " disabled"} title="Paste at original position (Cmd/Ctrl+Shift+V)">Paste in place</button>
                 </div>
                 <div class="st-menu-sep"></div>
+              ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="export-shared-wav"${exporting||exportingStems?" disabled":""}>Export shared-engine WAV</button>`:""}
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-wav" data-st-action="export-wav"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Mix</button>
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-stems" data-st-action="export-stems"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Stems</button>
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-midi" data-st-action="export-midi">Export MIDI (SMF-1)</button>
@@ -2617,6 +2625,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           renderStudioPanel();
           break;
         }
+        case "export-shared-wav":
         case "export-wav": {
           exportMenuOpen = false;
           if (exporting || exportingStems) break;
@@ -2633,8 +2642,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           exporting = true;
           setStatus("Rendering 24-bit mix…", "info");
           renderStudioPanel();
-          studioEngine
-            .bounceArrangementWav()
+          (action==="export-shared-wav"?studioEngine.bounceSharedArrangementWav():studioEngine.bounceArrangementWav())
             .then((take) => {
               downloadBlob(take.wav, `sy1-studio-${Math.round(take.bpm)}bpm-24bit.wav`);
               setStatus(`Mix WAV ${take.durationSec.toFixed(1)}s · 24-bit · ${take.sampleRate}Hz`, "ok");
@@ -2775,6 +2783,11 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       return;
     }
 
+    if (el.id === "st-latency-mode") {
+      try {setBrowserLatencyPreference(el.value);setStatus("Latency preference saved · applies on reload","ok");}
+      catch {setStatus("Could not save latency preference","error");}
+      renderStudioPanel();return;
+    }
     if (el.id === "st-master-trim") {
       studioEngine.setMasterTrimDb(Number(el.value));
       return;

@@ -108,6 +108,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/shared-evidence"
           node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/shared-evidence/v12.json"
           bash native/web/validate.sh "$RUNNER_TEMP/shared-evidence/v12.json" "$RUNNER_TEMP/shared-evidence/assets" 2>&1 | tee "$RUNNER_TEMP/shared-evidence/validation.log"
+      - name: Build isolated MOWJ Studio candidate with the tested DSP
+        run: |
+          cp -R "$RUNNER_TEMP/shared-evidence/assets" public/shared-studio
+          npm run build -- --mode candidate
+          npm run preview -- --host 127.0.0.1 --port 4178 > "$RUNNER_TEMP/candidate-preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)" node scripts/mowj-candidate-check.mjs | tee "$RUNNER_TEMP/shared-evidence/candidate.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-studio-candidate
+          path: dist/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

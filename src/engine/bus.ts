@@ -134,11 +134,24 @@ export function onAudioContextStateChange(cb: (state: string, ctx: AudioContext)
 
 let unlockedOnce = false;
 
+export function browserLatencyPreference(): AudioContextLatencyCategory {
+  try {
+    const mode = localStorage.getItem("mowj-browser-latency");
+    if (mode === "balanced" || mode === "playback") return mode;
+  } catch {}
+  return "interactive";
+}
+
+export function setBrowserLatencyPreference(mode: string): void {
+  if (!["interactive", "balanced", "playback"].includes(mode)) throw Error("Invalid latency mode");
+  localStorage.setItem("mowj-browser-latency", mode);
+}
+
 export function getAudioCtx(): AudioContext {
   if (!audioCtx) {
     const AC = window.AudioContext || (window as any).webkitAudioContext;
     if (AC) {
-      audioCtx = new AC({ latencyHint: "interactive" });
+      audioCtx = new AC({ latencyHint: browserLatencyPreference() });
       const ctx = audioCtx;
       if (typeof ctx.addEventListener === "function") {
         ctx.addEventListener("statechange", () => {

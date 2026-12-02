@@ -10,7 +10,8 @@ export const STUDIO_PPQ = 480;
 export const STUDIO_BEATS_PER_BAR = 4;
 export const STUDIO_TICKS_PER_BAR = STUDIO_PPQ * STUDIO_BEATS_PER_BAR; // 1920
 export const STUDIO_INITIAL_TRACKS = 2;
-export const STUDIO_MAX_TRACKS = 4;
+// Only the isolated web candidate opts into the scalable project format.
+export const STUDIO_MAX_TRACKS = import.meta.env?.MODE === "candidate" ? 100 : 4;
 export const STUDIO_BAR_PRESETS = [8, 12, 64, 128] as const;
 export const STUDIO_MIN_BARS = 1;
 export const STUDIO_MAX_BARS = 512;

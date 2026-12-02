@@ -25,6 +25,7 @@ import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import type { NativeStudioSession } from "./native-studio-session";
+import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
 import { preparedPlayback, preparedTrack, type PreparedMacroBinding } from "./prepared-playback";
 import { encodeStudioMidi } from "./midi-io";
 import {
@@ -282,7 +283,7 @@ export class SY1StudioEngine {
   private focusedTrackId: string;
   private projectId = createProjectId();
   private projectName = "Untitled Project";
-  private masterTrimDb = 0;
+  private masterTrimDb = import.meta.env?.MODE==="candidate" ? -6 : 0;
   private preClipMeterBuf = new Float32Array(4096);
   private hasRestoredBpmPending = false;
   private masterBus: StudioMasterBus | null = null;
@@ -2254,7 +2255,7 @@ export class SY1StudioEngine {
     while (nextId === this.projectId) nextId = createProjectId();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(opts.name ?? "Untitled Project");
-    this.applyMasterTrim(0);
+    this.applyMasterTrim(import.meta.env?.MODE==="candidate" ? -6 : 0);
     const nextBpm = Math.max(40, Math.min(240, Math.round(opts.bpm ?? 110)));
     const nextBars = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(opts.bars ?? 8)));
     this.bpm = nextBpm;
@@ -2599,6 +2600,16 @@ export class SY1StudioEngine {
    * uncompressed 24-bit stereo PCM WAV using OfflineAudioContext with real
    * isolated SY-1 AudioWorklet tracks and identical FX + StudioMasterBus.
    */
+  async bounceSharedArrangementWav() {
+    const project=this.exportNativePlayback();
+    const bpm=project.editableProject.bpm;
+    const rate=getAudioCtxIfAny()?.sampleRate??48000;
+    const frames=Math.ceil(project.editableProject.bars*4*60*rate/bpm);
+    const audio=await renderSharedArrangement(project,rate,frames,{beat:0,bpm,playing:true});
+    return {wav:encodeWav([[audio.getChannelData(0)],[audio.getChannelData(1)]],frames,rate),
+      bpm, durationSec:audio.duration, sampleRate:rate};
+  }
+
   async bounceArrangementWav(options: {
     sampleRate?: number;
     bars?: number;

@@ -5,6 +5,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   constructor(options){
     super();const {module,project,initialTransport}=options.processorOptions;
     this.engine=createStudioWasm(module,sampleRate,project);
+    this.offlineFrames=options.processorOptions.offlineFrames??0;
     this.panic=false;
     if(initialTransport){const {beat,bpm,playing,loop=false,loopStart=0,loopEnd=0}=initialTransport;if(!this.engine.transport(beat,bpm,playing,loop,loopStart,loopEnd))throw Error('Invalid initial transport');}
     this.frames=new Float64Array(1024);this.data=new Uint8Array(4096);this.head=0;this.tail=0;this.last=-1;this.failed=false;
@@ -42,6 +43,10 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         l.fill(0);r.fill(0);this.failed=true;this.port.postMessage({type:'error',reason:'native render/MIDI failure'});return true;
       }
       this.panic=false;
+    }
+    if(this.offlineFrames && currentFrame+l.length>=this.offlineFrames){
+      this.port.postMessage({type:'rendered',frames:this.offlineFrames});
+      this.offlineFrames=0;
     }
     return true;
   }
