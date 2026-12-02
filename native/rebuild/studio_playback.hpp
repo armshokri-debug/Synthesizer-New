@@ -146,6 +146,9 @@ class StudioPlayback {
     }
     for(size_t m=0;m<track.macros.size();++m)track.macroValues[m]=track.macros[m].seed;
     if(track.engine){track.engine->enableStudioFxEco();++liveCount_;liveChannels_[track.midiChannel]=true;}
+    // Panning coefficients are independent of sample position and gain.
+    // Prime the cache outside the audio callback; refresh only when pan changes.
+    panCoefficients_[count_].set(track.pan);
     tracks_[count_++]=std::move(track);
     return true;
   }
@@ -215,6 +218,8 @@ class StudioPlayback {
     playing_=playing;
     if(resetLive)panic();
     const auto recordingMask = playing && recording && recording->take ? recording->mask : 0u;
+    // Shared frozen tracks use one sample anchor per span, not one conversion per track.
+    const int64_t frozenFirst=(playing&&frozenCount_)?std::llround(anchor_*rate_*60/bpm_)+elapsed_:int64_t(-1);
     bool solo=false;
     for(size_t i=0;i<count_;++i) solo|=tracks_[i].solo;
     for(size_t i=0;i<count_;++i) {
@@ -235,9 +240,9 @@ class StudioPlayback {
       const auto pan=track.pan;
       const float gain=static_cast<float>((solo?!track.solo:track.mute)?0:track.volume*master_);
       // Web Audio stereo equal-power panner, not mono constant-power balance.
-      constexpr double halfPi=1.57079632679489661923;
-      const float c=static_cast<float>(std::cos((pan<=0?pan+1:pan)*halfPi));
-      const float s=static_cast<float>(std::sin((pan<=0?pan+1:pan)*halfPi));
+      auto& coefficients=panCoefficients_[i];
+      if(coefficients.pan!=pan)coefficients.set(pan);
+      const float c=coefficients.c,s=coefficients.s;
       const MixMatrix target{gain*(pan>0?c:1.f),gain*(pan<0?c:0.f),
                              gain*(pan>0?s:0.f),gain*(pan<0?s:1.f)};
       if(!mixReady_[i]){mixCurrent_[i]=target;mixReady_[i]=true;}
@@ -248,7 +253,7 @@ class StudioPlayback {
         if(!playing && current==target)continue;
         if(current==target&&gain==0)continue;
         const auto& f=*track.frozen;
-        const auto first=playing?std::llround(anchor_*rate_*60/bpm_)+elapsed_:int64_t(-1);
+        const auto first=frozenFirst;
         if(playing&&current==target&&first>=0){
           if(uint64_t(first)>=f.left.size())continue;
           const int n=int(std::min<size_t>(frames,f.left.size()-size_t(first)));
@@ -490,6 +495,17 @@ class StudioPlayback {
     const bool matched=liveChannels_[channel];
     return matched?tracks_[index].midiChannel==channel:index==focus_;
   }
+  struct PanCoefficients {
+    double pan=0;
+    float c=0,s=1;
+    void set(double value) noexcept {
+      constexpr double halfPi=1.57079632679489661923;
+      pan=value;
+      const double angle=(pan<=0?pan+1:pan)*halfPi;
+      c=static_cast<float>(std::cos(angle));
+      s=static_cast<float>(std::sin(angle));
+    }
+  };
   struct MixMatrix {
     float ll=0,lr=0,rl=0,rr=0;
     bool operator==(const MixMatrix& o) const noexcept {return ll==o.ll&&lr==o.lr&&rl==o.rl&&rr==o.rr;}
@@ -508,6 +524,7 @@ class StudioPlayback {
   int64_t countInFrames_=0,countInElapsed_=0,clickAge_=-1;
   float clickVolume_=.25f;
   float smooth_;
+  std::array<PanCoefficients,maxTracks> panCoefficients_{};
   std::array<MixMatrix,maxTracks> mixCurrent_{};
   std::array<bool,maxTracks> mixReady_{};
   std::array<bool,17> liveChannels_{};

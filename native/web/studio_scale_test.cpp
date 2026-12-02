@@ -8,6 +8,8 @@
 #include <ctime>
 #include <new>
 #include <limits>
+#include <cstring>
+#include <cstdint>
 using namespace sy1::rebuild;
 namespace { bool rt=false;unsigned allocs=0,frees=0; }
 void* operator new(size_t n){if(rt)++allocs;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
@@ -59,19 +61,20 @@ static bool scale(double rate,const std::array<Clip,4>& clips,int active,int sec
  assert(!sy1_web_transport(0,121,1,1,0,4));assert(sy1_web_transport(0,bpm,1,1,0,4));
  assert(sy1_web_apply_mixer(-6,0));assert(!sy1_web_live(0,144,60,100,1));assert(sy1_web_apply_mixer(-6,100-active));
  const int length=int(rate*seconds),block=128;
- std::vector<double> times;times.reserve(length/block+1);double peak=0,cpuPeak=0,wallPeak=0;unsigned missed=0,wallMissed=0,clipped=0,blocks=0;
+ std::vector<double> times;times.reserve(length/block+1);double peak=0,cpuPeak=0,wallPeak=0;unsigned missed=0,wallMissed=0,clipped=0,blocks=0;uint64_t hash=14695981039346656037ull;
  for(int i=0;i<length;i+=block){const int n=std::min(block,length-i);const double budget=n*1e6/rate;
   const double before=cpu();const auto start=std::chrono::steady_clock::now();rt=true;
-  if(blocks%64==0){assert(sy1_web_mixer(0,(blocks%128)?0:.0075,.25,0,0));assert(sy1_web_apply_mixer(-6,100-active));}
+  if(blocks%64==0){assert(sy1_web_mixer(0,(blocks%128)?0:.0075,(blocks%256)?-.25:.25,0,0));assert(sy1_web_apply_mixer(-6,100-active));}
   if(i==0){assert(sy1_web_live(12,144,72,100,1));}if(i==4096){assert(sy1_web_live(12,128,72,0,1));}
   assert(sy1_web_render_clocked(n,0));rt=false;
   const auto end=std::chrono::steady_clock::now();const double used=cpu()-before,wall=std::chrono::duration<double,std::micro>(end-start).count();
   times.push_back(used);cpuPeak=std::max(cpuPeak,used);wallPeak=std::max(wallPeak,wall);missed+=used>budget;wallMissed+=wall>budget;
-  for(int j=0;j<n;++j)for(float v:{sy1_web_left()[j],sy1_web_right()[j]}){assert(std::isfinite(v));peak=std::max(peak,double(std::abs(v)));clipped+=std::abs(v)>1;}
+  for(int j=0;j<n;++j)for(float v:{sy1_web_left()[j],sy1_web_right()[j]}){assert(std::isfinite(v));uint32_t bits;std::memcpy(&bits,&v,sizeof(bits));hash=(hash^bits)*1099511628211ull;peak=std::max(peak,double(std::abs(v)));clipped+=std::abs(v)>1;}
   ++blocks;
  }
  std::sort(times.begin(),times.end());assert(peak>0);assert(!clipped);
  std::printf("%.0f Hz / 100 tracks (%d live, %d cached) / %ds: %u callbacks, CPU p99 %.2f us peak %.2f us misses %u, wall peak %.2f us misses %u, PCM peak %.5f clipped %u\n",rate,active,100-active,seconds,blocks,times[(times.size()-1)*99/100],cpuPeak,missed,wallPeak,wallMissed,peak,clipped);std::fflush(stdout);
+ std::printf("SCALE_PCM %.0f %d %016llx\n",rate,active,static_cast<unsigned long long>(hash));
  sy1_web_destroy();return missed==0&&wallMissed==0;
 }
 static void rejection(){

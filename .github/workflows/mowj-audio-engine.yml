@@ -1,0 +1,112 @@
+name: MOWJ audio engine isolated gates
+on:
+  push:
+    branches: [dev/mowj-audio-engine]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Paired native mixer PCM and deadline qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/base"
+          git archive 70f47d0f0fe108fd1f37c10cbf21e691cec5aa1c native | tar -x -C "$RUNNER_TEMP/base"
+          cp native/web/studio_scale_test.cpp "$RUNNER_TEMP/base/native/web/"
+          for kind in before after; do
+            root="$PWD"
+            if [[ "$kind" == before ]]; then root="$RUNNER_TEMP/base"; fi
+            c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/studio_abi.cpp" "$root/native/web/studio_scale_test.cpp" -o "$RUNNER_TEMP/scale-$kind"
+            c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/studio_abi.cpp" "$root/native/web/studio_deadline_probe.cpp" -o "$RUNNER_TEMP/deadline-$kind"
+          done
+          # Identical fixture and compiler. Keep timing failure visible; do not skip parity.
+          set +e
+          "$RUNNER_TEMP/scale-before" 10 > evidence/scale-before.log 2>&1
+          before=$?
+          "$RUNNER_TEMP/scale-after" 10 > evidence/scale-after.log 2>&1
+          after=$?
+          "$RUNNER_TEMP/deadline-before" 10 --require-deadlines > evidence/deadline-before.log 2>&1
+          db=$?
+          "$RUNNER_TEMP/deadline-after" 10 --require-deadlines > evidence/deadline-after.log 2>&1
+          da=$?
+          set -e
+          cat evidence/*.log
+          echo "Exit status: scale baseline=$before candidate=$after; deadline baseline=$db candidate=$da"
+          grep '^SCALE_PCM ' evidence/scale-before.log > evidence/pcm-before
+          grep '^SCALE_PCM ' evidence/scale-after.log > evidence/pcm-after
+          test "$(wc -l < evidence/pcm-after)" -eq 4
+          cmp evidence/pcm-before evidence/pcm-after
+          grep '^PCM hash=' evidence/deadline-before.log > evidence/live-before
+          grep '^PCM hash=' evidence/deadline-after.log > evidence/live-after
+          test "$(wc -l < evidence/live-after)" -eq 2
+          cmp evidence/live-before evidence/live-after
+          echo 'PASS paired PCM: four 100-track cases and two four-live-track cases'
+          c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/studio_playback_test.cpp -pthread -o "$RUNNER_TEMP/playback"
+          "$RUNNER_TEMP/playback"
+          test "$after" -eq 0 && test "$da" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mowj-native-paired
+          path: evidence
+  web-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: npm run lint
+      - run: bun test --preload ./tests/vite-worklet-preload.js tests
+      - run: npm run build
+      - name: Current web engine real-time diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          npm run preview -- --host 127.0.0.1 --port 4178 > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4178/ >/dev/null
+          node scripts/studio-realtime-stress.mjs
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Install pinned Emscripten 3.1.74
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+      - name: Actual WASM DSP, 100-track cache and Chromium audio worklet
+        shell: bash
+        run: |
+          set -eo pipefail
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          set -u
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          mkdir -p "$RUNNER_TEMP/shared-evidence"
+          node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/shared-evidence/v12.json"
+          bash native/web/validate.sh "$RUNNER_TEMP/shared-evidence/v12.json" "$RUNNER_TEMP/shared-evidence/assets" 2>&1 | tee "$RUNNER_TEMP/shared-evidence/validation.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mowj-wasm-evidence
+          path: ${{ runner.temp }}/shared-evidence
+          if-no-files-found: warn
