@@ -3173,3 +3173,105 @@ html.is-studio-instrument .sy1-shell .kb-area.is-drums .kb.is-pads {grid-templat
 .st-pr-region-bands span.is-active{background:#d9ad4820;border-color:#d9ad4899}
 .st-pr-note{min-width:2px;padding-left:min(4px,1%);padding-right:min(9px,1%)}
 .st-pr-note-resize{max-width:45%}
+
+
+/* MOWJ Studio — web arrangement skin. Native plugin and instrument skins remain unchanged. */
+html:not(.is-plugin) #sy1-studio {
+  --st-bg:#091622; --st-surface:#101e2b; --st-surface-2:#152634; --st-surface-3:#213343;
+  --st-ink:#f6edda; --st-ink-dim:#c0c6c8; --st-ink-muted:#91a4af;
+  --st-border:#293c48; --st-border-hi:#645744; --st-accent:#edbd76; --st-accent-soft:#c890422b;
+  --st-accent-border:#a47b46; --st-rec:#f06b62; --st-ok:#5acfc0;
+  --st-hdr-w:clamp(188px,22vw,350px);
+  font-family:Inter,"Helvetica Neue",Arial,sans-serif;
+}
+html:not(.is-plugin) #sy1-studio .st-daw {padding:8px 14px 0; gap:8px; background:radial-gradient(ellipse at 68% 0%,#153443 0%,#0b1925 38%,#08131d 90%);}
+html:not(.is-plugin) #sy1-studio .mw-brandbar{display:flex;align-items:center;gap:24px;min-height:60px;flex:none;position:relative;isolation:isolate;}
+html:not(.is-plugin) #sy1-studio .mw-logo{display:flex;flex-direction:column;align-items:center;justify-content:center;flex:none;width:132px;color:#ffe7b9;line-height:1;border-right:1px solid #6c604b;padding-right:14px;}
+html:not(.is-plugin) #sy1-studio .mw-logo svg{width:88px;height:22px;}
+html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:21px;font-weight:500;letter-spacing:.18em;}
+html:not(.is-plugin) #sy1-studio .mw-logo small{font-size:8px;letter-spacing:.48em;padding-top:4px;}
+html:not(.is-plugin) #sy1-studio .mw-nav{display:flex;align-items:center;gap:16px;flex:none;z-index:1;}
+html:not(.is-plugin) #sy1-studio .mw-nav .st-btn,html:not(.is-plugin) #sy1-studio .mw-nav-current{font-size:13px;font-weight:500;letter-spacing:.13em;text-transform:uppercase;min-height:42px;padding:0 12px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;box-shadow:none;color:#c9d0d5;}
+html:not(.is-plugin) #sy1-studio .mw-nav-current{border-bottom:2px solid #f1c98b;color:#ffe2ae;text-shadow:0 0 16px #f2b96877;}
+html:not(.is-plugin) #sy1-studio .mw-nav .st-ui-icon{display:none;}
+html:not(.is-plugin) #sy1-studio .mw-wave{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1;}
+html:not(.is-plugin) #sy1-studio .mw-brandbar>.mw-wave{left:36%;width:64%;opacity:.8;}
+html:not(.is-plugin) #sy1-studio .st-topbar{min-height:62px;padding:7px 12px;border:1px solid #354450;border-radius:16px;background:linear-gradient(180deg,#172735,#101b26);box-shadow:inset 0 1px #ffffff09;gap:10px;}
+html:not(.is-plugin) #sy1-studio .st-tb-left{flex:1 1 160px;}
+html:not(.is-plugin) #sy1-studio .st-name-input{border:1px solid #42505b;border-radius:9px;background:#0d1924;color:var(--st-ink);padding:10px 12px;width:100%;max-width:250px;font-size:14px;}
+html:not(.is-plugin) #sy1-studio .st-btn,html:not(.is-plugin) #sy1-studio .st-select,html:not(.is-plugin) #sy1-studio .st-dock-tab,html:not(.is-plugin) #sy1-studio .st-icon-btn{border-color:#40505a;border-radius:7px;background:linear-gradient(180deg,#25343e,#13212d);color:#e7e2d6;}
+html:not(.is-plugin) #sy1-studio .st-btn:hover:not(:disabled),html:not(.is-plugin) #sy1-studio .st-dock-tab:hover{border-color:#c49b63;color:#fff4db;background:#283b48;}
+html:not(.is-plugin) #sy1-studio .st-btn.is-active,html:not(.is-plugin) #sy1-studio .st-dock-tab.is-active{background:linear-gradient(180deg,#f7d8a1,#c28c47);border-color:#ffdfaa;color:#20190f;box-shadow:inset 0 1px #fff3,0 0 12px #ecb66820;}
+html:not(.is-plugin) #sy1-studio .st-btn.is-play{border:1px solid #55d2bd;background:#173c42;color:#75ecd3;border-radius:50%;}
+html:not(.is-plugin) #sy1-studio .st-btn.is-play.is-active{background:#2c887e;color:#effff9;}
+html:not(.is-plugin) #sy1-studio .st-btn.is-rec{color:#fb746b;}
+html:not(.is-plugin) #sy1-studio .st-btn.is-rec.is-active{background:#652e34;border-color:#ef746d;color:#fff1df;}
+html:not(.is-plugin) #sy1-studio .st-lcd{background:#08131c;border:1px solid #3c4d59;border-radius:10px;padding:3px 10px;}
+html:not(.is-plugin) #sy1-studio .st-clock{color:#fff3dc;font-size:18px;font-weight:700;}
+html:not(.is-plugin) #sy1-studio .st-bpm-val{background:transparent;border:0;color:#d4d7da;box-shadow:none;}
+html:not(.is-plugin) #sy1-studio .mw-output{display:flex;align-items:center;gap:10px;flex:0 1 200px;min-width:100px;}
+html:not(.is-plugin) #sy1-studio .mw-meter{width:100%;height:20px;border:1px solid #43616a;border-radius:50%;overflow:hidden;background:#07171d;box-shadow:inset 0 0 8px #000;display:flex;align-items:center;}
+html:not(.is-plugin) #sy1-studio .mw-meter span{display:block;width:100%;height:8px;transform-origin:left center;background:repeating-linear-gradient(90deg,#62e5bd 0 3px,transparent 3px 5px);filter:drop-shadow(0 0 4px #4bd7ab);}
+html:not(.is-plugin) #sy1-studio .mw-volume{display:flex;align-items:center;gap:5px;font-size:10px;color:#e3cda9;}
+html:not(.is-plugin) #sy1-studio .mw-volume input{width:48px;min-width:0;}
+html:not(.is-plugin) #sy1-studio .st-workspace{gap:8px;}
+html:not(.is-plugin) #sy1-studio .st-main{gap:0;}
+html:not(.is-plugin) #sy1-studio .st-arr-wrap,html:not(.is-plugin) #sy1-studio .st-dock{border:1px solid #344653;border-radius:15px;background:#0b1823;box-shadow:inset 0 1px #ffffff07;}
+html:not(.is-plugin) #sy1-studio .st-arr-toolbar{background:linear-gradient(180deg,#1a2934,#101d28);border-bottom:1px solid #344653;min-height:48px;padding:5px 9px;}
+html:not(.is-plugin) #sy1-studio .mw-edit-tabs{display:flex;align-items:center;gap:2px;background:#091621;border:1px solid #43505b;border-radius:9px;padding:3px;}
+html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn{padding:0 12px;display:flex;align-items:center;gap:6px;min-height:34px;white-space:nowrap;font-size:13px;}
+html:not(.is-plugin) #sy1-studio .st-arr-scroll{background:#0b1823;}
+html:not(.is-plugin) #sy1-studio .st-ruler-row{border-bottom:1px solid #795e3e;}
+html:not(.is-plugin) #sy1-studio .st-ruler-label{background:#14232e;color:#e2c89d;text-transform:uppercase;letter-spacing:.12em;font-size:12px;}
+html:not(.is-plugin) #sy1-studio .st-ruler{background:#302c27;color:#f5e5c7;}
+html:not(.is-plugin) #sy1-studio .st-ruler-mark{color:#f5e5c7;}
+html:not(.is-plugin) #sy1-studio .st-ruler-loop{border-color:#efc27f;background:#cda25e24;}
+html:not(.is-plugin) #sy1-studio .st-track{background:#0d1b27;min-height:76px;border-color:#2a3a47;}
+html:not(.is-plugin) #sy1-studio .st-track-ctl{background:#12232e;border-right-color:#344956;box-shadow:none;gap:6px;padding:8px 12px;}
+html:not(.is-plugin) #sy1-studio .st-track.is-focused .st-track-ctl{background:linear-gradient(110deg,#264351,#1b2b3a);box-shadow:inset 5px 0 #53c1d9;}
+html:not(.is-plugin) #sy1-studio .st-track.is-focused .st-lane{background:#162632;}
+html:not(.is-plugin) #sy1-studio .st-track-focus{background:#263846;color:#a6c1ce;border-radius:50%;}
+html:not(.is-plugin) #sy1-studio .st-track.is-focused .st-track-focus{color:#66d0de;background:#163b49;}
+html:not(.is-plugin) #sy1-studio .st-machine-sel{font-size:14px;font-weight:600;background:#13232f;border:0;}
+html:not(.is-plugin) #sy1-studio .st-mini-btn{min-width:27px;min-height:25px;padding:0 4px;}
+html:not(.is-plugin) #sy1-studio .st-range{accent-color:#e9b56b;}
+html:not(.is-plugin) #sy1-studio .st-lane-barline{background:#8da5b512;}
+html:not(.is-plugin) #sy1-studio .st-lane-barline.is-major{background:#91a5b32d;}
+html:not(.is-plugin) #sy1-studio .st-lane-empty{color:#99abb7;font-size:12px;}
+html:not(.is-plugin) #sy1-studio .st-clip{border-radius:8px;--mw-clip:#4db8c8;background:linear-gradient(180deg,#1e5864,#12323d);border-color:#4db8c887;box-shadow:inset 0 1px #ffffff15;}
+html:not(.is-plugin) #sy1-studio .st-clip.is-selected{--mw-clip:#ffdb97;background:linear-gradient(180deg,#77532c,#382e26);border-color:#f8cc85;outline:1px solid #f8cc85;box-shadow:inset 0 0 14px #f1b85c22;}
+html:not(.is-plugin) #sy1-studio .st-clip-head{background:transparent;color:#f6ead4;font-size:11px;line-height:20px;flex-basis:20px;}
+html:not(.is-plugin) #sy1-studio .st-note-bar{background:var(--mw-clip,#6ad2dc);border-radius:2px;height:3px;}
+html:not(.is-plugin) #sy1-studio .st-playhead{background:#efbb6c;box-shadow:0 0 5px #efbb6c55;}
+html:not(.is-plugin) #sy1-studio .st-dock-resizer{height:10px;flex-basis:10px;}
+html:not(.is-plugin) #sy1-studio .st-dock-head{background:#152634;border-bottom-color:#344653;padding:6px 10px;min-height:46px;}
+html:not(.is-plugin) #sy1-studio .st-dock-tab{font-size:13px;min-height:36px;}
+html:not(.is-plugin) #sy1-studio .st-dock-track-name{color:#efc685;}
+html:not(.is-plugin) #sy1-studio .st-dock-body{background:#0c1925;}
+html:not(.is-plugin) #sy1-studio .st-pr{background:#0b1924;}
+html:not(.is-plugin) #sy1-studio .st-pr-toolbar{background:#132430;border-bottom:1px solid #364854;padding:5px 9px;}
+html:not(.is-plugin) #sy1-studio .st-pr-track-badge{color:#f3cb8b;}
+html:not(.is-plugin) #sy1-studio .st-pr-ruler,html:not(.is-plugin) #sy1-studio .st-pr-corner{background:#272c2e;border-color:#896b46;}
+html:not(.is-plugin) #sy1-studio .st-pr-grid{background:#10202c;}
+html:not(.is-plugin) #sy1-studio .st-pr-row{background:#132431;border-color:#8296a61a;}
+html:not(.is-plugin) #sy1-studio .st-pr-row.is-black{background:#0e1c27;}
+html:not(.is-plugin) #sy1-studio .st-pr-row.is-c{border-color:#738fa547;}
+html:not(.is-plugin) #sy1-studio .st-pr-vline.is-bar{background:#91a8b33c;}
+html:not(.is-plugin) #sy1-studio .st-pr-vline.is-beat{background:#91a8b31e;}
+html:not(.is-plugin) #sy1-studio .st-pr-note{background:linear-gradient(180deg,#ffe4b2,#dca65c);border:1px solid #ffe4b2;border-radius:4px;color:#30220e;box-shadow:0 0 4px #f8ce7633;}
+html:not(.is-plugin) #sy1-studio .st-pr-note.is-selected{background:#ffe5ac;outline:1px solid #fff2d6;}
+html:not(.is-plugin) #sy1-studio .st-pr:not(.is-drum-mode) .st-pr-key{background:linear-gradient(90deg,#b8ac99,#f4e9d8);color:#332e28;}
+html:not(.is-plugin) #sy1-studio .st-pr:not(.is-drum-mode) .st-pr-key.is-black{background:linear-gradient(90deg,#0c131a,#2a333b);color:#d8dce0;}
+html:not(.is-plugin) #sy1-studio .st-pr-vel-lane,html:not(.is-plugin) #sy1-studio .st-pr-vel-bar{background:#10212c;}
+html:not(.is-plugin) #sy1-studio .st-pr-vel-stem,html:not(.is-plugin) #sy1-studio .st-pr-vel-head{background:#edbd76;}
+html:not(.is-plugin) #sy1-studio .st-mixer{background:#0c1a25;gap:8px;padding:8px;}
+html:not(.is-plugin) #sy1-studio .st-mix-strip{background:linear-gradient(180deg,#1b2b36,#0c1924);border:1px solid #354b58;border-radius:10px;}
+html:not(.is-plugin) #sy1-studio .st-mix-strip.is-focused{border-color:#d6ad75;}
+html:not(.is-plugin) #sy1-studio .st-mix-meter-fill{background:linear-gradient(0deg,#227d81,#72e6ca,#f7d99a);}
+html:not(.is-plugin) #sy1-studio .st-browser,html:not(.is-plugin) #sy1-studio .st-export-menu,html:not(.is-plugin) #sy1-studio .st-drawer{background:#142530;border-color:#4b5a63;}
+html:not(.is-plugin) #sy1-studio .mw-footer{position:relative;height:clamp(18px,4.2vh,42px);flex:none;isolation:isolate;overflow:hidden;}
+html:not(.is-plugin) #sy1-studio :focus-visible{outline:2px solid #7be5d6;outline-offset:2px;}
+@media(max-width:1250px){html:not(.is-plugin) #sy1-studio .mw-output{display:none;}html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn{padding-inline:7px;}}
+@media(max-width:760px){html:not(.is-plugin) #sy1-studio{--st-hdr-w:155px;}html:not(.is-plugin) #sy1-studio .st-daw{padding:5px;gap:5px;}html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:42px;gap:8px;}html:not(.is-plugin) #sy1-studio .mw-logo{width:81px;padding-right:7px;}html:not(.is-plugin) #sy1-studio .mw-logo svg{width:54px;height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}html:not(.is-plugin) #sy1-studio .mw-logo small{font-size:6px;}html:not(.is-plugin) #sy1-studio .mw-nav{gap:2px;}html:not(.is-plugin) #sy1-studio .mw-nav .st-btn,html:not(.is-plugin) #sy1-studio .mw-nav-current{font-size:11px;letter-spacing:.03em;padding:0 6px;}html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}html:not(.is-plugin) #sy1-studio .st-track-ctl{padding:5px;}html:not(.is-plugin) #sy1-studio .st-topbar{padding:4px;gap:4px;}}
+@media(max-height:520px){html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:36px;}html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}html:not(.is-plugin) #sy1-studio .mw-logo svg{height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}}
+@media(pointer:coarse){html:not(.is-plugin) #sy1-studio .mw-nav button,html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn,html:not(.is-plugin) #sy1-studio .st-dock-tab{min-height:44px;}html:not(.is-plugin) #sy1-studio .st-mini-btn{min-height:32px;}}

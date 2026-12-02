@@ -755,6 +755,7 @@ function stIcon(name: keyof typeof STUDIO_ICONS): string {
 }
 
 export function renderStudioHtml(): string {
+  const mowjWeb = typeof document !== "undefined" && !document.documentElement.classList.contains("is-plugin");
   const tr = studioEngine.getTransportSnapshot();
   const tracks = studioEngine.getTracks();
   const focused = studioEngine.getFocusedTrack();
@@ -918,11 +919,12 @@ export function renderStudioHtml(): string {
     </div>`;
   }
 
-  const topbarLeftHtml=`<button type="button" class="st-btn st-ghost-btn" id="st-tab-instrument" data-st-action="open-track-instrument" title="Return to Instrument" aria-label="Instrument">${stIcon("instrument")}<span>Instrument</span></button>
-    <input type="text" class="st-name-input" id="st-project-name" value="${escapeHtml(tr.projectName)}" maxlength="80" aria-label="Project name" placeholder="Untitled Project"/>`;
+  const instrumentNav=`<button type="button" class="st-btn st-ghost-btn" id="st-tab-instrument" data-st-action="open-track-instrument" title="Return to Instrument" aria-label="Instrument">${stIcon("instrument")}<span>Instrument</span></button>`;
+  const topbarLeftHtml=`${mowjWeb ? "" : instrumentNav}<input type="text" class="st-name-input" id="st-project-name" value="${escapeHtml(tr.projectName)}" maxlength="80" aria-label="Project name" placeholder="Untitled Project"/>`;
 
   return `
     <div class="st-daw${dockExpanded ? " is-dock-expanded" : ""}${dockCollapsed && !instrumentFocusMode ? " is-dock-collapsed" : ""}" dir="ltr" style="--st-dock-h:${dockHeightPx}px">
+      ${mowjWeb ? `<div class="mw-brandbar" aria-label="MOWJ Studio navigation"><div class="mw-logo" aria-label="MOWJ Studio"><svg viewBox="0 0 120 29" aria-hidden="true"><defs><linearGradient id="mw-logo-g"><stop stop-color="#a97a40"/><stop offset=".46" stop-color="#fff0ca"/><stop offset="1" stop-color="#a97a40"/></linearGradient></defs><path d="M2 25C24 19 29 0 46 3S69 31 90 18 105 13 118 19C94 12 85 34 61 19S33 9 2 25Z" fill="url(#mw-logo-g)"/><path d="M5 24C30 10 39 5 54 14S75 27 95 19 108 17 118 19" fill="none" stroke="#fff1d2" stroke-width=".8"/></svg><strong>MOWJ</strong><small>STUDIO</small></div><nav class="mw-nav">${instrumentNav}<span class="mw-nav-current" aria-current="page">Studio</span><button type="button" class="st-btn mw-nav-browser" data-st-action="toggle-browser" aria-pressed="${browserOpen}">Browser</button></nav><svg class="mw-wave" viewBox="0 0 1000 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="mw-wave-color"><stop stop-color="#b48349" stop-opacity=".08"/><stop offset=".37" stop-color="#f6ce8c"/><stop offset=".72" stop-color="#2b9ba8"/><stop offset="1" stop-color="#2b9ba8" stop-opacity=".04"/></linearGradient></defs><g fill="none" stroke="url(#mw-wave-color)" stroke-width=".8"><path opacity="0.24" d="M0 50 C125 68, 190 3, 340 15 S520 78, 680 35 S850 3,1000 44"/><path opacity="0.28" d="M0 51.1 C125 68.35, 190 5, 340 17.7 S520 76.7, 680 35.4 S850 5,1000 44.7"/><path opacity="0.33" d="M0 52.2 C125 68.7, 190 7, 340 20.4 S520 75.4, 680 35.8 S850 7,1000 45.4"/><path opacity="0.38" d="M0 53.3 C125 69.05, 190 9, 340 23.1 S520 74.1, 680 36.2 S850 9,1000 46.1"/><path opacity="0.42" d="M0 54.4 C125 69.4, 190 11, 340 25.8 S520 72.8, 680 36.6 S850 11,1000 46.8"/><path opacity="0.46" d="M0 55.5 C125 69.75, 190 13, 340 28.5 S520 71.5, 680 37 S850 13,1000 47.5"/><path opacity="0.51" d="M0 56.6 C125 70.1, 190 15, 340 31.200000000000003 S520 70.2, 680 37.4 S850 15,1000 48.2"/><path opacity="0.55" d="M0 57.7 C125 70.45, 190 17, 340 33.900000000000006 S520 68.9, 680 37.8 S850 17,1000 48.9"/><path opacity="0.60" d="M0 58.8 C125 70.8, 190 19, 340 36.6 S520 67.6, 680 38.2 S850 19,1000 49.6"/><path opacity="0.65" d="M0 59.9 C125 71.15, 190 21, 340 39.3 S520 66.3, 680 38.6 S850 21,1000 50.3"/><path opacity="0.69" d="M0 61 C125 71.5, 190 23, 340 42 S520 65, 680 39 S850 23,1000 51"/><path opacity="0.73" d="M0 62.1 C125 71.85, 190 25, 340 44.7 S520 63.7, 680 39.4 S850 25,1000 51.7"/><path opacity="0.78" d="M0 63.2 C125 72.2, 190 27, 340 47.400000000000006 S520 62.4, 680 39.8 S850 27,1000 52.4"/></g></svg></div>` : ""}
       <header class="st-topbar">
         <div class="st-tb-left">
           ${topbarLeftHtml}
@@ -945,6 +947,7 @@ export function renderStudioHtml(): string {
           </div>
         </div>
 
+        ${mowjWeb ? `<div class="mw-output"><div class="mw-meter" aria-label="Master output meter"><span data-st-hdr-meter="master" style="transform:scaleX(0)"></span></div><label class="mw-volume"><span>VOL</span><input type="range" class="st-range" min="0" max="1" step="0.01" value="${getMasterVolume().toFixed(2)}" data-st-master-vol="1" aria-label="Master output volume"></label></div>` : ""}
         <div class="st-tb-right">
           <span class="st-save-state${saveStateClass}" id="st-save-state" title="Stored locally in this browser">${saveStateLabel}</span>
           <button type="button" class="st-btn st-tool${projectDirty ? " is-dirty" : ""}" id="st-save-btn" data-st-action="save-project" title="Save project locally" aria-label="Save project">${stIcon("save")}</button>
@@ -1082,6 +1085,7 @@ export function renderStudioHtml(): string {
           <section class="st-arr-wrap" aria-label="Arrangement Timeline">
             <div class="st-arr-toolbar">
               <div class="st-arr-tb-left">
+                ${mowjWeb ? `<div class="mw-edit-tabs" role="group" aria-label="Workspace"><button type="button" class="st-btn${!dockExpanded && (dockCollapsed || activeDockTab==="piano-roll") ? " is-active" : ""}" data-st-action="mowj-arrange">Arrange</button><button type="button" class="st-btn${dockExpanded && activeDockTab==="piano-roll" ? " is-active" : ""}" data-st-action="mowj-edit-midi">${stIcon("notes")}<span>Edit MIDI</span></button><button type="button" class="st-btn${activeDockTab==="mixer" && !dockCollapsed ? " is-active" : ""}" data-st-action="dock-tab" data-st-dock-tab="mixer">${stIcon("mixer")}<span>Mixer</span></button></div>` : ""}
                 ${
                   !instrumentFocusMode
                     ? `<button type="button" class="st-btn st-tiny-btn${browserOpen ? " is-active" : ""}" id="st-browser-toggle" data-st-action="toggle-browser" aria-pressed="${browserOpen}" title="Toggle Instrument Browser" aria-label="Instrument browser">${stIcon("browser")}</button>`
@@ -1168,6 +1172,7 @@ export function renderStudioHtml(): string {
           </section>
         </div>
       </div>
+      ${mowjWeb ? `<div class="mw-footer" aria-hidden="true">${`<svg class="mw-wave" viewBox="0 0 1000 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="mw-footer-color"><stop stop-color="#b48349" stop-opacity=".08"/><stop offset=".37" stop-color="#f6ce8c"/><stop offset=".72" stop-color="#2b9ba8"/><stop offset="1" stop-color="#2b9ba8" stop-opacity=".04"/></linearGradient></defs><g fill="none" stroke="url(#mw-footer-color)" stroke-width=".8"><path opacity="0.24" d="M0 50 C125 68, 190 3, 340 15 S520 78, 680 35 S850 3,1000 44"/><path opacity="0.28" d="M0 51.1 C125 68.35, 190 5, 340 17.7 S520 76.7, 680 35.4 S850 5,1000 44.7"/><path opacity="0.33" d="M0 52.2 C125 68.7, 190 7, 340 20.4 S520 75.4, 680 35.8 S850 7,1000 45.4"/><path opacity="0.38" d="M0 53.3 C125 69.05, 190 9, 340 23.1 S520 74.1, 680 36.2 S850 9,1000 46.1"/><path opacity="0.42" d="M0 54.4 C125 69.4, 190 11, 340 25.8 S520 72.8, 680 36.6 S850 11,1000 46.8"/><path opacity="0.46" d="M0 55.5 C125 69.75, 190 13, 340 28.5 S520 71.5, 680 37 S850 13,1000 47.5"/><path opacity="0.51" d="M0 56.6 C125 70.1, 190 15, 340 31.200000000000003 S520 70.2, 680 37.4 S850 15,1000 48.2"/><path opacity="0.55" d="M0 57.7 C125 70.45, 190 17, 340 33.900000000000006 S520 68.9, 680 37.8 S850 17,1000 48.9"/><path opacity="0.60" d="M0 58.8 C125 70.8, 190 19, 340 36.6 S520 67.6, 680 38.2 S850 19,1000 49.6"/><path opacity="0.65" d="M0 59.9 C125 71.15, 190 21, 340 39.3 S520 66.3, 680 38.6 S850 21,1000 50.3"/><path opacity="0.69" d="M0 61 C125 71.5, 190 23, 340 42 S520 65, 680 39 S850 23,1000 51"/><path opacity="0.73" d="M0 62.1 C125 71.85, 190 25, 340 44.7 S520 63.7, 680 39.4 S850 25,1000 51.7"/><path opacity="0.78" d="M0 63.2 C125 72.2, 190 27, 340 47.400000000000006 S520 62.4, 680 39.8 S850 27,1000 52.4"/></g></svg>`}</div>` : ""}
       ${activeDialogHtml}
     </div>`;
 }
@@ -1993,6 +1998,14 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           arrZoom = 1;
           arrScrollLeft = 0;
           renderStudioPanel();
+          break;
+        case "mowj-arrange":
+          dockExpanded = false;
+          setStudioDockTab("piano-roll");
+          break;
+        case "mowj-edit-midi":
+          dockExpanded = true;
+          setStudioDockTab("piano-roll");
           break;
         case "dock-tab": {
           const tab = btn.getAttribute("data-st-dock-tab") as StudioDockTab | null;
@@ -3258,9 +3271,15 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   });
 }
 
+let mowjInitialSplit = false;
 export function showStudioPanel(): void {
   document.documentElement.classList.add("is-studio");
-  if (!dockPinnedOpen && studioEngine.regions.selection().length === 0) {
+  if (!document.documentElement.classList.contains("is-plugin") && !mowjInitialSplit) {
+    mowjInitialSplit = true;
+    dockCollapsed = false;
+    dockPinnedOpen = true;
+    dockHeightPx = Math.max(190, Math.min(380, Math.round(window.innerHeight * .42)));
+  } else if (!dockPinnedOpen && studioEngine.regions.selection().length === 0) {
     dockCollapsed = true;
   }
   const synthEl = document.getElementById("sy1-panel");
