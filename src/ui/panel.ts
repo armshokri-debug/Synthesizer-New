@@ -1,3 +1,5 @@
+import {cityInstrumentLayout,webCityUI} from "./city-performance";
+import {renderBushehrMixer,readBushehrLevel,syncBushehrLevel,bushehrArt} from "./drum-steps-view";
 import { renderDrumStepsHtml, renderBushehrMatrix, renderBushehrPads } from "./drum-steps-view";
 import { renderFmAlgorithm, renderEuclideanRings } from "./instrument-special-views";
 /**
@@ -111,20 +113,16 @@ function renderDrumTransport(): string {
   const pat = getPattern();
   const idx = getPatternIndex();
   const playing = isDrumPlaying();
-  return `<div class="drum-transport">
-      <button type="button" class="drum-play ${playing ? "active" : ""}" data-action="drum-play" aria-pressed="${playing}">${playing ? "■ Stop" : "▶ Play"}</button>
-      <div class="drum-slots" role="group" aria-label="Pattern">${Array.from({ length: 8 }, (_, i) =>
-        `<button type="button" class="drum-slot ${i === idx ? "active" : ""}" data-action="drum-pattern" data-index="${i}" title="Pattern ${"ABCDEFGH"[i]}">${"ABCDEFGH"[i]}</button>`).join("")}</div>
-    </div>
-    <div class="drum-transport drum-transport-2">
-      <div class="synth-choice drum-len">
+  const play=`<button type="button" class="drum-play ${playing ? "active" : ""}" data-action="drum-play" aria-pressed="${playing}">${playing ? "■ Stop" : "▶ Play"}</button>`,slots=`<div class="drum-slots" role="group" aria-label="Pattern">${Array.from({ length: 8 }, (_, i) =>
+        `<button type="button" class="drum-slot ${i === idx ? "active" : ""}" data-action="drum-pattern" data-index="${i}" title="Pattern ${"ABCDEFGH"[i]}">${"ABCDEFGH"[i]}</button>`).join("")}</div>`,tools=`<div class="synth-choice drum-len">
         <button type="button" class="synth-choice-btn ${pat.len === 16 ? "active" : ""}" data-action="drum-len" data-len="16" title="16 steps (4/4)">16</button>
         <button type="button" class="synth-choice-btn ${pat.len === 12 ? "active" : ""}" data-action="drum-len" data-len="12" title="12 steps (6/8)">12</button>
       </div>
       <button type="button" class="synth-choice-btn drum-acc ${stepEdit !== "hit" ? "active" : ""}" data-action="drum-edit" title="EDIT mode: ${EDIT_HELP[stepEdit]} (tap to change mode)">✎ ${EDIT_LABEL[stepEdit]}</button>
       <button type="button" class="synth-choice-btn" data-action="drum-clear" title="Clear this pattern">CLEAR</button>
-      <button type="button" class="synth-choice-btn drum-export" data-action="drum-export" draggable="true" title="${HOST_MIDI ? "Save this pattern as a MIDI file in Music/SY-1 and show it, to drag into the DAW (Shift: patterns A–H)" : "Save this pattern as a MIDI file, or drag it into your DAW (Shift: patterns A–H)"}">⤓ MIDI</button>
-    </div>`;
+      <button type="button" class="synth-choice-btn drum-export" data-action="drum-export" draggable="true" title="${HOST_MIDI ? "Save this pattern as a MIDI file in Music/SY-1 and show it, to drag into the DAW (Shift: patterns A–H)" : "Save this pattern as a MIDI file, or drag it into your DAW (Shift: patterns A–H)"}">⤓ MIDI</button>`;
+  if(getMachine().id==="bushehr"&&webCityUI())return `<div class="drum-transport drum-transport-main">${play}<details class="bh-pattern compact"><summary>PAT ${"ABCDEFGH"[idx]} ▾</summary>${slots}</details><details class="bh-tools"><summary>TOOLS ▾</summary><div class="bh-tools-pop">${tools}</div></details></div>`;
+  return `<div class="drum-transport">${play}${slots}</div><div class="drum-transport drum-transport-2">${tools}</div>`;
 }
 
 function renderDrumSteps(): string {
@@ -133,7 +131,7 @@ function renderDrumSteps(): string {
 
 function renderDrumVoice(): string {
   const v = drumVoice;
-  return `${getMachine().id === "bushehr" && allowAllPage() ? renderBushehrPads(v, voice => escapeHtml(drumLabel(voice))) : ""}<div class="drum-voice-name">${drumLabel(v)}</div><div class="sk-row">${
+  return `${getMachine().id === "bushehr" && allowAllPage() ? renderBushehrPads(v, voice => escapeHtml(drumLabel(voice))) : ""}<div class="drum-voice-name">${getMachine().id==="bushehr"&&webCityUI()?bushehrArt(v):""}${drumLabel(v)}</div><div class="sk-row">${
     renderSynthKnob(v + "Tune", "TUNE") + renderSynthKnob(v + "Decay", "DECAY") +
     renderSynthKnob(v + "Tone", "TONE") + renderSynthKnob(v + "Level", "LEVEL")}</div><div class="sk-row">${
     renderSynthKnob(v + "Pan", "PAN") + renderSynthKnob(v + "Color", "COLOR") +
@@ -391,6 +389,7 @@ function renderCustom(id: string): string {
   if (id === "drum-transport") return renderDrumTransport();
   if (id === "drum-steps") return renderDrumSteps();
   if (id === "drum-voice") return renderDrumVoice();
+  if (id === "bushehr-mixer") return renderBushehrMixer(getSynthPatch(),drumLabel,renderSynthKnob);
   return "";
 }
 
@@ -480,7 +479,7 @@ function setConnOpen(v: boolean): void {
 
 function applyPageVisibility(): void {
   if (document.getElementById("sy1-panel")?.dataset.studioInstrument) return;
-  const m = getMachine();
+  const m = cityInstrumentLayout(getMachine());
   const panel = document.querySelector<HTMLElement>("#sy1-panel .synth-panel");
   const shell = document.querySelector<HTMLElement>(".sy1-shell");
   if (!panel) return;
@@ -518,7 +517,7 @@ function applyPageVisibility(): void {
 }
 
 export function setPanelPage(id: string): void {
-  const m = getMachine();
+  const m = cityInstrumentLayout(getMachine());
   if (!(allowAllPage() && id === "all") && !m.pages.some((p) => p.id === id)) id = m.pages[0].id;
   currentPage = id;
   applyPageVisibility();
@@ -526,7 +525,7 @@ export function setPanelPage(id: string): void {
 }
 
 function stepPanelPage(dir: number): void {
-  const pages = allowAllPage() ? [{id: "all", label: "All"}, ...getMachine().pages] : getMachine().pages;
+  const pages = allowAllPage() ? [{id: "all", label: "All"}, ...cityInstrumentLayout(getMachine()).pages] : cityInstrumentLayout(getMachine()).pages;
   const i = pages.findIndex((p) => p.id === currentPage);
   const next = pages[Math.max(0, Math.min(pages.length - 1, i + dir))];
   if (next) setPanelPage(next.id);
@@ -559,7 +558,7 @@ export function updateSyncDOM(): void {
 }
 
 export function renderSynthPanelHtml(): string {
-  const m = getMachine();
+  const m = cityInstrumentLayout(getMachine());
   const tempo = m.tempo
     ? `<div class="synth-tempo" role="group" aria-label="Tempo">
         <button type="button" class="synth-midi-btn tempo-step-btn" data-action="tempo-down" aria-label="Slower">−</button>
@@ -811,8 +810,9 @@ function bindPanelElements(): void {
 }
 
 export function initPanelInteractions(): void {
+  document.getElementById("sy1-panel")?.addEventListener("input",e=>{if(document.getElementById("sy1-panel")?.dataset.studioInstrument)return;const x=readBushehrLevel(e.target);if(x&&getMachine().id==="bushehr"){setSynthParam(x.key,x.value);syncBushehrLevel(document,x.key,x.value);}});
   onParamChange((key) => {
-    queueVisualUpdate("param:" + key, () => updateSynthControlDOM(key));
+    queueVisualUpdate("param:" + key, () => {updateSynthControlDOM(key);if(!document.getElementById("sy1-panel")?.dataset.studioInstrument)syncBushehrLevel(document,key,getSynthPatch()[key]);});
     if (key === "fmAlgo") queueVisualUpdate("fm-algo", () => refreshCustom("fm-algo"));
     else if (key.startsWith("euc")) queueVisualUpdate("euclid-rings", () => refreshCustom("euclid-rings"));
     else if (key === "vecX" || key === "vecY" || key.startsWith("orbit")) queueVisualUpdate("vector", () => updateVectorPadDOM(true));
@@ -825,6 +825,7 @@ export function initPanelInteractions(): void {
   onDrumKitChange(() => {
     refreshCustom("drum-steps");
     refreshCustom("drum-voice");
+    refreshCustom("bushehr-mixer");
     renderKeyboard();
   });
   onMidiStateChange(() => queueVisualUpdate("midi-bar", updateMidiBarDOM));

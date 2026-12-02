@@ -1,3 +1,5 @@
+import {bushehrArt} from "./drum-steps-view";
+import {webCityUI} from "./city-performance";
 import { centsFor, downKeys, getMachine, getSynthPatch, isNoteSounding, midiToName, noteOff, noteOn, NOTE_NAMES, onParamChange, prepareAudio, releasePhysicalNotes, setModWheel, setPitchBend, setSynthParam } from "../engine/synth";
 import { getCustomTuning } from "../engine/params";
 import { getScale, keyMap, KeyInfo, spellScale, TONIC_NAMES } from "../engine/scales";
@@ -116,7 +118,7 @@ export function renderKeyboard(): void {
     kb.style.removeProperty("--whites");
     const getPadLabel = (v: DrumVoice) => (externalTarget?.getDrumLabel ? externalTarget.getDrumLabel(v) : drumLabel(v));
     kb.innerHTML = DRUM_VOICES.map((v, i) =>
-      `<div class="key pad" data-midi="${DRUM_NOTES[v]}"><span class="pad-name">${getPadLabel(v)}</span><span class="pad-key">${DRUM_KEY_LETTERS[i]}</span></div>`
+      `<div class="key pad" data-midi="${DRUM_NOTES[v]}">${webCityUI()&&(externalTarget?.getBadge().machine??getMachine().id)==="bushehr"?bushehrArt(v):""}<span class="pad-name">${getPadLabel(v)}</span><span class="pad-key">${DRUM_KEY_LETTERS[i]}</span></div>`
     ).join("");
     return;
   }

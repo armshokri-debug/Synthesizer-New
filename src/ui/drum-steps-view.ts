@@ -1,3 +1,5 @@
+import { SYNTH_PARAMS,escapeHtml } from "../engine/params";
+import { webCityUI } from "./city-performance";
 import { DRUM_VOICES, stepRoll, stepFlam, stepProb, type DrumPattern, type DrumVoice } from "../engine/drums";
 export function renderDrumStepsHtml(pat: DrumPattern, drumVoice: DrumVoice, label: (v:DrumVoice)=>string, track = false): string {
   const row = pat.steps[drumVoice];
@@ -35,7 +37,9 @@ const BUSHEHR_ICONS: Record<DrumVoice,string> = {
   rim:'<ellipse cx="24" cy="26" rx="16" ry="8"/><path d="M8 26v5c0 5 7 8 16 8s16-3 16-8v-5M12 12l23 15M36 8L18 26"/>',
   bell:'<ellipse cx="24" cy="24" rx="17" ry="12"/><ellipse cx="24" cy="24" rx="7" ry="5"/><path d="M24 19v-6m-4 0h8M7 24l34 0M24 36v4"/>'
 };
+export function bushehrArt(v:DrumVoice):string{return `<span class="bh-art bh-art-${v}" aria-hidden="true"></span>`;}
 function bushehrIcon(v:DrumVoice):string {
+  if(webCityUI())return bushehrArt(v);
   return '<svg class="bushehr-voice-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+BUSHEHR_ICONS[v]+'</svg>';
 }
 export function renderBushehrPads(selected:DrumVoice,label:(v:DrumVoice)=>string,track=false):string {
@@ -56,3 +60,9 @@ export function renderBushehrMatrix(pat:DrumPattern,selected:DrumVoice,label:(v:
     return '<div class="bushehr-lane'+(v===selected?' is-selected':'')+'"><button type="button" class="drum-voice-btn bushehr-lane-label'+(v===selected?' active':'')+'" '+voiceAction+'="'+v+'" aria-pressed="'+(v===selected)+'">'+bushehrIcon(v)+'<span>'+label(v)+'</span></button>'+cells+'</div>';
   }).join('')+'</div></div>';
 }
+
+export function renderBushehrMixer(patch:Readonly<Record<string,unknown>>, label:(v:DrumVoice)=>string, knob:(key:string,label:string)=>string):string {
+  return `<div class="bh-mixer">${DRUM_VOICES.map(v=>{const key=v+"Level",d=SYNTH_PARAMS[key],value=Number(patch[key]??d.def),name=escapeHtml(label(v));return `<div class="bh-channel">${bushehrArt(v)}<b>${name}</b>${knob(v+"Pan","PAN")}<label class="bh-level-label">LEVEL<input class="bh-level" type="range" min="${d.min??0}" max="${d.max??1}" step="${d.step??0.01}" value="${value}" data-bh-level="${key}" aria-label="${name} level"><output data-bh-value="${key}">${Math.round(value*100)}%</output></label></div>`;}).join("")}</div>`;
+}
+export function readBushehrLevel(target:EventTarget|null){if(!(target instanceof HTMLInputElement)||!target.dataset.bhLevel)return null;const key=target.dataset.bhLevel;if(!DRUM_VOICES.some(v=>v+"Level"===key))return null;const value=Number(target.value);if(!Number.isFinite(value))return null;return {key,value};}
+export function syncBushehrLevel(root:ParentNode,key:string,value:unknown){if(!DRUM_VOICES.some(v=>v+"Level"===key))return;const n=Number(value);if(!Number.isFinite(n))return;root.querySelectorAll<HTMLInputElement>(`[data-bh-level="${key}"]`).forEach(e=>{if(e!==document.activeElement)e.value=String(n);});root.querySelectorAll<HTMLElement>(`[data-bh-value="${key}"]`).forEach(e=>{e.textContent=Math.round(n*100)+"%";});}

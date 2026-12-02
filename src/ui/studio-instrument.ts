@@ -1,3 +1,5 @@
+import {cityInstrumentLayout,webCityUI} from "./city-performance";
+import {renderBushehrMixer,bushehrArt} from "./drum-steps-view";
 import { renderDrumStepsHtml, renderBushehrMatrix, renderBushehrPads } from "./drum-steps-view";
 /**
  * SY-1 Studio — Embedded Original Synthesizer & Drum Machine Interface
@@ -139,7 +141,7 @@ function renderStudioDrumPadsAndKits(track:SY1TrackEngine):string {
   const labels=getDrumLabelsForTrack(track.machineId,track.patch,track.presetId);
   return `<div class="st-seq-toolbar drum-transport">
     <button type="button" class="drum-play ${playing?"active":""}" data-st-action="track-drum-preview" aria-pressed="${playing}">${playing?"■ Stop":"▶ Play"}</button>
-    <div class="drum-slots" role="group" aria-label="Pattern">${Array.from({length:8},(_,i)=>`<button type="button" class="drum-slot ${i===bank.selected?"active":""}" data-st-action="track-drum-pattern" data-index="${i}" aria-pressed="${i===bank.selected}">${"ABCDEFGH"[i]}</button>`).join("")}</div>
+    ${track.machineId==="bushehr"&&webCityUI()?'<details class="bh-pattern compact"><summary>PAT '+"ABCDEFGH"[bank.selected]+' ▾</summary>':""}<div class="drum-slots" role="group" aria-label="Pattern">${Array.from({length:8},(_,i)=>`<button type="button" class="drum-slot ${i===bank.selected?"active":""}" data-st-action="track-drum-pattern" data-index="${i}" aria-pressed="${i===bank.selected}">${"ABCDEFGH"[i]}</button>`).join("")}</div>${track.machineId==="bushehr"&&webCityUI()?"</details>":""}
     <button type="button" class="synth-choice-btn drum-acc ${mode!=="hit"?"active":""}" data-st-action="track-drum-edit" title="Step edit mode">${mode.toUpperCase()}</button>
     <button type="button" class="synth-choice-btn" data-st-action="track-seq-options" aria-expanded="${settings}" aria-label="Sequencer settings" title="Sequencer settings">⚙</button>
     <button type="button" class="synth-choice-btn" data-st-action="track-seq-toggle" aria-expanded="${!collapsed}" aria-label="${collapsed?"Show":"Hide"} step sequencer">${collapsed?"▾":"▴"}</button>
@@ -158,7 +160,7 @@ function renderStudioDrumPadsAndKits(track:SY1TrackEngine):string {
 function renderStudioDrumVoice(track: SY1TrackEngine, m: MachineDef): string {
   const v = getStudioSelectedDrumVoice(track.id);
   const labels = getDrumLabelsForTrack(m.id, track.patch, track.presetId);
-  return `${m.id==="bushehr"&&!(globalThis as any).__SY1_PLUGIN__?renderBushehrPads(v,voice=>escapeHtml(labels[voice]),true):`<div class="st-sound-voices drum-voices" role="group" aria-label="Sound voice">${DRUM_VOICES.map(voice=>`<button type="button" class="drum-voice-btn ${voice===v?"active":""}" data-st-action="drum-select-voice" data-st-drum-voice="${voice}" aria-pressed="${voice===v}">${escapeHtml(labels[voice])}</button>`).join("")}</div>`}<div class="drum-voice-name">${escapeHtml(labels[v])}</div>
+  return `${m.id==="bushehr"&&!(globalThis as any).__SY1_PLUGIN__?renderBushehrPads(v,voice=>escapeHtml(labels[voice]),true):`<div class="st-sound-voices drum-voices" role="group" aria-label="Sound voice">${DRUM_VOICES.map(voice=>`<button type="button" class="drum-voice-btn ${voice===v?"active":""}" data-st-action="drum-select-voice" data-st-drum-voice="${voice}" aria-pressed="${voice===v}">${escapeHtml(labels[voice])}</button>`).join("")}</div>`}<div class="drum-voice-name">${m.id==="bushehr"&&webCityUI()?bushehrArt(v):""}${escapeHtml(labels[v])}</div>
     <div class="sk-row">${
       renderStudioSynthKnob(track, v + "Tune", "TUNE") +
       renderStudioSynthKnob(track, v + "Decay", "DECAY") +
@@ -183,7 +185,8 @@ function renderStudioSection(track: SY1TrackEngine, m: MachineDef, sec: SectionD
   let body = "";
 
   if (sec.custom) {
-    if (sec.custom === "euclid-rings") {
+    if(sec.custom==="bushehr-mixer")body=renderBushehrMixer(track.patch,v=>getDrumLabelsForTrack(m.id,track.patch,track.presetId)[v],(k,l)=>renderStudioSynthKnob(track,k,l));
+    else if (sec.custom === "euclid-rings") {
       body = `<div class="synth-custom" data-st-custom="euclid-rings" data-custom="euclid-rings">${renderStudioEuclidRings(track)}</div>`;
     } else if (sec.custom === "fm-algo") {
       body = `<div class="synth-custom" data-st-custom="fm-algo" data-custom="fm-algo">${renderStudioFmAlgo(track)}</div>`;
@@ -204,8 +207,8 @@ function renderStudioSection(track: SY1TrackEngine, m: MachineDef, sec: SectionD
   return renderInstrumentSection(sec,index,body,isOnPage);
 }
 
-export function renderStudioInstrumentHtml(track: SY1TrackEngine, pageFilter: string, _focusMode = false, overlay = "", projectBpm?: number, output = "", connections = ""): string {
-  const m: MachineDef = getStudioMachineDef(track.machineId);
+export function renderStudioInstrumentHtml(track: SY1TrackEngine, pageFilter: string, _focusMode = false, overlay = "", projectBpm?: number, output = "", connections = "", inlineMidi = ""): string {
+  const m: MachineDef = cityInstrumentLayout(getStudioMachineDef(track.machineId));
   const pages = m.kind==="drums"?m.pages.map(p=>p.id==="steps"?{...p,label:"Sequencer"}:p):m.pages;
   const validPage = pageFilter === "all" || pages.some((p) => p.id === pageFilter) ? pageFilter : "all";
   const presets = m.presets;
@@ -225,7 +228,7 @@ export function renderStudioInstrumentHtml(track: SY1TrackEngine, pageFilter: st
     attributes:`class="synth-panel" dir="ltr" data-track-id="${escapeHtml(track.id)}" data-machine="${escapeHtml(m.id)}" aria-label="${escapeHtml(track.name)}" data-skin="${escapeHtml(m.skin||m.id)}" data-page="${escapeHtml(validPage)}"${m.kind==="drums"?' data-compact-drums="true"':""}`,
     identity:m.id==="bushehr"&&!(globalThis as any).__SY1_PLUGIN__?'<span class="bushehr-identity"><span>SY-1 STUDIO</span><small>PERSIAN · ARABIC PERCUSSION</small></span>':m.id==="yazd"&&!(globalThis as any).__SY1_PLUGIN__?'<span class="yazd-identity"><span>SY-1 STUDIO</span><small>AMBIENT · PAD SYNTH</small></span>':m.id==="sy1"&&!(globalThis as any).__SY1_PLUGIN__?'<span class="tehran-identity"><span>SY-1 STUDIO</span><small>ALL-ROUNDER SYNTH</small></span>':undefined,
     machineName:m.name,studioButton:'<button type="button" class="synth-midi-btn synth-studio-btn" id="st-inst-back-btn" data-st-action="close-track-instrument" title="Return to Studio">Studio</button>',
-    output,connections,
+    output,connections,inlineMidi,
     previous:'data-st-action="inst-preset-prev"',presetLabel:renderInstrumentPresetLabel(presetLabel,presetGroup),next:'data-st-action="inst-preset-next"',
     tempo,tabs:renderInstrumentTabs([{id:"all",label:"ALL"},...pages],validPage,true),
     sections:(m.kind==="drums"

@@ -1,3 +1,4 @@
+import { cityFrameView,cityActions,cityNotice } from "./city-performance";
 import { escapeHtml } from "../engine/params";
 import type { SectionDef } from "../machines/types";
 /** Canonical instrument faceplate layout. Standalone and Studio supply actions
@@ -10,12 +11,17 @@ export interface InstrumentFrame {
   sectionClass?: string;
   hint?: string;
   overlay?: string;
+  topControls?: string;
+  inlineMidi?: string;
 }
 export function renderInstrumentFrame(frame: InstrumentFrame): string {
-  return `<div ${frame.attributes}>
+  const tv=cityFrameView(frame.attributes),notice=cityNotice();
+  return `<div ${frame.attributes}${tv?' data-tehran-view="'+tv+'"':""}>
       <div class="synth-top">${frame.top}</div>
       <div class="synth-subbar">${frame.subbar}</div>
+      ${tv?`<div class="tehran-global-controls">${frame.topControls||""}${cityActions(tv)}</div><div class="tehran-layout-status" role="status"${notice?"":" hidden"}>${escapeHtml(notice)}</div>`:""}
       <div class="synth-sections${frame.sectionClass || ""}">${frame.sections}</div>
+      ${tv==="midi"?`<div class="tehran-midi">${frame.inlineMidi||""}</div>`:""}
       ${frame.hint ? `<div class="synth-hint">${frame.hint}</div>` : ""}
       ${frame.overlay || ""}
     </div>`;
@@ -37,13 +43,14 @@ export function renderInstrumentPresetLabel(name: string, sub: string): string {
 export interface OriginalFaceplate {
   attributes:string; machineName:string; machineOptions?:string; studioButton:string; identity?:string;
   output:string; connections:string; previous:string; presetLabel:string; next:string;
-  tempo:string; tabs:string; sections:string; sectionClass?:string; hint?:string; overlay?:string;
+  tempo:string; tabs:string; sections:string; sectionClass?:string; hint?:string; overlay?:string; inlineMidi?:string;
 }
 export function renderOriginalFaceplate(v:OriginalFaceplate):string {
+  const tv=cityFrameView(v.attributes),controls=`<canvas class="synth-scope" width="320" height="56" aria-hidden="true"></canvas><div class="synth-out">${v.output}</div>${v.connections}`;
   return renderInstrumentFrame({
-    attributes:v.attributes,
+    attributes:v.attributes,topControls:tv?controls:"",inlineMidi:v.inlineMidi,
     top:`<div class="synth-brand">${v.identity||'<span class="synth-brand-maker">SY-1 </span>'}<button type="button" class="synth-machine-select" id="machine-btn" aria-haspopup="dialog" aria-expanded="false" title="Choose an instrument">${escapeHtml(v.machineName)}</button>${v.machineOptions||""}${v.studioButton}</div>
-        <canvas class="synth-scope" width="320" height="56" aria-hidden="true"></canvas><div class="synth-out">${v.output}</div>${v.connections}`,
+        ${tv?"":controls}`,
     subbar:`<div class="synth-preset-nav"><button type="button" class="synth-midi-btn preset-step-btn" ${v.previous} aria-label="Previous preset">◀</button><button type="button" class="preset-display synth-preset-select" id="preset-btn" aria-haspopup="dialog" aria-expanded="false" title="Open the sound library">${v.presetLabel}</button><button type="button" class="synth-midi-btn preset-step-btn" ${v.next} aria-label="Next preset">▶</button></div>${v.tempo}${v.tabs}`,
     sections:v.sections,sectionClass:v.sectionClass,hint:v.hint,overlay:v.overlay
   });
