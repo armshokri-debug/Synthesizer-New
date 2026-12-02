@@ -1,3 +1,6 @@
+import {setCityView,setCityNotice,webCityUI} from "./ui/city-performance";
+import {prepareSynthRecordingTrack} from "./studio/synth-recording";
+import "./ui/city-dock.js";
 import { renderMasterKnob as projectMasterKnob } from "./ui/daw-panel";
 import { setLibraryOpen as closeProjectLibrary } from "./ui/library";
 import { setMachineBrowserOpen as closeProjectMachineBrowser } from "./ui/machine-browser";
@@ -14,6 +17,7 @@ import "./ui/studio.css";
 import "./ui/yazd-design.css";
 import "./ui/tehran-design.css";
 import "./ui/bushehr-design.css";
+import "./ui/city-v16.css";
 import { installAudioUnlock } from "./engine/bus";
 import { DRUM_NOTES, DRUM_VOICES, stopDrums } from "./engine/drums";
 import { applySkin } from "./ui/skins";
@@ -27,6 +31,7 @@ import {
   getMachine,
   getMachines,
   getSynthPatch,
+  getSynthPresetId,
   initMachine,
   noteOff,
   noteOn,
@@ -41,7 +46,7 @@ import {
 import { getTempo, setTempo } from "./engine/tempo";
 import { initKeyboardInteractions, renderKeyboard, setKeyboardTarget, syncKeyboardHighlights, syncOriental } from "./ui/keyboard";
 import { initKnobInteractions } from "./ui/knob";
-import { fitPanel, initPanelInteractions, renderPanel, selectDrumVoiceForNote, setStudioOpenHandler } from "./ui/panel";
+import { fitPanel, initPanelInteractions, renderPanel, selectDrumVoiceForNote, setStudioOpenHandler, setPanelPage } from "./ui/panel";
 import { startSynthScope } from "./ui/scope";
 import { initArpPanel, closeArpPanel, syncArpButton } from "./ui/arp-panel";
 import { initOrientalPanel, setOrientalOpen } from "./ui/oriental-panel";
@@ -75,6 +80,8 @@ import {
   isStudioInstrumentFocusOpen,
   isStudioPlayheadLoopActive,
   renderStudioPanel,
+  refreshCityInstrumentView,
+  setStudioDockTab,
   saveStudioProjectNow,
   scheduleAutosave,
   showStudioPanel
@@ -336,6 +343,29 @@ function initApp(): void {
       }
     });
 
+    let cityBusy=false;
+    if(webCityUI())document.addEventListener("click",async ev=>{
+      const button=ev.target instanceof Element?ev.target.closest<HTMLElement>("[data-tehran-action]"):null;
+      const panel=button?.closest<HTMLElement>('#sy1-panel .synth-panel[data-tehran-view]');
+      if(!button||!panel)return;ev.preventDefault();ev.stopImmediatePropagation();
+      if(cityBusy)return;cityBusy=true;
+      const action=button.dataset.tehranAction,previous=panel.dataset.tehranView;
+      const next=action==="sound"?(previous==="sound"?"main":"sound"):(previous==="midi"?"main":"midi");
+      try{
+        if(next==="midi"&&!studioEngine.isActive()){
+          if(studioEngine.isPlaying()||studioEngine.getTransportSnapshot().recording)throw Error("Stop playback or recording before opening Edit MIDI.");
+          const machine=getMachine().id;
+          await readyHydrate;
+          if(studioEngine.isActive()||getMachine().id!==machine||studioEngine.isPlaying())return;
+          prepareSynthRecordingTrack(studioEngine,machine,{...getSynthPatch()},getSynthPresetId());
+          setCityView("midi");enterStudioMode();setStudioDockTab("instrument");return;
+        }
+        setCityView(next);
+        if(studioEngine.isActive()&&isStudioInstrumentFocusOpen())refreshCityInstrumentView(next==="sound");
+        else{renderPanel();if(next==="sound")setPanelPage("all");}
+      }catch(err){setCityNotice(err instanceof Error?err.message:String(err));}
+      finally{cityBusy=false;}
+    },true);
     (window as any).SY1_STUDIO = {
       engine: studioEngine,
       storage: studioStorage,

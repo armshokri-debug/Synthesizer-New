@@ -45,6 +45,30 @@ try{
     assert(await cdp.evaluate("!!document.querySelector('#mw-arr-snap')"),"arrangement snap missing");
     const {data}=await cdp.send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(out+"/"+width+"x"+height+".png",Buffer.from(data,"base64"));
   }
+  // Protect all seven approved instrument faces against a future Studio rebuild.
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await cdp.evaluate("SY1_STUDIO.close()");await sleep(180);
+  for(const [id,asset] of [["sy1","tehran-night-full"],["yazd","yazd-night"],["tabriz","tabriz-twilight"],["bam","bam-day"],["isfahan","isfahan-approved"],["shiraz","shiraz-approved"]]){
+    await cdp.evaluate("SY1.setMachine("+JSON.stringify(id)+")");await sleep(120);
+    const data=await cdp.evaluate("(()=>{const p=document.querySelector('#sy1-panel .synth-panel');return {id:p?.dataset.machine,view:p?.dataset.tehranView,bg:getComputedStyle(p,'::before').backgroundImage}})()");
+    assert.equal(data.id,id);assert.equal(data.view,"main");assert(data.bg.includes(asset),"approved city image missing "+id+" "+data.bg);
+    const {data:shot}=await cdp.send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(out+"/city-"+id+"-main.png",Buffer.from(shot,"base64"));
+    await click('[data-tehran-action="sound"]');
+    assert(await cdp.evaluate("document.querySelector('#sy1-panel .synth-panel').dataset.tehranView==='sound'"),"sound view "+id);
+    await click('[data-tehran-action="sound"]');
+  }
+  await cdp.evaluate("SY1.setMachine('bushehr')");await sleep(150);
+  assert(await cdp.evaluate("document.querySelectorAll('#kb .bh-art').length===8"),"Bushehr photographed pads missing");
+  await click('.synth-tab[data-page="mixer"]');
+  assert(await cdp.evaluate("document.querySelectorAll('#sy1-panel .bh-channel').length===8"),"Bushehr mixer missing");
+  await cdp.evaluate("(()=>{const e=document.querySelector('#sy1-panel [data-bh-level=kickLevel]');e.value='0.5';e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+  assert(Math.abs(await cdp.evaluate("SY1.getPatch().kickLevel")-.5)<.001,"Bushehr level control not bound");
+  await click('.synth-tab[data-page="steps"]');
+  const {data:drumshot}=await cdp.send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(out+"/city-bushehr.png",Buffer.from(drumshot,"base64"));
+  await cdp.evaluate("SY1.setMachine('bam')");await sleep(120);await click('[data-tehran-action="midi"]');await sleep(200);
+  assert(await cdp.evaluate("!!document.querySelector('#sy1-panel [data-tehran-view=midi] #st-piano-roll')"),"inline MIDI missing");
+  await click('#st-inst-back-btn');await sleep(150);
+  assert(await cdp.evaluate("!document.querySelector('#sy1-studio').hidden && !!document.querySelector('.mw-logo')"),"MOWJ return missing");
   assert.deepEqual(errors,[]);
   console.log("MOWJ Studio: real browser split, MIDI editor, browser, mixer, add-track and 5 viewport checks passed");
 }finally{cdp?.close();chrome.kill();}

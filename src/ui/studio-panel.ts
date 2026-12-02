@@ -1,3 +1,5 @@
+import {cityView,cityMidiVisible,webCityUI,setCityNotice} from "./city-performance";
+import {readBushehrLevel,syncBushehrLevel} from "./drum-steps-view";
 import { setInstrumentSessionReader } from "./instrument-session";
 import { applySkin } from "./skins";
 import { editTrackDrumStep } from "../studio/track-drum-patterns";
@@ -87,7 +89,7 @@ export function renderProjectInstrumentHtml():string{
   const overlay=orient?renderOrientalPanelHtml(orient.patch,orient.getTrackCustomTuning(),orientalStatus,orientalError,true)
     :arp?renderArpPanelHtml(arp.patch,studioEngine.getBpm(),c=>renderInstrumentControl({kind:"track",patch:arp.patch},c),true):"";
   const header=projectHeader();
-  return renderStudioInstrumentHtml(track,instPageFilter,true,overlay,studioEngine.getBpm(),header.output,header.connections);
+  return renderStudioInstrumentHtml(track,instPageFilter,true,overlay,studioEngine.getBpm(),header.output,header.connections,webCityUI()&&cityView()==="midi"?renderPianoRollHtml():"");
 }
 function renderProjectInstrumentHost(container:HTMLElement):void{
   const host=document.getElementById("sy1-panel");if(!host)return;
@@ -105,6 +107,11 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   applySkin(getStudioMachineDef(studioEngine.getFocusedTrack().machineId).skin);
   host.innerHTML=renderProjectInstrumentHtml();
   if(library)host.querySelector(".synth-panel")?.appendChild(library);
+  if(webCityUI()){
+    cachedPlayheadEls=Array.from(host.querySelectorAll<HTMLElement>("[data-st-playhead]"));
+    cachedClockEl=null;lastPlayheadPctStr="";
+    if(cityMidiVisible()){syncPianoRollScroll(host);updatePlayheadOnly();startPlayheadLoop();}
+  }
   const sections=host.querySelector<HTMLElement>(".synth-sections");if(sections)sections.scrollTop=prev;
   if(focusedKnob)host.querySelector<HTMLElement>(`.st-inst-knob[data-st-param="${CSS.escape(focusedKnob)}"]`)?.focus({preventScroll:true});
   applyKeyboardVisibility();
@@ -270,6 +277,7 @@ function openInstrumentPage(): void {
   dockCollapsed = false;
   renderStudioPanel();
 }
+export function refreshCityInstrumentView(resetPage=false):void{if(resetPage)instPageFilter="all";renderStudioPanel();}
 export function setStudioDockTab(tab: StudioDockTab): void {
   if (tab === "instrument") { openInstrumentPage(); return; }
   studioEngine.stopDrumPreview();
@@ -1212,7 +1220,7 @@ function updateMetersDOM(zeroOut = false): void {
 let lastMeterUpdateAt = -Infinity;
 function updatePlayheadOnly(): void {
   const container = document.getElementById("sy1-studio");
-  if (!container || container.hidden) return;
+  if (!container || (container.hidden&&!cityMidiVisible())) return;
   const pos = studioEngine.getPlayheadPosition();
   const pct = pos.totalTicks > 0 ? Math.max(0, Math.min(100, (pos.currentTick / pos.totalTicks) * 100)) : 0;
   const pctStr = pct.toFixed(3) + "%";
@@ -1249,9 +1257,9 @@ function startPlayheadLoop(): void {
   if (rafId || !studioEngine.isPlaying()) return;
   const step = () => {
     const container = document.getElementById("sy1-studio");
-    if (!container || container.hidden || !studioEngine.isPlaying()) {
+    if (!container || (container.hidden&&!cityMidiVisible()) || !studioEngine.isPlaying()) {
       rafId = 0;
-      if (container && !container.hidden) updatePlayheadOnly();
+      if (container && (!container.hidden||cityMidiVisible())) updatePlayheadOnly();
       return;
     }
     updatePlayheadOnly();
@@ -1635,7 +1643,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     else queueMicrotask(render);
   };
 
-  bindPianoRollEvents(container, requestRender, message => setStatus(message, "error"));
+  bindPianoRollEvents(webCityUI()?eventRoot:container, requestRender, message => {setStatus(message,"error");if(cityMidiVisible())setCityNotice(message);});
 
   const updateTrackRangeLabelsDOM = (trackId: string) => {
     const t = studioEngine.getTrack(trackId);
@@ -2739,6 +2747,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     const el = e.target as HTMLInputElement | HTMLSelectElement | null;
     if (!el) return;
 
+    const bh=readBushehrLevel(el);if(bh){resolveInstrumentTrack(el).setParam(bh.key,bh.value);draggingKnobParam=null;draggingKnobTrackId=null;scheduleAutosave();renderStudioPanel();return;}
     if (el.closest(".oriental-pop")) {
       const ft = studioOrientalTrack();
       if (!ft) return;
@@ -2869,6 +2878,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     if(!projectTarget(e.target))return;
     const el = e.target as HTMLInputElement | null;
     if (!el) return;
+    const bh=readBushehrLevel(el);if(bh){const track=resolveInstrumentTrack(el);draggingKnobParam=bh.key;draggingKnobTrackId=track.id;track.setParam(bh.key,bh.value);syncBushehrLevel(eventRoot,bh.key,bh.value);return;}
     if (el.id === "st-project-name") {
       studioEngine.setProjectName(el.value);
       return;

@@ -1944,7 +1944,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   window.addEventListener("blur", () => endPointerOps());
 
   document.addEventListener("keydown", (e) => {
-    if (!studioEngine.isActive() || container.hidden) return;
+    if (!studioEngine.isActive() || container.hidden || !container.querySelector('#st-piano-roll')) return;
     const active = document.activeElement as HTMLElement | null;
     if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
     const mod = e.metaKey || e.ctrlKey;

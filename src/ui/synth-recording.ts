@@ -21,7 +21,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     <button id="sr-count-in" type="button" aria-pressed="false" title="One bar before recording">1-bar in</button>
     <output id="sr-position" aria-label="Bar and beat">01 : 1</output>
     <span id="sr-status" role="status" aria-live="polite">Ready · MIDI overdub</span>
-    <details class="sr-settings"><summary>Options</summary><label>Click volume <input id="sr-click-volume" type="range" min="0" max="1" step="0.01" value="0.25"></label><label id="sr-pattern-option"><input id="sr-auto-pattern" type="checkbox" checked> Start drum pattern with recording</label><small>Click is monitor-only. Record adds notes to the project.</small></details>
+    <details class="sr-settings"><summary>Options</summary><div class="sr-options-body"><label>Click volume <input id="sr-click-volume" type="range" min="0" max="1" step="0.01" value="0.25"></label><label id="sr-pattern-option"><input id="sr-auto-pattern" type="checkbox" checked> Start drum pattern with recording</label><small>Click is monitor-only. Record adds notes to the project.</small></div></details>
   </div>`;
   document.getElementById("sy1-panel")!.before(root);
   let captureTrackId: string | null = null, operation = 0, busy = false, frame = 0, error = "";
@@ -57,6 +57,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     const modeLabel = settings.mode === "takes" ? "New Take" : settings.mode === "replace" ? "Replace" : "MIDI overdub";
     const status = error || (busy ? "Preparing…" : count ? "Count-in" : state.recording ? `Recording · ${modeLabel}` : state.playing ? `Playing · ${state.projectName}` : `Ready · ${state.projectName} · ${modeLabel}`);
     if ($("sr-status").textContent !== status) $("sr-status").textContent = status;
+    root.dataset.hasError=String(!!error);
     root.dataset.state = count ? "count-in" : state.recording ? "recording" : state.playing ? "playing" : "idle";
     if (!root.hidden && state.playing) frame = requestAnimationFrame(update);
   };
