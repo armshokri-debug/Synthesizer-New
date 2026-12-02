@@ -19,10 +19,10 @@ int main() {
   });
   size_t received = 0;
   while (received < count) {
-    for (const auto& event : q.take()) {
+    q.consume([&](const sy1::UiEvents::Event& event) {
       assert(event.first == "hostCC");
       assert(event.second == "[1,74," + std::to_string(received++) + "]");
-    }
+    });
     std::this_thread::yield();
   }
   producer.join();

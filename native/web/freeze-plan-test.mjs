@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import {planStudioFreeze,StudioFreezeCoordinator} from '../../src/engine/shared/studio-freeze-plan.mjs';
+const track=(i)=>({trackId:`t${i}`,midiChannel:0,volume:1,pan:0,mute:false,solo:false,nativePatch:{machine:'tehran',patch:{cutoff:i}},events:[{tick:0,type:'noteOn',midi:60,velocity:.5}]});
+const project={format:'sy1-native-studio-playback',version:1,focusedTrackIndex:99,masterTrimDb:0,tracks:Array.from({length:100},(_,i)=>track(i)),editableProject:{tracks:[{id:'t98',armed:true}]}};
+const rate=48000,bpm=120,frames=16;let calls=0;
+// Test control logic with deterministic sentinel assets, NOT DSP or browser acceptance.
+const render=async req=>{calls++;return {rate:req.rate,bpm:req.bpm,left:new Float32Array(req.frames).fill(.1),right:new Float32Array(req.frames).fill(.2)};};
+const plan=planStudioFreeze(project,rate,bpm,frames);assert.equal(plan.live.size,4);assert(plan.live.has('t99')&&plan.live.has('t98'));assert.equal(plan.jobs.length,96);assert.equal(plan.bytes,96*frames*8);
+const c=new StudioFreezeCoordinator();const run=()=>c.prepare(project,rate,bpm,frames,render);
+let result=await run();assert.equal(calls,96);assert.equal(result.report.frozen,96);assert.equal(result.project.tracks.length,100);assert(!project.tracks.some(t=>t.frozen));assert(result.project.tracks[2].frozen);assert.equal(result.project.editableProject.tracks[0].id,'t98');
+project.tracks[2].volume=.5;result=await run();assert.equal(result.report.rendered,0);assert.equal(result.report.reused,96);assert.equal(result.project.tracks[2].volume,.5);
+project.tracks[2].events[0].midi=61;result=await run();assert.equal(result.report.rendered,1);assert.equal(result.report.reused,95);
+project.tracks[3].nativePatch.patch.cutoff=200;result=await run();assert.equal(result.report.rendered,1);
+project.focusedTrackIndex=2;result=await run();assert(!result.project.tracks[2].frozen);assert(result.project.tracks[99].frozen);assert.equal(result.report.rendered,1);
+result=await c.prepare(project,44100,bpm,frames,render);assert.equal(result.report.rendered,96);
+result=await c.prepare(project,44100,121,frames,render);assert.equal(result.report.rendered,96);
+assert.throws(()=>planStudioFreeze(project,rate,bpm,frames,{liveIds:['t4','t5','t6']}),/budget/);
+assert.throws(()=>planStudioFreeze(project,rate,bpm,480000),/paged/);
+assert.throws(()=>planStudioFreeze({...project,editableProject:{...project.editableProject,bars:1}},rate,bpm,frames),/duration/);
+project.tracks[3].events.push({tick:480,type:'noteOff',midi:60});assert.throws(()=>planStudioFreeze(project,rate,bpm,frames),/duration/);project.tracks[3].events.pop();
+assert.throws(()=>planStudioFreeze({...project,tracks:[...project.tracks,track(100)]},rate,bpm,frames),/Invalid/);
+const bad=new StudioFreezeCoordinator();await assert.rejects(()=>bad.prepare(project,rate,bpm,frames,async()=>({rate,bpm,left:new Float32Array(frames).fill(NaN),right:new Float32Array(frames)})),/PCM/);
+let resolve;const slow=new StudioFreezeCoordinator();const job=slow.prepare(project,rate,bpm,frames,()=>new Promise(r=>resolve=r));await assert.rejects(()=>slow.prepare(project,rate,bpm,frames,render),/progress/);slow.cancel();resolve(await render({rate,bpm,frames}));await assert.rejects(job,/cancelled/);
+const snap=new StudioFreezeCoordinator();let first=true;result=await snap.prepare(project,rate,bpm,frames,async req=>{if(first){first=false;project.tracks[3].nativePatch.patch.cutoff=999;}return render(req);});assert.equal(result.project.tracks[3].nativePatch.patch.cutoff,200);
+console.log('PASS 100-track freeze planning, mandatory live routes, 96 renders, mixer reuse, MIDI/patch/rate/tempo invalidation, focus thaw planning, budget/PCM rejection, cancellation, concurrent rejection and immutable snapshot (control-only sentinel PCM)');

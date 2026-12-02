@@ -57,8 +57,9 @@ enum class Mode { Max, ClampedMax, Explicit };
 
 class Node {
  public:
-  explicit Node(Context* c, int numInputs = 1) : ctx(c), inputs(numInputs) {}
+  explicit Node(Context* c, int numInputs = 1) : ctx(c), inputs(numInputs), in(numInputs) {}
   virtual ~Node() = default;
+  virtual void prepareRenderStorage() {}
 
   Context* ctx;
   std::vector<std::vector<Node*>> inputs;  // per input: connected outputs, in connection order
@@ -107,7 +108,6 @@ class Node {
   virtual void process() = 0;
 
   void pullInputs() {
-    in.resize(inputs.size());
     for (size_t i = 0; i < inputs.size(); i++) {
       Bus& b = in[i];
       b.channels = inputChannels(static_cast<int>(i));
@@ -404,7 +404,8 @@ class Biquad : public Node {
 
  protected:
   struct Kernel { double x1 = 0, x2 = 0, y1 = 0, y2 = 0; };
-  std::vector<Kernel> k_;
+  std::array<Kernel, 2> k_{};
+  int lastChannels_ = 0;
   double b0_[RQ], b1_[RQ], b2_[RQ], a1_[RQ], a2_[RQ];
   bool sampleAccurate_ = false, justReset_ = true;
   float pf_ = NAN, pq_ = NAN, pg_ = NAN, pd_ = NAN;
@@ -495,7 +496,7 @@ class Biquad : public Node {
   void process() override {
     const Bus& b = in[0];
     out.channels = b.channels;
-    if (static_cast<int>(k_.size()) != b.channels) { k_.assign(b.channels, Kernel{}); justReset_ = true; }
+    if (lastChannels_ != b.channels) { k_.fill(Kernel{}); lastChannels_ = b.channels; justReset_ = true; }
     bool dirty = false, sa = false;
     if (frequency.hasSampleAccurateValues() || Q.hasSampleAccurateValues() || gain.hasSampleAccurateValues() ||
         detune.hasSampleAccurateValues()) {
@@ -573,11 +574,12 @@ class IIR : public Node {
   static constexpr int L = 32;
   std::vector<double> ff_, fb_;
   struct K { double x[L] = {}, y[L] = {}; int idx = 0; };
-  std::vector<K> k_;
+  std::array<K, 2> k_{};
+  int lastChannels_ = 0;
   void process() override {
     const Bus& b = in[0];
     out.channels = b.channels;
-    if (static_cast<int>(k_.size()) != b.channels) k_.assign(b.channels, K{});
+    if (lastChannels_ != b.channels) { k_.fill(K{}); lastChannels_ = b.channels; }
     const int nfb = static_cast<int>(fb_.size()), nff = static_cast<int>(ff_.size()), mn = std::min(nfb, nff);
     for (int c = 0; c < b.channels; c++) {
       K& s = k_[c];
@@ -618,18 +620,33 @@ class Delay : public Node {
   Delay(Context* c, double maxDelay = 1) : Node(c), delayTime(c, 0, 0, static_cast<float>(maxDelay)), max_(maxDelay) {
     len_ = RQ + timeToSampleFrame(maxDelay, c->sampleRate, 2);
   }
+  void prepareRenderStorage() override {
+    k_.resize(2);
+    for (auto& k : k_) k.buf.resize(len_, 0.0f);
+    prepared_ = true;
+  }
   void params(std::vector<Param*>& v) override { v.push_back(&delayTime); }
  protected:
   double max_;
   size_t len_;
   struct K { std::vector<float> buf; size_t w = 0; };
   std::vector<K> k_;
+  bool prepared_ = false;
+  int lastChannels_ = 0;
   void process() override {
     const Bus& b = in[0];
     out.channels = b.channels;
-    if (static_cast<int>(k_.size()) != b.channels) {
-      k_.assign(b.channels, K{});
-      for (auto& k : k_) k.buf.assign(len_, 0.0f);
+    if (lastChannels_ != b.channels) {
+      if (!prepared_) {
+        k_.assign(b.channels, K{});
+        for (auto& k : k_) k.buf.assign(len_, 0.0f);
+      } else if (lastChannels_) {
+        for (auto& k : k_) {
+          std::fill(k.buf.begin(), k.buf.end(), 0.0f);
+          k.w = 0;
+        }
+      }
+      lastChannels_ = b.channels;
     }
     const float sr = static_cast<float>(ctx->sampleRate);
     for (int c = 0; c < b.channels; c++) {
@@ -832,6 +849,9 @@ class WaveShaper : public Node {
   enum Oversample { None, X2, X4 };
   explicit WaveShaper(Context* c) : Node(c) {}
   void setCurve(std::vector<float> c) { curve_ = std::move(c); }
+  void prepareRenderStorage() override {
+    while (k_.size() < 2) k_.push_back(std::make_unique<K>());
+  }
   void setOversample(Oversample o) {
     os_ = o;
     for (auto& k : k_) if (k) { if (o == None) { k->up.reset(); k->down.reset(); k->up2.reset(); k->down2.reset(); } else if (o == X2) { k->up2.reset(); k->down2.reset(); } }
@@ -1260,7 +1280,10 @@ class Oscillator : public Source {
   Oscillator(Context* c, PeriodicWave::Shape s = PeriodicWave::Sine)
       : Source(c), frequency(c, 440, -static_cast<float>(c->sampleRate / 2), static_cast<float>(c->sampleRate / 2)),
         detune(c, 0, -153600, 153600) { setType(s); }
-  void setType(PeriodicWave::Shape s) { wave_ = PeriodicWave::basic(ctx->sampleRate, s); }
+  void setType(PeriodicWave::Shape s) {
+    const auto& prepared = ctx->builtinWaves[s];
+    wave_ = prepared ? prepared : PeriodicWave::basic(ctx->sampleRate, s);
+  }
   void params(std::vector<Param*>& v) override { v.push_back(&frequency); v.push_back(&detune); }
   void setPeriodicWave(std::shared_ptr<PeriodicWave> w) { wave_ = std::move(w); }
 
@@ -1561,6 +1584,13 @@ class Feed : public Node {
 class Graph {
  public:
   explicit Graph(double sr) { ctx.sampleRate = sr; }
+  // Warm the stock oscillator tables off the render thread. Procedural drum
+  // hits can select a waveform even when no prepared node uses it yet.
+  void prepareBuiltinWaves() {
+    for (const auto shape : {PeriodicWave::Sine, PeriodicWave::Square,
+                             PeriodicWave::Sawtooth, PeriodicWave::Triangle})
+      ctx.builtinWaves[shape] = PeriodicWave::basic(ctx.sampleRate, shape);
+  }
   Context ctx;
   template <class T, class... A>
   T* make(A&&... a) {
@@ -1569,6 +1599,11 @@ class Graph {
     nodes_.push_back(std::move(p));
     dirty_ = true;
     return r;
+  }
+  // On the control thread, after wiring the graph and before first use.
+  void prepareRenderStorage() {
+    for (auto& n : nodes_) n->prepareRenderStorage();
+    updateChannels();
   }
   void changed() { dirty_ = true; }
   void updateChannels() {

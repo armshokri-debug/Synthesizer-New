@@ -3,7 +3,11 @@
 //   cmake -B build -DSY1_TESTS=ON && cmake --build build --target SY1HostTest
 #include "PluginProcessor.h"
 #include <cstdio>
+#include <ctime>
 #include <thread>
+#if defined(SY1_PRODUCT_VST3_QUEUE_BRIDGE)
+#include "rebuild/vst3_block_scope.hpp"
+#endif
 
 struct FakeHead : juce::AudioPlayHead {
   double bpm = 120, ppq = 0, loopStart = 0, loopEnd = 0;
@@ -78,11 +82,263 @@ struct Run {
     saver.join();
   }
   /** engine time -> the DAW sample where the DAW records it (after its 128-sample compensation) */
-  double dawSample(double t) const { return t * sr - wa::RQ; }
+  double dawSample(double t) const { return t * sr - wa::referenceQuantum; }
 };
 
-int main() {
+#ifdef __linux__
+static double threadMicros() {
+  timespec stamp{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp);
+  return stamp.tv_sec * 1000000.0 + stamp.tv_nsec / 1000.0;
+}
+
+// Targeted offline probe of the same processBlock implementation used by VST3.
+static int probe32() {
+  constexpr int block = 32, callbacks = 256, rate = 48000;
+  constexpr double budget = 1e6 * block / rate;
+  const char* machines[] = {"sy1", "kashan", "tabriz", "kerman"};
+  for (size_t instances : {4u, 8u}) {
+    struct Track {
+      Run run;
+      juce::AudioBuffer<float> audio{2, block};
+      juce::MidiBuffer midi;
+      explicit Track(const char* name) : run(name) { midi.ensureSize(4096); }
+    };
+    std::vector<std::unique_ptr<Track>> tracks;
+    for (size_t k = 0; k < instances; ++k) {
+      auto track = std::make_unique<Track>(machines[k % 4]);
+      auto& run = track->run;
+      run.head.playing = true;
+      run.p.engine().js()->eval("let __seed=123456789; Math.random=()=>{__seed=(Math.imul(__seed,1664525)+1013904223)>>>0;return __seed/4294967296;};");
+      run.p.engine().post("setMidiPickup", "[false]");
+      run.p.engine().post("mapCcToParam", "[74,\"cutoff\"]");
+      run.p.engine().post("mapCcToParam", "[71,\"res\"]");
+      run.p.engine().post("setSynthParam", "[\"revMix\",0.22]");
+      run.p.engine().post("setSynthParam", "[\"delayMix\",0.17]");
+      run.render(8192, 256);
+      if (k % 4 != 3) {
+        std::vector<std::pair<int64_t, juce::MidiMessage>> chord;
+        for (int note : {48, 55, 60, 64, 67, 72})
+          chord.emplace_back(run.pos, juce::MidiMessage::noteOn(1, note, .7f));
+        run.render(8192, 256, chord);
+      } else {
+        run.render(8192, 256);
+      }
+      tracks.push_back(std::move(track));
+    }
+
+    unsigned wallMisses = 0, cpuMisses = 0;
+    std::array<unsigned, wa::referenceQuantum / block> missesByPhase{};
+    double cpuTotal = 0, maxWall = 0, maxCpu = 0;
+    uint64_t hash = 14695981039346656037ull;
+    bool finite = true;
+    std::FILE* pcm = nullptr;
+    if (const char* prefix = std::getenv("SY1_PROBE_PCM")) {
+      const auto path = std::string(prefix) + "-" + std::to_string(instances) + ".f32";
+      pcm = std::fopen(path.c_str(), "wb");
+      if (!pcm) return 1;
+    }
+    bool pcmOk = true;
+    for (int i = 0; i < callbacks; ++i) {
+      for (const auto& track : tracks) {
+        track->midi.clear();
+        track->midi.addEvent(juce::MidiMessage::controllerEvent(1, 74, i % 128), 1);
+        track->midi.addEvent(juce::MidiMessage::controllerEvent(1, 71, (i * 3) % 96), 17);
+      }
+      const auto start = std::chrono::steady_clock::now();
+      const auto cpu = threadMicros();
+      for (const auto& track : tracks)
+        track->run.p.processBlock(track->audio, track->midi);
+      const double elapsedCpu = threadMicros() - cpu;
+      const double elapsedWall = std::chrono::duration<double, std::micro>(
+          std::chrono::steady_clock::now() - start).count();
+      maxCpu = std::max(maxCpu, elapsedCpu);
+      maxWall = std::max(maxWall, elapsedWall);
+      cpuTotal += elapsedCpu;
+      cpuMisses += elapsedCpu > budget;
+      missesByPhase[i % missesByPhase.size()] += elapsedCpu > budget;
+      wallMisses += elapsedWall > budget;
+      for (const auto& track : tracks) {
+        auto& run = track->run;
+        run.head.ppq += block / run.sr * run.head.bpm / 60.0;
+        for (int ch = 0; ch < 2; ++ch) for (int frame = 0; frame < block; ++frame) {
+          const float sample = track->audio.getSample(ch, frame);
+          finite &= std::isfinite(sample);
+          if (pcm) pcmOk &= std::fwrite(&sample, sizeof(sample), 1, pcm) == 1;
+          uint32_t bits;
+          std::memcpy(&bits, &sample, sizeof bits);
+          hash = (hash ^ bits) * 1099511628211ull;
+        }
+      }
+    }
+    std::printf("SY1Processor %zu instances 48000/32: %d blocks, wall=%u CPU=%u overruns, "
+                "max wall=%.2f us CPU=%.2f us, mean CPU=%.1f%% of budget, PCM=%016llx, finite=%d\n",
+                instances, callbacks, wallMisses, cpuMisses, maxWall, maxCpu,
+                (100 * cpuTotal / callbacks) / budget, static_cast<unsigned long long>(hash), finite);
+    std::printf("CPU overruns by 32-frame callback phase:");
+    for (const auto misses : missesByPhase) std::printf(" %u", misses);
+    std::printf("\n");
+    if (pcm) pcmOk &= std::fclose(pcm) == 0;
+    if (!finite || !pcmOk) return 1;
+  }
+  return 0;
+}
+#endif
+
+static int stateHandoff() {
+  Run from("sy1");
+  from.p.engine().post("setSynthParam", "[\"cutoff\",900]");
+  from.p.setMacroFromUi(0, 0.375f);
+  from.render(1024, 128);
+  juce::MemoryBlock state;
+  from.save(state);
+
+  Run to("tabriz");
+  to.render(1024, 128);
+  to.p.engine().post("setSynthParam", "[\"cutoff\",250]");
+  to.p.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+  // State and its macro values are available for a save before audio resumes.
+  juce::MemoryBlock pending;
+  to.p.getStateInformation(pending);
+  juce::MemoryInputStream read(pending.getData(), pending.getSize(), false);
+  check(read.readString() == "SY1STATE1", "original Ableton state header remains unchanged");
+  const auto storage = juce::JSON::parse(read.readString());
+  const auto macros = juce::JSON::parse(storage.getProperty("sy1.host.macros", "").toString());
+  check(macros.isArray() && static_cast<float>(macros[0]) == 0.375f, "pending restore can be saved before audio resumes");
+  to.p.engine().post("setSynthParam", "[\"cutoff\",1100]");
+  const double peak = to.render(4096, 32, {{to.pos + 64, juce::MidiMessage::noteOn(1, 60, 0.8f)}});
+  check(peak > 0, "restored production graph produces audio with the existing latency");
+  check(to.p.engine().js()->evalString("SY1E.getMachine().id+' '+SY1E.getSynthPatch().cutoff") == "sy1 1100",
+        "restore discards stale commands and preserves later editor changes");
+  check(to.p.getParameters()[0]->getValue() == 0.375f, "macro values follow activation");
+
+  // A later sample-rate change must save current edits, not reload the last
+  // restore blob after it has already been consumed.
+  to.p.setRateAndBufferSizeDetails(44100, 64);
+  to.p.prepareToPlay(44100, 64);
+  check(to.p.engine().js()->evalString("String(SY1E.getSynthPatch().cutoff)") == "1100",
+        "prepare at a new sample rate retains edits made after restore");
+  return failures ? 1 : 0;
+}
+
+#if defined(SY1_GRAPH_TIMING)
+static int timingSourceSmoke() {
+  Run run("sy1");
+  run.render(2048, 32);
+  juce::AudioBuffer<float> audio(2, 32);
+  juce::MidiBuffer midi;
+  midi.ensureSize(1024);
+  constexpr double deadline = 32.0 * 1e6 / 48000.0;
+  double largestWall = 0, largestCpu = 0, largestGraph = 0, largestOffCpu = 0;
+  unsigned wallLate = 0, cpuLate = 0;
+  for (int block = 0; block < 512; ++block) {
+    midi.clear();
+    if (block == 0)
+      for (int key : {48, 53, 55, 60, 64, 67}) midi.addEvent(juce::MidiMessage::noteOn(1, key, 0.8f), 0);
+    auto& graphCpu = run.p.engine().js()->graphCpuMicros;
+    const double before = graphCpu;
+    const auto wallStart = std::chrono::steady_clock::now();
+    const auto cpuStart = sy1::WaJs::threadMicros();
+    run.p.processBlock(audio, midi);
+    const auto cpuEnd = sy1::WaJs::threadMicros();
+    const double wall = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - wallStart).count();
+    if (cpuStart < 0.0 || cpuEnd < cpuStart) return 2;
+    const double cpu = cpuEnd - cpuStart;
+    largestWall = std::max(largestWall, wall);
+    largestCpu = std::max(largestCpu, cpu);
+    largestGraph = std::max(largestGraph, graphCpu - before);
+    largestOffCpu = std::max(largestOffCpu, wall - cpu);
+    wallLate += wall > deadline;
+    cpuLate += cpu > deadline;
+  }
+  std::printf("Production processor, 1 instance / 32 frames / 48 kHz / 512 callbacks.\n"
+              "Wall peak %.2f us, audio-thread CPU peak %.2f us, C++ graph CPU peak %.2f us, wall-minus-CPU peak %.2f us.\n"
+              "Deadline %.2f us; misses %u wall / %u CPU. Peaks are independent maxima.\n",
+              largestWall, largestCpu, largestGraph, largestOffCpu, deadline, wallLate, cpuLate);
+  return largestGraph > 0 ? 0 : 3;
+}
+#endif
+
+#if defined(SY1_PRODUCT_VST3_QUEUE_BRIDGE)
+namespace {
+using namespace Steinberg;
+using namespace Steinberg::Vst;
+
+#define HOST_SCOPE_FUNKNOWN \
+  tresult PLUGIN_API queryInterface(const TUID, void** out) override { *out = nullptr; return kNoInterface; } \
+  uint32 PLUGIN_API addRef() override { return 1; } \
+  uint32 PLUGIN_API release() override { return 1; }
+struct ProductQueue : IParamValueQueue {
+  HOST_SCOPE_FUNKNOWN
+  ParamID PLUGIN_API getParameterId() override { return 41; }
+  int32 PLUGIN_API getPointCount() override { return 2; }
+  tresult PLUGIN_API getPoint(int32 i, int32& offset, ParamValue& value) override {
+    if (i < 0 || i >= 2) return kResultFalse;
+    offset = i == 0 ? 7 : 29; value = i == 0 ? 0.25 : 0.75;
+    return kResultOk;
+  }
+  tresult PLUGIN_API addPoint(int32, ParamValue, int32&) override { return kNotImplemented; }
+};
+struct ProductChanges : IParameterChanges {
+  HOST_SCOPE_FUNKNOWN
+  ProductQueue queue;
+  int32 PLUGIN_API getParameterCount() override { return 1; }
+  IParamValueQueue* PLUGIN_API getParameterData(int32 i) override { return i == 0 ? &queue : nullptr; }
+  IParamValueQueue* PLUGIN_API addParameterData(const ParamID&, int32&) override { return nullptr; }
+};
+#undef HOST_SCOPE_FUNKNOWN
+}
+
+static int productionAutomation() {
+  Run run("sy1");
+  run.p.engine().post("mapCcToParam", "[128,\"volume\"]");
+  run.render(1024, 32);
+  run.p.engine().js()->eval(R"JS(
+    globalThis.__macroLog = [];
+    { const original = SY1E.call; SY1E.call = (name, args) => {
+      if (name === 'hostMacro') __macroLog.push([args[1], __wa.time() + (__evOffset || 0)]);
+      return original(name, args);
+    }; }
+  )JS");
+  auto* param = run.p.getParameters()[0];
+  param->setValue(0.75f); // The standard JUCE path reports the last queue point as a scalar.
+  ProductChanges changes;
+  {
+    sy1::rebuild::Vst3BlockScope raw({&run.p, &changes, param,
+        +[](void* context, ParamID id) noexcept -> juce::AudioProcessorParameter* {
+          return id == 41 ? static_cast<juce::AudioProcessorParameter*>(context) : nullptr;
+        }});
+    run.render(32, 32);
+  }
+  run.render(512, 32);
+  const auto log = juce::JSON::parse(run.p.engine().js()->evalString("JSON.stringify(__macroLog)"));
+  check(log.isArray() && log.size() == 2, "raw VST3 macro points arrive once each without an early scalar");
+  if (log.size() == 2) {
+    check(static_cast<double>(log[0][0]) == 0.25 && static_cast<double>(log[1][0]) == 0.75,
+          "V12 mapped macro preserves host values and order");
+    const auto first = static_cast<double>(log[0][1]);
+    const auto second = static_cast<double>(log[1][1]);
+    check(std::fabs((second - first) * run.sr - 22.0) < 1e-6,
+          "V12 dispatch preserves both host offsets through the render FIFO");
+  }
+  return failures ? 1 : 0;
+}
+#endif
+
+int main(int argc, char** argv) {
   juce::ScopedJuceInitialiser_GUI init;
+  if (argc == 2 && std::string_view(argv[1]) == "--state-handoff") return stateHandoff();
+#if defined(SY1_PRODUCT_VST3_QUEUE_BRIDGE)
+  if (argc == 2 && std::string_view(argv[1]) == "--production-automation") return productionAutomation();
+#endif
+#if defined(SY1_GRAPH_TIMING)
+  if (argc == 2 && std::string_view(argv[1]) == "--timing-source-smoke") return timingSourceSmoke();
+#endif
+#ifdef __linux__
+  if (argc == 2 && std::string_view(argv[1]) == "--probe-32") return probe32();
+#else
+  juce::ignoreUnused(argc, argv);
+#endif
 
   std::printf("1. Drum machine from the song start, 120 BPM, DAW blocks of 512\n");
   {
@@ -361,7 +617,7 @@ int main() {
         const int nn = m.getNoteNumber();
         if (nn == 36 || nn == 37 || nn == 38 || nn == 39 || nn == 42 || nn == 45 || nn == 46 || nn == 56) gm++;
         // the 16th grid in the output: start + RQ + k * 6000 samples (120 BPM, 48 kHz)
-        const double k = (t - start - wa::RQ) / 6000.0;
+        const double k = (t - start - wa::referenceQuantum) / 6000.0;
         if (std::fabs(k - std::round(k)) * 6000.0 <= 1.0) onGrid++;
         else std::printf("     off grid: note %d at 16th %.4f\n", nn, k);  // (none expected)
       } else if (m.isNoteOff()) {
@@ -549,6 +805,51 @@ int main() {
       if (block < 100 || block > 200) { visible.p.engine().takeOutgoing(); visible.p.engine().scope(); }
     }
     check(identical, "every output sample matches with editor reads active, stalled and resumed");
+  }
+  std::printf("17. Ignored MIDI messages do not displace playable notes\n");
+  {
+    Run r("sy1");
+    juce::MidiBuffer midi;
+    const std::array<uint8_t, 16> sysex = {0xf0, 0x7d, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0xf7};
+    for (int i = 0; i < 8192; ++i) midi.addEvent(sysex.data(), static_cast<int>(sysex.size()), 1);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 7);
+    juce::AudioBuffer<float> audio(2, 32);
+    r.p.processBlock(audio, midi);
+    r.pos += 32;
+    r.render(512, 32);
+    const auto log = r.log();
+    bool atSeven = false;
+    for (const auto& item : *log.getArray())
+      if (static_cast<int>(item[0]) == 2)
+        atSeven |= std::fabs(r.dawSample(static_cast<double>(item[2])) - 7.0) <= .5;
+    check(atSeven, "note following 8192 SysEx messages is received at its original DAW sample");
+    check(r.p.droppedHostMidi() == 0, "ignored SysEx does not consume bounded MIDI input slots");
+    midi.clear();
+    const uint8_t cc[] = {0xb0, 74, 64};
+    for (int i = 0; i < 8193; ++i) midi.addEvent(cc, 3, 31);
+    r.p.processBlock(audio, midi);
+    check(r.p.droppedHostMidi() == 1, "overflow counts rejected supported MIDI messages");
+  }
+  std::printf("18. Shared drum noise is generated and uploaded before processing\n");
+  for (const double rate : {44100.0, 48000.0}) {
+    Run run("kerman", rate);
+    auto* js = run.p.engine().js();
+    check(js->evalString(
+        "String(SY1E.bus.getSharedNoiseBuffer(__ctx)._id > 0 && "
+        "SY1E.bus.getSharedNoiseBuffer(__ctx).length === 2 * __ctx.sampleRate)") == "true",
+        "prepared context already has two seconds of native drum noise");
+    js->eval(
+        "globalThis.__drumNoiseAllocs=0; globalThis.__drumNoiseUploads=0;"
+        "{ const create=__ctx.createBuffer.bind(__ctx), upload=__wa.buffer;"
+        " __ctx.createBuffer=(ch,n,rate)=>{ if(n===rate*2) ++__drumNoiseAllocs; return create(ch,n,rate); };"
+        " __wa.buffer=(data,rate)=>{ if(data.byteLength===rate*2*4) ++__drumNoiseUploads; return upload(data,rate); }; }");
+    run.render(16384, 256);
+    run.head.playing = true;
+    run.head.ppq = 0;
+    const auto peak = run.render(65536, 128);
+    check(peak > .01, "procedural drum playback still produces audio");
+    check(js->evalString("String(__drumNoiseAllocs + __drumNoiseUploads)") == "0",
+          "transport and drum hits do not create or upload the shared noise buffer");
   }
   std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
   return failures ? 1 : 0;

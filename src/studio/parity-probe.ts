@@ -536,7 +536,7 @@ export async function runOfflineStemsProbe(
   eng.dispose();
 
   const mix = decodeWav24(await mixTake.wav.arrayBuffer());
-  const decodedStems = [];
+  const decodedStems: { meta: (typeof stemTakes)[number]; wav: ReturnType<typeof decodeWav24> }[] = [];
   for (const st of stemTakes) {
     decodedStems.push({ meta: st, wav: decodeWav24(await st.wav.arrayBuffer()) });
   }

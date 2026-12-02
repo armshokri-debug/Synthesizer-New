@@ -189,7 +189,7 @@ export function createStudioStorage(opts: {
     saveProject(project: StudioProjectData): Promise<StorageResult<StudioSavedProjectMeta>> {
       return enqueueWrite(async () => {
         const check = validateStudioProject(project);
-        if (!check.ok) {
+        if (check.ok === false) {
           return { ok: false, kind: "corrupt", message: check.error };
         }
         const record: StudioProjectData = { ...check.project, savedAt: Date.now() };
@@ -208,7 +208,7 @@ export function createStudioStorage(opts: {
         const raw = await runTx<unknown>(STORE_PROJECTS, "readonly", (store) => store.get(id));
         if (!raw) return { ok: true, data: null };
         const check = validateStudioProject(raw);
-        if (!check.ok) {
+        if (check.ok === false) {
           return { ok: false, kind: "corrupt", message: `Saved project is corrupted: ${check.error}` };
         }
         return { ok: true, data: check.project };
@@ -224,7 +224,7 @@ export function createStudioStorage(opts: {
         const metas: StudioSavedProjectMeta[] = [];
         for (const item of all || []) {
           const check = validateStudioProject(item);
-          if (check.ok) metas.push(summarizeProjectMeta(check.project));
+          if (check.ok === true) metas.push(summarizeProjectMeta(check.project));
         }
         metas.sort((a, b) => b.savedAt - a.savedAt);
         return { ok: true, data: metas };
@@ -252,7 +252,7 @@ export function createStudioStorage(opts: {
           const raw = await runTx<unknown>(STORE_PROJECTS, "readonly", (store) => store.get(id));
           if (!raw) return { ok: false, kind: "io", message: "Saved project not found." };
           const check = validateStudioProject(raw);
-          if (!check.ok) {
+          if (check.ok === false) {
             return { ok: false, kind: "corrupt", message: `Saved project is corrupted: ${check.error}` };
           }
           const updated: StudioProjectData = {
@@ -275,7 +275,7 @@ export function createStudioStorage(opts: {
           const raw = await runTx<unknown>(STORE_PROJECTS, "readonly", (store) => store.get(sourceId));
           if (!raw) return { ok: false, kind: "io", message: "Source project not found." };
           const check = validateStudioProject(raw);
-          if (!check.ok) {
+          if (check.ok === false) {
             return { ok: false, kind: "corrupt", message: `Saved project is corrupted: ${check.error}` };
           }
           let nextId = createProjectId();
@@ -299,7 +299,7 @@ export function createStudioStorage(opts: {
     saveAutosave(project: StudioProjectData): Promise<StorageResult<number>> {
       return enqueueWrite(async () => {
         const check = validateStudioProject(project);
-        if (!check.ok) {
+        if (check.ok === false) {
           return { ok: false, kind: "corrupt", message: check.error };
         }
         const updatedAt = Date.now();
@@ -325,7 +325,7 @@ export function createStudioStorage(opts: {
         );
         if (!raw || !raw.project) return { ok: true, data: null };
         const check = validateStudioProject(raw.project);
-        if (!check.ok) {
+        if (check.ok === false) {
           return { ok: false, kind: "corrupt", message: `Autosave recovery data is corrupted: ${check.error}` };
         }
         return {
@@ -355,4 +355,4 @@ export function createStudioStorage(opts: {
   };
 }
 
-export const studioStorage = createStudioStorage();
+export const studioStorage = createStudioStorage((globalThis as any).__SY1_PLUGIN__?{indexedDB:null}:{});

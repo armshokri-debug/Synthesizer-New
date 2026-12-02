@@ -16,6 +16,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern "C" {
@@ -27,11 +28,16 @@ extern "C" {
 #include "../dsp/strings.hpp"
 #include "../dsp/vector.hpp"
 
+#if defined(SY1_GRAPH_TIMING)
+#include <ctime>
+#endif
+
 namespace sy1 {
 
 class WaJs {
  public:
-  explicit WaJs(double sampleRate) : g(sampleRate) {
+  explicit WaJs(double sampleRate, bool controlOnly = false) : g(sampleRate) {
+    if (!controlOnly) g.prepareBuiltinWaves();
     sweepStack_.reserve(256);
     sweepParams_.reserve(16);
     rt_ = JS_NewRuntime();
@@ -39,23 +45,33 @@ class WaJs {
     // No automatic garbage collection while playing: a collection pass takes several ms (an audible
     // dropout). Almost everything is freed at once by reference counting; the rest is collected
     // by collectGarbage(), which the plugin calls only during silence.
-    JS_SetGCThreshold(rt_, static_cast<size_t>(-1));
+    if (!controlOnly) JS_SetGCThreshold(rt_, static_cast<size_t>(-1));
     ctx_ = JS_NewContext(rt_);
     JS_SetContextOpaque(ctx_, this);
     dest_ = g.make<wa::Gain>();  // id 0 = ctx.destination
     nodes_.push_back(dest_);
     born_.push_back(0);
     installApi();
+    hostCcName_ = JS_NewString(ctx_, "hostCC");
     // Compile dispatch once; resolve the globals on each call so instrumented
     // entry points and the original promise-job ordering remain unchanged.
     const char* dispatch = "(function(name,args,offset){if(offset>0){__evOffset=offset;try{return SY1E.call(name,args);}finally{__evOffset=0;}}return SY1E.call(name,args);})";
     dispatch_ = JS_Eval(ctx_, dispatch, std::strlen(dispatch), "<dispatch>", JS_EVAL_TYPE_GLOBAL);
     const char* timers = "(function(){return __runTimers();})";
     timers_ = JS_Eval(ctx_, timers, std::strlen(timers), "<timer-dispatch>", JS_EVAL_TYPE_GLOBAL);
+    // Resolve globals at invocation time, preserving state instrumentation and
+    // restore behavior, without compiling these expressions in audio callbacks.
+    dirty_ = compileStateCall("(function(){return __takeDirty();})");
+    storage_ = compileStateCall("(function(){return __dumpStorage();})");
+    flush_ = compileStateCall("(function(){SY1E.flushPatchSave();})");
   }
   ~WaJs() {
+    JS_FreeValue(ctx_, hostCcName_);
     JS_FreeValue(ctx_, dispatch_);
     JS_FreeValue(ctx_, timers_);
+    JS_FreeValue(ctx_, dirty_);
+    JS_FreeValue(ctx_, storage_);
+    JS_FreeValue(ctx_, flush_);
     JS_FreeContext(ctx_);
     JS_FreeRuntime(rt_);
   }
@@ -63,6 +79,16 @@ class WaJs {
   WaJs& operator=(const WaJs&) = delete;
 
   wa::Graph g;
+
+#if defined(SY1_GRAPH_TIMING)
+  static double threadMicros() noexcept {
+    timespec now{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) return -1.0;
+    return now.tv_sec * 1e6 + now.tv_nsec * 1e-3;
+  }
+  // Test builds read this only from the thread that called render().
+  double graphCpuMicros = 0.0;
+#endif
 
   /** Evaluate a script (the shim, then the engine bundle). Returns "" or the error text. */
   std::string eval(const std::string& code, const char* name = "<eval>") {
@@ -88,15 +114,54 @@ class WaJs {
     JS_FreeValue(ctx_, v);
     return out;
   }
+  bool takeStorageDirty() { return !callStateString(dirty_).empty(); }
+  std::string dumpStorage() { return callStateString(storage_); }
+  void flushPatchSave() {
+    JS_UpdateStackTop(rt_);
+    JSValue result = JS_Call(ctx_, flush_, JS_UNDEFINED, 0, nullptr);
+    if (JS_IsException(result)) (void) exceptionText();
+    JS_FreeValue(ctx_, result);
+    runJobs();  // same job boundary as the previous eval-based flush
+  }
+
   /** Call a global function path like "SY1E.triggerDrum" with numeric/string args given as a JS expression. */
   std::string run(const std::string& expr) { return eval(expr, "<run>"); }
 
   /** Invoke the engine with JSON data instead of compiling a script per event. */
-  std::string callEngine(const std::string& name, const std::string& argsJson, double offsetSec = 0) {
+  std::string callEngine(std::string_view name, const char* argsJson, double offsetSec = 0) {
     JS_UpdateStackTop(rt_);
-    const char* json = argsJson.empty() ? "[]" : argsJson.c_str();
-    JSValue args[3] = {JS_NewStringLen(ctx_, name.data(), name.size()),
-                      JS_ParseJSON(ctx_, json, std::strlen(json), "<args>"), JS_UNDEFINED};
+    const char* json = *argsJson ? argsJson : "[]";
+    auto command = JS_NewStringLen(ctx_, name.data(), name.size());
+    auto values = JS_ParseJSON(ctx_, json, std::strlen(json), "<args>");
+    auto error = dispatchEngine(command, values, offsetSec);
+    JS_FreeValue(ctx_, command);
+    return error;
+  }
+
+  // The production processor can provide arguments directly. The control
+  // script receives the same numeric values and the original event time.
+  void callHostNumbers(std::string_view name, const double* values, unsigned count, double offsetSec) {
+    JS_UpdateStackTop(rt_);
+    JSValue args[8];
+    if (count > 8) return;
+    for (unsigned i = 0; i < count; ++i) args[i] = JS_NewFloat64(ctx_, values[i]);
+    const auto command = JS_NewStringLen(ctx_, name.data(), name.size());
+    dispatchEngine(command, JS_NewArrayFrom(ctx_, count, args), offsetSec);
+    JS_FreeValue(ctx_, command);
+  }
+
+  // Host MIDI already has typed integer data. Preserve JS handler order and
+  // timestamps without a stringify/parse round trip on the audio callback.
+  std::string callHostCc(int channel, int controller, int value, double offsetSec) {
+    JS_UpdateStackTop(rt_);
+    const JSValue values[] = {JS_NewInt32(ctx_, channel), JS_NewInt32(ctx_, controller),
+                              JS_NewInt32(ctx_, value)};
+    return dispatchEngine(hostCcName_, JS_NewArrayFrom(ctx_, 3, values), offsetSec);
+  }
+
+ private:
+  std::string dispatchEngine(JSValueConst command, JSValue values, double offsetSec) {
+    JSValue args[3] = {command, values, JS_UNDEFINED};
     // Preserve the old event-time rounding, even at fractional sample rates.
     if (offsetSec == 0) args[2] = JS_NewFloat64(ctx_, offsetSec);
     else {
@@ -108,15 +173,24 @@ class WaJs {
     std::string err;
     if (JS_IsException(result)) err = exceptionText();
     JS_FreeValue(ctx_, result);
-    for (auto value : args) JS_FreeValue(ctx_, value);
+    JS_FreeValue(ctx_, args[1]);
+    JS_FreeValue(ctx_, args[2]);
     runJobs();
     return err;
   }
 
-  /** Render one 128-frame quantum of the destination, then run due JS timers. */
+ public:
+  /** Render one quantum of the destination, then run due JS timers. */
   void render(float* L, float* R) {
+#if defined(SY1_GRAPH_TIMING)
+    const double start = threadMicros();
+#endif
     g.render(dest_, L, R);
-    if (++blocks_ % 64 == 0) sweep();
+#if defined(SY1_GRAPH_TIMING)
+    const double stop = threadMicros();
+    if (start >= 0.0 && stop >= start) graphCpuMicros += stop - start;
+#endif
+    if (++blocks_ % (64 * wa::referenceQuantum / wa::RQ) == 0) sweep();
     JS_UpdateStackTop(rt_);
     JS_FreeValue(ctx_, JS_Call(ctx_, timers_, JS_UNDEFINED, 0, nullptr));
     JSContext* c;
@@ -143,8 +217,23 @@ class WaJs {
 
  private:
   JSRuntime* rt_;
+  JSValue hostCcName_ = JS_UNDEFINED;
   JSContext* ctx_;
   JSValue dispatch_ = JS_UNDEFINED, timers_ = JS_UNDEFINED;
+  JSValue dirty_ = JS_UNDEFINED, storage_ = JS_UNDEFINED, flush_ = JS_UNDEFINED;
+
+  JSValue compileStateCall(const char* source) {
+    return JS_Eval(ctx_, source, std::strlen(source), "<state-dispatch>", JS_EVAL_TYPE_GLOBAL);
+  }
+  std::string callStateString(JSValue function) {
+    JS_UpdateStackTop(rt_);
+    JSValue value = JS_Call(ctx_, function, JS_UNDEFINED, 0, nullptr);
+    std::string result;
+    if (!JS_IsException(value)) result = str(ctx_, value);
+    else JS_FreeValue(ctx_, JS_GetException(ctx_));
+    JS_FreeValue(ctx_, value);
+    return result;
+  }
   wa::Gain* dest_;
   std::vector<wa::Node*> nodes_;  // id -> node (nullptr once freed)
   std::vector<size_t> born_;
@@ -193,7 +282,7 @@ class WaJs {
     using namespace wa;
     if (!n) return nullptr;
     if (auto x = dynamic_cast<Gain*>(n)) return p == "gain" ? &x->gain : nullptr;
-    if (auto x = dynamic_cast<Biquad*>(n)) {
+    if (auto x = dynamic_cast<wa::Biquad*>(n)) {
       if (p == "frequency") return &x->frequency;
       if (p == "Q") return &x->Q;
       if (p == "gain") return &x->gain;
@@ -261,7 +350,7 @@ class WaJs {
     wa::Node* n = nullptr;
     using namespace wa;
     if (ty == "gain") n = h->g.make<Gain>();
-    else if (ty == "biquad") n = h->g.make<Biquad>();
+    else if (ty == "biquad") n = h->g.make<wa::Biquad>();
     else if (ty == "delay") n = h->g.make<Delay>(argc > 1 ? num(c, argv[1]) : 1.0);
     else if (ty == "shaper") n = h->g.make<WaveShaper>();
     else if (ty == "comp") n = h->g.make<Compressor>();
@@ -356,11 +445,11 @@ class WaJs {
     wa::Node* n = h->node(c, argv[0]);
     const std::string k = str(c, argv[1]);
     using namespace wa;
-    if (auto b = dynamic_cast<Biquad*>(n)) {
+    if (auto b = dynamic_cast<wa::Biquad*>(n)) {
       if (k == "type") {
         const std::string t = str(c, argv[2]);
         static const char* T[] = {"lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"};
-        for (int i = 0; i < 8; i++) if (t == T[i]) b->type = static_cast<Biquad::Type>(i);
+        for (int i = 0; i < 8; i++) if (t == T[i]) b->type = static_cast<wa::Biquad::Type>(i);
       }
     } else if (auto o = dynamic_cast<Oscillator*>(n)) {
       if (k == "type") {

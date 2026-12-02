@@ -5,13 +5,16 @@
   // In the plugin window (UI mode) the app's own engine runs only for the UI: no audio, a
   // stand-in __wa that keeps ids and a clock, the scope fed from the plugin's output.
   const UI = !!globalThis.__SY1_UI;
-  if (UI && !globalThis.__wa) {
+  const CONTROL = !!globalThis.__SY1_CONTROL_ONLY;
+  if (CONTROL || (UI && !globalThis.__wa)) {
+    const native = CONTROL ? globalThis.__wa : null;
     let next = 1;
-    const t0 = performance.now();
+    const t0 = CONTROL ? 0 : performance.now();
     const noop = () => {};
     globalThis.__wa = {
-      sampleRate: globalThis.__SY1_RATE || 48000,
-      time: () => (performance.now() - t0) / 1000,
+      sampleRate: CONTROL ? native.sampleRate : (globalThis.__SY1_RATE || 48000),
+      time: CONTROL ? () => native.time() : () => (performance.now() - t0) / 1000,
+      host: CONTROL ? () => native.host() : undefined,
       create: () => next++, connect: noop, connectParam: noop, disconnect: noop, param: noop,
       paramSet: noop, paramGet: () => 0, prop: noop, curve: noop, buffer: () => next++, start: noop, stop: noop,
       wkParam: noop, wkSnap: noop, wkMsg: noop, wkPath: noop, wave: () => next++
@@ -49,7 +52,7 @@
     get type() { return "lowpass"; }
   }
   class ShaperNode extends AudioNode {
-    set curve(c) { W.curve(this._id, c ? c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength) : null); }
+    set curve(c) { if (!CONTROL) W.curve(this._id, c ? c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength) : null); }
     get curve() { return null; }
     set oversample(v) { W.prop(this._id, "oversample", String(v)); }
     get oversample() { return "none"; }
@@ -59,8 +62,15 @@
     get type() { return "sine"; }
     setPeriodicWave(w) { if (w && w._w !== undefined) W.prop(this._id, "wave", w._w); }
   }
+  function registerBuffer(buffer) {
+    if (!buffer._id) {
+      const data = buffer.getChannelData(0);
+      buffer._id = W.buffer(data.buffer, buffer.sampleRate);
+    }
+    return buffer._id;
+  }
   class BufferSrcNode extends Scheduled {
-    set buffer(b) { if (!b._id) { const d = b._d[0]; b._id = W.buffer(d.buffer.slice(0), b.sampleRate); } W.prop(this._id, "buffer", b._id); }
+    set buffer(b) { W.prop(this._id, "buffer", registerBuffer(b)); }
     get buffer() { return null; }
     set loop(v) { W.prop(this._id, "loop", v ? 1 : 0); }
     get loop() { return false; }
@@ -129,7 +139,7 @@
       this.port = {
         onmessage: null,
         postMessage(m) {
-          if (!m) return;
+          if (!m || CONTROL) return;
           if (globalThis.__wkTransform) m = globalThis.__wkTransform(m);
           if (m.t === "patch") {
             for (const k in m.patch) { const v = m.patch[k]; if (typeof v === "number" || typeof v === "string") W.wkParam(id, k, v); }
@@ -151,6 +161,7 @@
   globalThis.AudioWorkletNode = AudioWorkletNode;
   globalThis.AudioParam = AudioParam;
   globalThis.__makeCtx = () => new Ctx();
+  if (!UI) globalThis.__prepareAudioBuffer = registerBuffer;
   // the web app makes its context with `new AudioContext()`: always the one engine context
   if (!UI) globalThis.window = globalThis;
   globalThis.AudioContext = function () { return globalThis.__ctx || (globalThis.__ctx = new Ctx()); };
@@ -165,7 +176,15 @@
   // timers on the audio clock (the host calls __runTimers every block)
   let timers = [], nextId = 1;
   globalThis.setTimeout = (fn, ms) => { const id = nextId++; timers.push({ id, at: W.time() * 1000 + (+ms || 0), fn }); return id; };
-  globalThis.clearTimeout = (id) => { timers = timers.filter((t) => t.id !== id); };
+  globalThis.clearTimeout = (id) => {
+    // Stable compaction keeps cancellation/order semantics without allocating a
+    // replacement array on every Cutoff/Resonance patch-save debounce.
+    let write = 0;
+    for (let read = 0; read < timers.length; read++) {
+      if (timers[read].id !== id) timers[write++] = timers[read];
+    }
+    timers.length = write;
+  };
   globalThis.setInterval = (fn, ms) => { const id = nextId++; const iv = { id, at: W.time() * 1000 + (+ms || 0), fn, every: Math.max(1, +ms || 1) }; timers.push(iv); return id; };
   globalThis.clearInterval = globalThis.clearTimeout;
   globalThis.__runTimers = () => {

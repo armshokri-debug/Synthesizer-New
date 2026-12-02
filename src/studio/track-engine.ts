@@ -22,6 +22,7 @@ import {
   DrumVoice,
   drumVoiceForNote,
   TrackDrumBus,
+  type ScheduledDrumHit,
   triggerTrackDrum
 } from "../engine/drums";
 import { createFmNode } from "../engine/fm";
@@ -37,6 +38,7 @@ import { extractNoteSpans } from "./midi-io";
 import { StudioMidiEvent, StudioNoteSpan, StudioRecordingMode, StudioTrackSnapshot, TrackAudioState } from "./types";
 
 import { flattenRegions, regionFromEvents, regionId, type MidiRegion } from "./midi-regions";
+import {compileFiniteScore} from "./finite-audio-score";
 
 export type TrackEngineKind = "hq" | "analog" | "strings" | "fm" | "vector" | "drums";
 
@@ -199,6 +201,10 @@ export class SY1TrackEngine {
   private pitchBend = 0;
   private modWheel = 0;
   private nextVoiceId = 1;
+  private scoreGeneration = 0;
+  private scorePrepared = 0;
+  private scoreArmed = false;
+  private nextScoreVoiceId = -1;
   private currentBpm = 110;
   private eventsDirty = false;
   private cachedNoteCount: number | null = 0;
@@ -206,6 +212,8 @@ export class SY1TrackEngine {
   private meterBuf: Float32Array | null = null;
 
   private listeners = new Set<() => void>();
+  private changeRevision = 0;
+  getChangeRevision():number {return this.changeRevision;}
 
   constructor(opts: SY1TrackOptions) {
     this.id = opts.id;
@@ -229,10 +237,12 @@ export class SY1TrackEngine {
   }
 
   private emitChange(): void {
+    this.changeRevision++;
     this.listeners.forEach((cb) => cb());
   }
 
   private teardownEngineNodes(): void {
+    this.cancelFiniteScore();
     this.engineSwapToken++;
     this.drumTimers.forEach((tid) => clearTimeout(tid));
     this.drumTimers.clear();
@@ -376,6 +386,51 @@ export class SY1TrackEngine {
   private useWorklet(): boolean {
     if (!this.workletNode) return false;
     return this.forceHQ || getEngine() === "hq" || this.engineKind !== "hq";
+  }
+
+  /** Experimental fixed-tempo, finite, polyphonic HQ arrangement path. */
+  canUseFiniteScore(): boolean {
+    return !!this.workletNode && this.engineKind==="hq" && this.useWorklet() &&
+      this.audible && this.patch.polyMode!=="mono" && this.patch.hold!=="on" && !this.sustainPedal && this.physicallyHeld.size===0;
+  }
+
+  isFiniteScoreArmed(): boolean { return this.scoreArmed; }
+
+  async prepareFiniteScore(startFrame:number,framesPerTick:number,totalTicks:number,repeat=false):Promise<boolean> {
+    if(!this.canUseFiniteScore()||this.scorePrepared)return false;
+    const node=this.workletNode!;
+    this.ensureEventsSorted();
+    const compiled=compileFiniteScore(this.events,startFrame,framesPerTick,totalTicks,m=>this.centsFor(m),this.nextScoreVoiceId);
+    if(!compiled)return false;
+    const gen=++this.scoreGeneration;
+    this.nextScoreVoiceId=compiled.nextId;
+    this.scorePrepared=gen;
+    const accepted=await new Promise<boolean>(resolve=>{
+      let timer:ReturnType<typeof setTimeout>;
+      const done=(ok:boolean)=>{clearTimeout(timer);node.port.removeEventListener("message",listener);resolve(ok);};
+      const listener=(ev:MessageEvent)=>{if(ev.data?.t==="score-ready"&&ev.data.generation===gen)done(!!ev.data.accepted);};
+      timer=setTimeout(()=>done(false),120);
+      node.port.addEventListener("message",listener);node.port.start();
+      try{node.port.postMessage({t:"score-prepare",generation:gen,data:compiled.data,...(repeat?{repeat:{origin:startFrame,period:totalTicks*framesPerTick}}:{})},[compiled.data.buffer]);}
+      catch{done(false);}
+    });
+    if(!accepted||this.workletNode!==node||this.scorePrepared!==gen||!this.canUseFiniteScore()){
+      node.port.postMessage({t:"score-cancel",generation:gen});
+      if(this.scorePrepared===gen)this.scorePrepared=0;
+      return false;
+    }
+    return true;
+  }
+
+  armFiniteScore():boolean {
+    if(!this.scorePrepared||!this.canUseFiniteScore())return false;
+    this.workletPost({t:"score-arm",generation:this.scorePrepared});
+    this.scoreArmed=true;return true;
+  }
+
+  cancelFiniteScore():void {
+    if(this.scorePrepared)this.workletPost({t:"score-cancel",generation:this.scorePrepared});
+    this.scorePrepared=0;this.scoreArmed=false;
   }
 
   private workletPost(msg: Record<string, unknown>): void {
@@ -586,6 +641,7 @@ export class SY1TrackEngine {
   }
 
   setAudible(audible: boolean): void {
+    if(this.audible!==audible){this.changeRevision++;this.cancelFiniteScore();}
     this.audible = audible;
     if (this.muteGate && this.ctx) {
       const g = audible ? 1 : 0;
@@ -732,6 +788,7 @@ export class SY1TrackEngine {
   }
 
   private retuneActiveVoices(): void {
+    this.cancelFiniteScore();
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     this.heldVoices.forEach((v, m) => {
@@ -770,27 +827,30 @@ export class SY1TrackEngine {
     this.startVoice(pulse.midi, pulse.velocity, pulse.at)?.release(pulse.off);
   }
 
+  /** Studio-only adapter for cancelable future drum events. */
+  scheduleDrumNote(midi: number, velocity: number, at: number): ScheduledDrumHit | undefined {
+    let handle: ScheduledDrumHit | undefined;
+    this.triggerDrumNote(midi, velocity, at, h => { handle = h; });
+    return handle;
+  }
+
+  private triggerDrumNote(midi: number, vel: number, at: number, onScheduled?: (hit: ScheduledDrumHit) => void): void {
+    const voice = drumVoiceForNote(midi);
+    if (!this.isDrumTrack() || !voice || !this.ctx || !this.bus || !this.drumBus) return;
+    const machine = getStudioMachineDef(this.machineId);
+    triggerTrackDrum({
+      ctx: this.ctx, dest: {main: this.bus.input, send: this.bus.sendIn},
+      drumBus: this.drumBus, patch: this.patch, fallbackModel: machine.drumModel || "analog",
+      openHatRef: this.drumOpenHat, voice, vel, at, timers: this.drumTimers, onScheduled
+    });
+  }
+
   noteOn(midi: number, velocity = 0.85, at = 0): void {
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const vel = Math.max(1 / 127, Math.min(1, Number(velocity) || 0.85));
 
     if (this.isDrumTrack()) {
-      const voice = drumVoiceForNote(m);
-      if (voice && this.ctx && this.bus && this.drumBus) {
-        const machine = getStudioMachineDef(this.machineId);
-        triggerTrackDrum({
-          ctx: this.ctx,
-          dest: { main: this.bus.input, send: this.bus.sendIn },
-          drumBus: this.drumBus,
-          patch: this.patch,
-          fallbackModel: machine.drumModel || "analog",
-          openHatRef: this.drumOpenHat,
-          voice,
-          vel,
-          at,
-          timers: this.drumTimers
-        });
-      }
+      this.triggerDrumNote(m, vel, at);
       return;
     }
 
@@ -928,6 +988,7 @@ export class SY1TrackEngine {
 
   /** Cleanly release all active notes on this track (e.g. Stop, Panic, preset switch). */
   allNotesOff(at = 0): void {
+    if(at===0)this.cancelFiniteScore();
     this.liveArpeggiator.stop();
     const releaseAt = at > 0 ? at : this.ctx ? this.ctx.currentTime : 0;
     this.sustainPedal = false;
@@ -1047,6 +1108,7 @@ export class SY1TrackEngine {
   }
 
   addEvent(ev: StudioMidiEvent): void {
+    this.cancelFiniteScore();
     const n = this.events.length;
     if (n > 0 && compareStudioEvents(this.events[n - 1], ev) > 0) {
       this.eventsDirty = true;
@@ -1071,6 +1133,8 @@ export class SY1TrackEngine {
   }
 
   setEvents(events: StudioMidiEvent[], quiet = false): void {
+    this.cancelFiniteScore();
+    this.changeRevision++;
     this.regions = null;
     this.events = events.map((e) => ({ ...e }));
     this.eventsDirty = this.events.length > 1;
@@ -1079,6 +1143,7 @@ export class SY1TrackEngine {
   }
 
   clearEvents(): void {
+    this.cancelFiniteScore();
     this.regions = null;
     this.events = [];
     this.eventsDirty = false;

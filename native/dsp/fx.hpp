@@ -21,9 +21,11 @@
 //    attack 3 ms, release 200 ms). Here a peak compressor with those settings
 //    plus a soft clipper so the output can never exceed 0 dBFS.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <type_traits>
 
 namespace sy1 {
 
@@ -77,17 +79,46 @@ struct Biquad {
 template <int N>
 struct DelayLine {
   float buf[N];
-  int w = 0;
+  int w = 0, valid = N;
   DelayLine() { std::memset(buf, 0, sizeof buf); }
-  void push(double x) { buf[w] = static_cast<float>(x); w = (w + 1) & (N - 1); }
+  void push(double x) { buf[w] = static_cast<float>(x); w = (w + 1) & (N - 1); if(valid<N)++valid; }
+  void discardHistory() noexcept {w=0;valid=0;}
   double read(double d) const {  // d samples ago (>= 1)
     double pos = w - d;
     while (pos < 0) pos += N;
     const int i = static_cast<int>(pos);
     const double f = pos - i;
-    return buf[i & (N - 1)] * (1 - f) + buf[(i + 1) & (N - 1)] * f;
+    const int a=i&(N-1),b=(i+1)&(N-1);
+    if(valid<N)return (a<valid?buf[a]:0.f)*(1-f)+(b<valid?buf[b]:0.f)*f;
+    return buf[a] * (1 - f) + buf[b] * f;
   }
-  void clear() { std::memset(buf, 0, sizeof buf); }
+  void clear() { std::memset(buf, 0, sizeof buf); valid=N; }
+};
+
+// Both reverb channels use the same delay and advance together. Share the
+// fractional read position, but preserve independent float histories and
+// the original double interpolation arithmetic for each channel.
+template <int N>
+struct StereoDelayLine {
+  struct Frame { float l, r; };
+  Frame buf[N]{};
+  int w = 0, valid = N;
+  void discardHistory() noexcept {w=0;valid=0;}
+  void push(double l, double r) noexcept {
+    buf[w] = {static_cast<float>(l), static_cast<float>(r)};
+    w = (w + 1) & (N - 1);
+    if(valid<N)++valid;
+  }
+  void read(double d, double& l, double& r) const noexcept {
+    double pos = w - d;
+    while (pos < 0) pos += N;
+    const int i = static_cast<int>(pos);
+    const double f = pos - i;
+    const int ai=i&(N-1),bi=(i+1)&(N-1);
+    const auto a = ai<valid?buf[ai]:Frame{}, b = bi<valid?buf[bi]:Frame{};
+    l = a.l * (1 - f) + b.l * f;
+    r = a.r * (1 - f) + b.r * f;
+  }
 };
 
 class FdnReverb {
@@ -169,9 +200,96 @@ class FdnReverb {
 
 };
 
-class FxBus {
+// Reference-topology reverb for the rebuilt engine. Unlike the FDN above,
+// this preserves the reference's eight modulated combs, 4500 Hz one-pole
+// damping, four Schroeder diffusers, channel separation and 50 ms decay
+// automation. The sample-domain feedback is intentionally independent of the
+// host block; Chromium/WebAudio graph quantization parity is not established.
+class ReferenceTopologyReverb {
  public:
-  explicit FxBus(double sr) : sr_(sr) {
+  void init(double sr) noexcept {
+    sr_ = sr;
+    damp_ = std::exp(-2 * M_PI * 4500 / sr_);
+    smooth_ = 1 - std::exp(-1 / (0.05 * sr_));
+    for (int i = 0; i < 8; ++i) {
+      lengths_[i] = combSamples_[i] * sr_ / 44100.;
+      step_[i] = 2 * M_PI * (0.13 + 0.11 * i) / sr_;
+      sinStep_[i] = std::sin(step_[i]); cosStep_[i] = std::cos(step_[i]);
+      sn_[i] = 0; cs_[i] = 1;
+    }
+    for (int i = 0; i < 4; ++i) allpassLengths_[i] = std::clamp(apSamples_[i] * sr_ / 44100., 1., 4094.);
+    sizeTarget_ = -1;
+    setSize(2.2);
+    for (int i = 0; i < 8; ++i) current_[i] = target_[i];
+  }
+  void setSize(double seconds) noexcept {
+    if (!std::isfinite(seconds)) return;
+    const double t = std::fmax(0.05, seconds);
+    if (t == sizeTarget_) return;
+    sizeTarget_ = t;
+    for (int i = 0; i < 8; ++i)
+      target_[i] = std::fmin(0.97, std::pow(10., -3 * (combSamples_[i] / 44100.) / t) / 1.01);
+    if (!started_) for (int i = 0; i < 8; ++i) current_[i] = target_[i];
+  }
+  void discardHistory() noexcept {
+    for(int i=0;i<8;++i){comb_[i].discardHistory();low_[i][0]=low_[i][1]=0;current_[i]=target_[i];sn_[i]=0;cs_[i]=1;}
+    for(auto& a:ap_)a.discardHistory();normalizationCounter_=0;
+  }
+  void process(double inL, double inR, double& outL, double& outR) noexcept {
+    started_ = true;
+    double sum[2]{};
+    const double input[2] = {inL * 0.14, inR * 0.14};
+    for (int i = 0; i < 8; ++i) {
+      if (current_[i] != target_[i]) current_[i] += (target_[i] - current_[i]) * smooth_;
+      const double d = std::clamp(lengths_[i] + 0.00035 * sr_ * sn_[i], 1., 16382.);
+      const double s = sn_[i] * cosStep_[i] + cs_[i] * sinStep_[i];
+      cs_[i] = cs_[i] * cosStep_[i] - sn_[i] * sinStep_[i]; sn_[i] = s;
+      double z[2]; comb_[i].read(d, z[0], z[1]);
+      double next[2];
+      for (int c = 0; c < 2; ++c) {
+        auto& lp = low_[i][c];
+        lp = (1 - damp_) * z[c] + damp_ * lp;
+        if (std::fabs(lp) < 1e-25) lp = 0;
+        next[c] = input[c] + current_[i] * lp;
+        sum[c] += lp;
+      }
+      comb_[i].push(next[0], next[1]);
+    }
+    for (int i = 0; i < 4; ++i) {
+      const double d = allpassLengths_[i];
+      double z[2]; ap_[i].read(d, z[0], z[1]);
+      const double u[2] = {sum[0] + 0.5 * z[0], sum[1] + 0.5 * z[1]};
+      ap_[i].push(u[0], u[1]);
+      sum[0] = z[0] - 0.5 * u[0];
+      sum[1] = z[1] - 0.5 * u[1];
+    }
+    // Renormalize the recursive oscillator periodically; sample count is
+    // independent of host partitioning and the work is bounded.
+    if (++normalizationCounter_ == 4096) {
+      normalizationCounter_ = 0;
+      for (int i = 0; i < 8; ++i) {
+        const double scale = 1 / std::sqrt(sn_[i] * sn_[i] + cs_[i] * cs_[i]);
+        sn_[i] *= scale; cs_[i] *= scale;
+      }
+    }
+    outL = sum[0]; outR = sum[1];
+  }
+ private:
+  static constexpr int combSamples_[8] = {1557,1617,1491,1422,1277,1356,1188,1116};
+  static constexpr int apSamples_[4] = {556,441,341,225};
+  StereoDelayLine<16384> comb_[8];
+  StereoDelayLine<4096> ap_[4];
+  double sr_ = 48000, damp_ = 0, smooth_ = 0, sizeTarget_ = -1;
+  double lengths_[8]{}, allpassLengths_[4]{}, low_[8][2]{}, current_[8]{}, target_[8]{};
+  double step_[8]{}, sinStep_[8]{}, cosStep_[8]{}, sn_[8]{}, cs_[8]{};
+  unsigned normalizationCounter_ = 0;
+  bool started_ = false;
+};
+
+template <class Reverb = FdnReverb>
+class BasicFxBus {
+ public:
+  explicit BasicFxBus(double sr) : sr_(sr) {
     rev_.init(sr);
     setParam("drive", 0.0); setParam("eqLow", 0.0); setParam("eqMid", 0.0); setParam("eqHigh", 0.0);
     setParam("delayTime", 0.32); setParam("delayFb", 0.35); setParam("delayMix", 0.0);
@@ -182,9 +300,29 @@ class FxBus {
     // limiter coefficients
     att_ = 1 - std::exp(-1 / (0.003 * sr));
     rel_ = 1 - std::exp(-1 / (0.2 * sr));
+    s20_=1-std::exp(-1/(.02*sr));s30_=1-std::exp(-1/(.03*sr));s50_=1-std::exp(-1/(.05*sr));
   }
 
   bool setParam(const std::string& key, double v) {
+    if constexpr (std::is_same_v<Reverb,ReferenceTopologyReverb>) {
+      if (!std::isfinite(v)) return false;
+      // Snapshot publication resends the complete V12 parameter set. Identical
+      // EQ targets have identical coefficients: skip transcendental work but
+      // retain the running filter states. No caching in the legacy FDN bus.
+      if (key=="eqLow" || key=="eqMid" || key=="eqHigh") {
+        const unsigned index = key=="eqLow" ? 0 : key=="eqMid" ? 1 : 2;
+        if (eqValid_[index] && eqTarget_[index] == v) return true;
+        eqValid_[index] = true; eqTarget_[index] = v;
+      }
+      if(key=="drive") {drive_=v;k_=v*60;target(comp_,compTarget_,1/(1+v*1.5));return true;}
+      if(key=="delayFb") {target(fb_,fbTarget_,std::clamp(v,0.,.95));return true;}
+      if(key=="delayMix") {target(dMix_,dMixTarget_,v*.7);return true;}
+      if(key=="revMix") {target(rMix_,rMixTarget_,v*.9);return true;}
+      if(key=="chorusMix") {target(cMix_,cMixTarget_,v*.9);return true;}
+      if(key=="chorusRate") {target(cRate_,cRateTarget_,v);return true;}
+      if(key=="chorusDepth") {target(cDepth_,cDepthTarget_,v);return true;}
+      if(key=="volume") {target(vol_,volTarget_,v);return true;}
+    }
     if (key == "drive") { drive_ = v; k_ = v * 60; comp_ = 1 / (1 + v * 1.5); }
     else if (key == "eqLow") for (auto& b : low_) b.lowshelf(220, v, sr_);
     else if (key == "eqMid") for (auto& b : mid_) b.peaking(1100, 0.8, v, sr_);
@@ -202,45 +340,74 @@ class FxBus {
     return true;
   }
 
+  // Studio opt-in: silent wet paths may stop running. Reopening starts with
+  // empty wet history and existing smoothed mix; no stale echoes or full-buffer
+  // memset on the audio thread. Active wet effects are unchanged.
+  void enableStudioEco() noexcept {eco_=true;}
   // In-place stereo processing of n samples.
-  void process(float* L, float* R, int n) {
+  void process(float* L, float* R, int n, const float* sendL = nullptr, const float* sendR = nullptr) {
     if (dCur_ < 0) dCur_ = dTarget_;
+    if(n<=0)return;
+    started_=true;
     const double cInc = cRate_ / sr_;
     for (int i = 0; i < n; i++) {
+      if constexpr (std::is_same_v<Reverb,ReferenceTopologyReverb>) {
+        smooth(comp_,compTarget_,s20_);smooth(fb_,fbTarget_,s20_);smooth(dMix_,dMixTarget_,s20_);
+        smooth(rMix_,rMixTarget_,s20_);smooth(vol_,volTarget_,s20_);smooth(cMix_,cMixTarget_,s30_);
+        smooth(cRate_,cRateTarget_,s50_);smooth(cDepth_,cDepthTarget_,s50_);
+      }
       double x[2] = {L[i], R ? R[i] : L[i]};
       double eq[2];
       for (int c = 0; c < 2; c++) {
-        // drive: 2x oversampled waveshaper (input clamped to the curve's -1..1 domain, like Web Audio)
+        // Sample-domain waveshaper; Web Audio oversampling parity remains open.
         double y = shape(x[c]) * comp_;
         y = low_[c].tick(y);
         y = mid_[c].tick(y);
         eq[c] = high_[c].tick(y);
       }
+      // For drums, the per-pad FX send bypasses dry drive/EQ, as in the reference.
+      const double wetIn[2] = {sendL ? sendL[i] : eq[0], sendR ? sendR[i] : eq[1]};
       // delay (glides to a new time over ~50 ms instead of clicking)
-      dCur_ += (dTarget_ - dCur_) * 0.0005;
+      dCur_ += (dTarget_ - dCur_) * (std::is_same_v<Reverb,ReferenceTopologyReverb>?s50_:0.0005);
       double out[2];
-      for (int c = 0; c < 2; c++) {
+      bool skipDelay=false;
+      if constexpr(std::is_same_v<Reverb,ReferenceTopologyReverb>){
+        skipDelay=eco_&&dMixTarget_==0&&std::abs(dMix_)<1e-7;
+        if(skipDelay&&!delaySleeping_){
+          dMix_=0;
+          for(int c=0;c<2;++c){dl_[c].discardHistory();tone_[c].x1=tone_[c].x2=tone_[c].y1=tone_[c].y2=0;hp_[c].x1=hp_[c].x2=hp_[c].y1=hp_[c].y2=0;}
+        }
+        delaySleeping_=skipDelay;
+      }
+      if(skipDelay){out[0]=eq[0];out[1]=eq[1];}
+      else for (int c = 0; c < 2; c++) {
         const double tap = hp_[c].tick(tone_[c].tick(dl_[c].read(dCur_)));
-        dl_[c].push(eq[c] + delaySat(tap) * fb_);  // saturation only colours the repeats
+        dl_[c].push(wetIn[c] + delaySat(tap) * fb_);  // saturation only colours the repeats
         out[c] = eq[c] + tap * dMix_;
       }
       // chorus
       if (cMix_ > 0) {
         const double tri = cPh_ < 0.5 ? 4 * cPh_ - 1 : 3 - 4 * cPh_;
-        const double mono = 0.5 * (eq[0] + eq[1]);
+        const double mono = 0.5 * (wetIn[0] + wetIn[1]);
         ch_.push(mono);
         const double base = 0.012 * sr_, dep = 0.004 * cDepth_ * sr_;
         out[0] += ch_.read(base + dep * tri) * cMix_;
         out[1] += ch_.read(base - dep * tri) * cMix_;
       } else {
-        ch_.push(0.5 * (eq[0] + eq[1]));
+        ch_.push(0.5 * (wetIn[0] + wetIn[1]));
       }
-      cPh_ += cInc; if (cPh_ >= 1) cPh_ -= 1;
+      cPh_ += std::is_same_v<Reverb,ReferenceTopologyReverb>?cRate_/sr_:cInc; if (cPh_ >= 1) cPh_ -= 1;
       // reverb
-      double rl, rr;
-      rev_.process(eq[0], eq[1], rl, rr);
-      out[0] += rl * rMix_;
-      out[1] += rr * rMix_;
+      bool skipReverb=false;
+      if constexpr(std::is_same_v<Reverb,ReferenceTopologyReverb>){
+        skipReverb=eco_&&rMixTarget_==0&&std::abs(rMix_)<1e-7;
+        if(skipReverb&&!reverbSleeping_){rMix_=0;rev_.discardHistory();}
+        reverbSleeping_=skipReverb;
+      }
+      if(!skipReverb){
+        double rl, rr;rev_.process(wetIn[0], wetIn[1], rl, rr);
+        out[0] += rl * rMix_;out[1] += rr * rMix_;
+      }
       // master + limiter
       out[0] *= vol_; out[1] *= vol_;
       const double pk = std::fmax(std::fabs(out[0]), std::fabs(out[1]));
@@ -257,6 +424,15 @@ class FxBus {
   }
 
  private:
+  bool started_=false,eco_=false,delaySleeping_=false,reverbSleeping_=false;
+  double s20_=0,s30_=0,s50_=0;
+  double compTarget_=1,fbTarget_=.35,dMixTarget_=0,rMixTarget_=.162,volTarget_=.7,cMixTarget_=0,cRateTarget_=.6,cDepthTarget_=.5;
+  bool eqValid_[3]{};
+  double eqTarget_[3]{};
+  void target(double& current,double& destination,double value) noexcept {destination=value;if(!started_)current=value;}
+  static void smooth(double& current,double destination,double alpha) noexcept {
+    if (current != destination) current+=(destination-current)*alpha;
+  }
   static constexpr double kThresh = 0.501187;  // -6 dBFS
   // web: WaveShaper curve tanh(1.6x)/tanh(1.6), input clamped to -1..1
   static double delaySat(double x) {
@@ -281,9 +457,12 @@ class FxBus {
   double dTarget_ = 0.32 * 48000, dCur_ = -1, fb_ = 0.35, dMix_ = 0;
   DelayLine<4096> ch_;
   double cMix_ = 0, cRate_ = 0.6, cDepth_ = 0.5, cPh_ = 0;
-  FdnReverb rev_;
+  Reverb rev_;
   double rMix_ = 0.162, vol_ = 0.7;
   double env_ = 0, att_ = 0, rel_ = 0;
 };
+
+using FxBus = BasicFxBus<FdnReverb>;
+using ReferenceTopologyFxBus = BasicFxBus<ReferenceTopologyReverb>;
 
 }  // namespace sy1

@@ -13,6 +13,7 @@ import {
 import { SYNTH_PARAMS, synthDenorm, synthNorm } from "../engine/params";
 import { getSynthPatch, prepareAudio, setSynthParam } from "../engine/synth";
 import { getParamMacro, mappingLabel } from "../engine/cc-map";
+import { createKnobFrameBatch } from "./knob-frame-batch";
 import { renderInstrumentKnob, type InstrumentControlContext } from "./instrument-controls";
 export { BIPOLAR_SCALE_SVG, UNIPOLAR_SCALE_SVG } from "./instrument-controls";
 
@@ -130,11 +131,12 @@ function learnPointerDown(e: PointerEvent, key: string): void {
 }
 
 export function initKnobInteractions(): void {
+  const frameBatch=createKnobFrameBatch(f=>requestAnimationFrame(f),id=>cancelAnimationFrame(id),(key,value)=>setSynthParam(key,value));
   // Right-click removes a MIDI mapping. A touch long-press also fires contextmenu on
   // some phones: outside LEARN mode that must never unmap, so only block the menu.
   document.addEventListener("contextmenu", (e) => {
     const target = (e.target as HTMLElement)?.closest?.(".sk[data-param], .synth-choice[data-param], .vec-axis-pill[data-param]") as HTMLElement | null;
-    if (!target || target.closest("#sy1-studio")) return;
+    if (!target || target.closest("#sy1-studio, #sy1-panel[data-studio-instrument]")) return;
     const key = target.getAttribute("data-param");
     if (!key || !isParamMapped(key)) return;
     e.preventDefault();
@@ -149,7 +151,7 @@ export function initKnobInteractions(): void {
     if (e.button === 2) return;
 
     const choiceEl = (e.target as HTMLElement)?.closest?.(".synth-choice[data-param], .vec-axis-pill[data-param]") as HTMLElement | null;
-    if (choiceEl && !choiceEl.closest("#sy1-studio") && isLearnMode()) {
+    if (choiceEl && !choiceEl.closest("#sy1-studio, #sy1-panel[data-studio-instrument]") && isLearnMode()) {
       const cKey = choiceEl.getAttribute("data-param");
       if (cKey) {
         learnPointerDown(e, cKey);
@@ -158,7 +160,7 @@ export function initKnobInteractions(): void {
     }
 
     const knob = (e.target as HTMLElement)?.closest?.(".sk") as HTMLElement | null;
-    if (!knob || knob.closest("#sy1-studio")) return;
+    if (!knob || knob.closest("#sy1-studio, #sy1-panel[data-studio-instrument]")) return;
     e.preventDefault();
     prepareAudio();
     const key = knob.getAttribute("data-param");
@@ -170,6 +172,7 @@ export function initKnobInteractions(): void {
       return;
     }
 
+    frameBatch.flush();
     gesture(key, "begin");
     synthDrag = {
       key,
@@ -195,7 +198,10 @@ export function initKnobInteractions(): void {
     const dy = synthDrag.startY - e.clientY;
     const dx = e.clientX - synthDrag.startX;
     const sens = e.shiftKey ? 700 : 220;
-    setSynthParam(synthDrag.key, synthDenorm(synthDrag.key, synthDrag.startN + (dy + dx * 0.5) / sens));
+    const value=synthDenorm(synthDrag.key, synthDrag.startN + (dy + dx * 0.5) / sens);
+    // Keep mapped host gestures and the independent web app unchanged.
+    if((globalThis as any).__SY1_PLUGIN__&&getParamMacro(synthDrag.key)===undefined)frameBatch.push(synthDrag.key,value);
+    else setSynthParam(synthDrag.key,value);
   });
 
   const endSynthDrag = (e?: PointerEvent) => {
@@ -207,6 +213,7 @@ export function initKnobInteractions(): void {
       clearLongPress();
     }
     if (!synthDrag || (e && e.pointerId !== synthDrag.id)) return;
+    frameBatch.flush();
     synthDrag.el.classList.remove("dragging");
     gesture(synthDrag.key, "end");
     synthDrag = null;
@@ -218,7 +225,7 @@ export function initKnobInteractions(): void {
 
   document.addEventListener("dblclick", (e) => {
     const knob = (e.target as HTMLElement)?.closest?.(".sk") as HTMLElement | null;
-    if (!knob || knob.closest("#sy1-studio")) return;
+    if (!knob || knob.closest("#sy1-studio, #sy1-panel[data-studio-instrument]")) return;
     const key = knob.getAttribute("data-param");
     if (key && SYNTH_PARAMS[key]) {
       setSynthParam(key, SYNTH_PARAMS[key].def);
@@ -229,7 +236,7 @@ export function initKnobInteractions(): void {
     "wheel",
     (e) => {
       const knob = (e.target as HTMLElement)?.closest?.(".sk") as HTMLElement | null;
-      if (!knob || knob.closest("#sy1-studio")) return;
+      if (!knob || knob.closest("#sy1-studio, #sy1-panel[data-studio-instrument]")) return;
       e.preventDefault();
       const key = knob.getAttribute("data-param");
       if (!key) return;
@@ -243,7 +250,7 @@ export function initKnobInteractions(): void {
     "keydown",
     (e) => {
       const knob = (e.target as HTMLElement)?.closest?.(".sk") as HTMLElement | null;
-      if (!knob || knob.closest("#sy1-studio")) return;
+      if (!knob || knob.closest("#sy1-studio, #sy1-panel[data-studio-instrument]")) return;
       const dirMap: Record<string, number> = {
         ArrowUp: 1,
         ArrowRight: 1,

@@ -171,7 +171,8 @@ export function keyMap(scaleId: string, tonic: number, altMask = 0, micro = "24t
   const def = getScale(scaleId);
   if (!def) return out;
   const f = MICRO_FACTOR[micro] ?? 1;
-  scaleDegrees(def, altMask).forEach(([semis, cents], i) => {
+  // Legacy explicit 12-TET must remain equal temperament even with a stale Mahur alternative mask.
+  scaleDegrees(def, scaleId === "12tet" ? 0 : altMask).forEach(([semis, cents], i) => {
     const pc = (t + semis) % 12;
     out[pc] = { cents: Math.abs(cents) === 50 ? cents * f : cents, inScale: true, isRoot: i === 0, deg: i };
   });

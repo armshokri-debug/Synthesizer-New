@@ -3,10 +3,12 @@
 // Precision follows JS: doubles everywhere, the output buffer is float
 // (Float32Array) and voices add into it one at a time, the sine table is float.
 #pragma once
+#include "control_clock.hpp"
 #include <array>
 #include <cmath>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../host/worklets.hpp"
@@ -17,6 +19,7 @@ class FmWorklet : public WorkletNode {
  public:
   explicit FmWorklet(wa::Context* c) : WorkletNode(c) {
     voices_.resize(kPool);
+    q_.reserve(kQueue);
     for (int i = 0; i <= kTab; i++) sine_[i] = static_cast<float>(std::sin((2 * kPi * i) / kTab));
   }
 
@@ -64,12 +67,12 @@ class FmWorklet : public WorkletNode {
     double phase[4] = {}, env[4] = {};
     int stage[4] = {};
     double fb1 = 0, fb2 = 0;
-    double silent = 0;
+    double silent = 0, controlPeak = 0;
     void start(int i, long o, double hz, double v, double m, int d) {
       active = true; released = false; id = i; order = o; vel = v; midi = m; delay = d;
       relDelay = -1; relFast = 0; lf = std::log2(hz); lfTarget = lf; glideC = 1;
       for (int k = 0; k < 4; k++) { phase[k] = 0; env[k] = 0; stage[k] = 0; }
-      fb1 = fb2 = 0; silent = 0;
+      fb1 = fb2 = 0; silent = controlPeak = 0;
     }
   };
   struct Algo { std::vector<std::vector<int>> mods; std::vector<int> car; };
@@ -100,7 +103,7 @@ class FmWorklet : public WorkletNode {
     if (!std::isfinite(n)) return;
     if (key.size() >= 4 && key.compare(0, 2, "op") == 0 && key[2] >= '1' && key[2] <= '4') {
       const int k = key[2] - '1';
-      const std::string what = key.substr(3);
+      const std::string_view what = std::string_view(key).substr(3);
       if (what == "Ratio") { ratio_[k] = std::max(0.25, std::min(32.0, n)); return; }
       if (what == "Level") { level_[k].target = std::max(0.0, std::min(1.0, n)); return; }
       if (what == "A") { a_[k] = std::max(0.001, n); return; }
@@ -171,14 +174,54 @@ class FmWorklet : public WorkletNode {
     deliverDeferred();
     out.channels = 2;
     out.zero();
-    float* L = out.ch[0];
-    float* R = out.ch[1];
-    const int n = wa::RQ;
+    renderSamples(out.ch[0], out.ch[1], wa::RQ);
+  }
+
+ public:
+  void nativeNoteOn(int id, int note, double cents, double velocity, double from, double glide) {
+    noteOn({1, ctx->currentTime(), id, static_cast<double>(note), cents, velocity, from, glide}, 0);
+  }
+
+  void nativeGlideTo(int id, int midi, double cents, double glide) {
+    if (auto* voice = find(id)) {
+      voice->lfTarget = std::log2(440 * std::pow(2.0, (midi - 69) / 12.0 + cents / 1200));
+      voice->glideC = glide > 0.004 ? 1 - std::exp(-1 / ((glide / 3) * ctx->sampleRate)) : 1;
+    }
+  }
+
+  void nativeNoteOff(int id, bool fast) {
+    if (auto* voice = find(id)) {
+      voice->relDelay = voice->delay;
+      voice->relFast = fast ? 0.005 : 0;
+    }
+  }
+
+  // The standalone backend supplies a host-sized span with the same DSP state.
+  void renderSamples(float* L, float* R, int n) {
     handleEvents(n);
+    renderSpan(L, R, n, 0, false);
+  }
+
+  // Keep the reference control cadence while rendering each host span immediately.
+  void renderContinuous(float* left, float* right, int frames) {
+    controlClock_.render(frames, [&](int offset, int span, int phase) {
+      renderSpan(left + offset, right + offset, span, phase, true);
+    });
+  }
+
+ private:
+  ControlClock controlClock_;
+
+  void renderSpan(float* L, float* R, int n, int phase, bool continuous) {
+    const int controlFrames = continuous ? ControlClock::framesPerTick : n;
+    const bool tick = !continuous || phase == 0;
+    const bool endTick = !continuous || phase + n == ControlClock::framesPerTick;
     const double sr = ctx->sampleRate;
-    const double sm = 1 - std::exp(-n / (0.02 * sr));
-    for (auto& l : level_) l.step(sm);
-    feedback_.step(sm); bright_.step(sm); tone_.step(sm); bend_.step(sm); modWheel_.step(sm);
+    if (tick) {
+      const double sm = 1 - std::exp(-controlFrames / (0.02 * sr));
+      for (auto& l : level_) l.step(sm);
+      feedback_.step(sm); bright_.step(sm); tone_.step(sm); bend_.step(sm); modWheel_.step(sm);
+    }
     const Algo& algo = algos_[algo_];
     bool isCar[4] = {false, false, false, false};
     for (int c : algo.car) isCar[c] = true;
@@ -202,7 +245,14 @@ class FmWorklet : public WorkletNode {
       const double velIdx = 1 - velMod_ * (1 - v.vel);
       const double keyScale = std::pow(2.0, -std::max(0.0, v.midi - 60) / 30);
       const double idxScale = 4 * brightMul * velIdx * keyScale;
-      double peak = 0;
+      const bool vibrato = vibDepth > 0.01;
+      const double steadyFrequency = vibrato ? 0.0 : std::pow(2.0, v.lfTarget + (bendCents + 0.0) / 1200);
+      const double fastRelease = v.relFast > 0 ? 1 - std::exp(-1 / (v.relFast * sr)) : 0;
+      double peak = tick ? 0 : v.controlPeak;
+      // The oscillator increment is a pure function of frequency and the
+      // per-span operator ratios. Memoize exact inputs, never quantize pitch.
+      double previousFrequency = -1.0;
+      double increments[4]{};
       for (int i = 0; i < n; i++) {
         if (i < v.delay) continue;
         if (v.relDelay >= 0 && i >= v.relDelay) { release(v, v.relFast); v.relDelay = -1; }
@@ -210,14 +260,19 @@ class FmWorklet : public WorkletNode {
           v.lf += (v.lfTarget - v.lf) * v.glideC;
           if (std::fabs(v.lfTarget - v.lf) < 1e-6) v.lf = v.lfTarget;
         }
-        const double vib = vibDepth > 0.01 ? static_cast<double>(sine_[static_cast<int>(vibPhase_) & kMask]) * vibDepth : 0;
-        const double f0 = std::pow(2.0, v.lf + (bendCents + vib) / 1200);
+        const double vib = vibrato ? static_cast<double>(sine_[static_cast<int>(vibPhase_) & kMask]) * vibDepth : 0;
+        const double f0 = !vibrato && v.lf == v.lfTarget
+            ? steadyFrequency : std::pow(2.0, v.lf + (bendCents + vib) / 1200);
+        if (f0 != previousFrequency) {
+          for (int k=0;k<4;++k) increments[k]=f0 * ratio_[k] * kTab / sr;
+          previousFrequency=f0;
+        }
         for (int k = 0; k < 4; k++) {
           const int st = v.stage[k];
           double e = v.env[k];
           if (st == 0) { e += aInc[k]; if (e >= 1) { e = 1; v.stage[k] = 1; } }
           else if (st == 1) { e += (s_[k] - e) * dC[k]; if (std::fabs(e - s_[k]) < 1e-4) v.stage[k] = 2; }
-          else if (st == 3) { e -= e * (v.relFast > 0 ? 1 - std::exp(-1 / (v.relFast * sr)) : rC[k]); }
+          else if (st == 3) { e -= e * (v.relFast > 0 ? fastRelease : rC[k]); }
           v.env[k] = e;
         }
         for (int k = 3; k >= 0; k--) {
@@ -225,11 +280,15 @@ class FmWorklet : public WorkletNode {
           for (int j : algo.mods[k]) pm += outs_[j];
           if (k == 3 && fbAmt > 0) pm += (v.fb1 + v.fb2) * 0.5 * fbAmt;
           const double ph = v.phase[k] + pm * (kTab / (2 * kPi));
-          const double idx = std::fmod(std::fmod(ph, static_cast<double>(kTab)) + kTab, static_cast<double>(kTab));
+          // Preserve the two-step JavaScript remainder and its intermediate rounding.
+          // In range, the first remainder is the operand itself. A finite second
+          // operand is in [0, 2*kTab), so at most one exact subtraction is needed.
+          const double shifted = (ph > -kTab && ph < kTab ? ph : std::fmod(ph, kTab)) + kTab;
+          const double idx = shifted >= kTab ? shifted - kTab : shifted;
           const int i0 = static_cast<int>(idx);
           const double fr = idx - i0;
           const double s = static_cast<double>(sine_[i0]) + (static_cast<double>(sine_[i0 + 1]) - static_cast<double>(sine_[i0])) * fr;
-          v.phase[k] += f0 * ratio_[k] * kTab / sr;
+          v.phase[k] += increments[k];
           if (v.phase[k] >= kTab) v.phase[k] -= kTab;
           const double lvl = level_[k].cur;
           if (isCar[k]) outs_[k] = s * v.env[k] * lvl;
@@ -245,17 +304,19 @@ class FmWorklet : public WorkletNode {
         const double ay = y < 0 ? -y : y;
         if (ay > peak) peak = ay;
       }
+      v.controlPeak = peak;
+      v.delay = 0;
+      if (!endTick) continue;
       if (v.released) {
         double maxCar = 0;
         for (int c : algo.car) if (v.env[c] > maxCar) maxCar = v.env[c];
         if (maxCar < 1e-4) v.active = false;
       } else if (peak < 1e-6) {
-        v.silent += n;
+        v.silent += controlFrames;
         if (v.silent > sr * 2) v.active = false;
       } else v.silent = 0;
-      v.delay = 0;
     }
-    vibPhase_ = std::fmod(vibPhase_ + vibInc * n, static_cast<double>(kTab));
+    if (endTick) vibPhase_ = std::fmod(vibPhase_ + vibInc * controlFrames, static_cast<double>(kTab));
     if (lpA < 1) {
       for (int i = 0; i < n; i++) {
         lpL_ += (L[i] - lpL_) * lpA;
@@ -263,8 +324,8 @@ class FmWorklet : public WorkletNode {
         lpR_ += (R[i] - lpR_) * lpA;
         R[i] = static_cast<float>(lpR_);
       }
-      if (std::fabs(lpL_) < 1e-20) lpL_ = 0;
-      if (std::fabs(lpR_) < 1e-20) lpR_ = 0;
+      if (endTick && std::fabs(lpL_) < 1e-20) lpL_ = 0;
+      if (endTick && std::fabs(lpR_) < 1e-20) lpR_ = 0;
     }
   }
 };

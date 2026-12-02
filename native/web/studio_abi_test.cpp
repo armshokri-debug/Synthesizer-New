@@ -1,0 +1,76 @@
+#include "studio_abi.h"
+#include "../rebuild/studio_playback.hpp"
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <new>
+using namespace sy1::rebuild;
+namespace {bool rt=false;unsigned allocs=0,frees=0;}
+void* operator new(size_t n){if(rt)++allocs;if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}
+void* operator new[](size_t n){return ::operator new(n);}
+void operator delete(void* p) noexcept{if(p&&rt)++frees;std::free(p);}
+void operator delete[](void* p) noexcept{::operator delete(p);}
+void operator delete(void* p,size_t) noexcept{::operator delete(p);}
+void operator delete[](void* p,size_t) noexcept{::operator delete(p);}
+using Audio=std::array<std::vector<float>,2>;
+static Audio run(double rate,int block){
+ assert(sy1_web_init(rate));assert(!sy1_web_init(rate));
+ StudioPlayback reference(rate);reference.setMasterTrim(-6);
+ for(int i=0;i<4;++i){
+  const int program=i==3?Engine::analogDrumProgram:i;
+  const int note=i==3?36:60+i*3;
+  const double vol=.4+i*.1,pan=-.3+i*.2;
+  assert(sy1_web_track(program,vol,pan,0,0,i+1));
+  assert(sy1_web_number("cutoff",1100));assert(sy1_web_tuning(note,13));
+  assert(sy1_web_event(7+i,144,note,100));assert(sy1_web_event(80+i,128,note,0));
+  assert(!sy1_web_event(-1,144,note,100));assert(sy1_web_commit_track());
+  StudioPlaybackTrack t;t.engine=std::make_unique<Engine>(rate);t.engine->reloadProgram(program);t.engine->setProductNumber("cutoff",1100);std::array<double,128> tuning{};tuning[note]=13;t.engine->setProductTuning(tuning);t.volume=vol;t.pan=pan;t.midiChannel=i+1;t.events={{7+i,{144,uint8_t(note),100}},{80+i,{128,uint8_t(note),0}}};assert(reference.addTrack(std::move(t)));
+ }
+ assert(sy1_web_ready(0,-6));assert(!sy1_web_track(0,1,0,0,0,0));
+ assert(sy1_web_program(factoryPrograms[0].machineId,factoryPrograms[0].presetId,"")==0);
+ assert(sy1_web_program("","","analog")==Engine::analogDrumProgram);assert(sy1_web_program("invalid","","")==-1);
+ Audio a{std::vector<float>(8192),std::vector<float>(8192)},b=a;
+ for(int i=0;i<8192;){
+  int n=std::min(block,8192-i);if(i<4096)n=std::min(n,4096-i);
+  rt=true;
+  if(i==4096){StudioMixerState m;m.count=4;m.masterGain=std::pow(10.,-6./20.);for(int k=0;k<4;++k)m.tracks[k]={k==1?.2:.4+k*.1,-.3+k*.2,false,false};assert(sy1_web_mixer(1,.2,-.3+1*.2,0,0));assert(sy1_web_apply_mixer(-6,0));assert(reference.applyMixer(m));}
+  StudioLiveEvent live[2];size_t count=0;
+  for(auto frame:{301,701})if(frame>=i&&frame<i+n){auto status=uint8_t(frame==301?0x91:0x81);assert(sy1_web_live(frame-i,status,65,frame==301?90:0,0));live[count++]={frame-i,{status,65,uint8_t(frame==301?90:0)},false};}
+  assert(sy1_web_render(n,i*120/(rate*60),120,1,0));reference.render(b[0].data()+i,b[1].data()+i,n,i*120/(rate*60),120,true,live,count);
+  std::copy_n(sy1_web_left(),n,a[0].data()+i);std::copy_n(sy1_web_right(),n,a[1].data()+i);rt=false;i+=n;
+ }
+ // Mixer pan: use precisely the same double arithmetic on the two paths.
+ for(size_t c=0;c<2;++c)for(size_t i=0;i<a[c].size();++i){assert(std::isfinite(a[c][i]));assert(std::abs(a[c][i]-b[c][i])<1e-7f);}
+ assert(std::any_of(a[0].begin(),a[0].end(),[](float x){return std::abs(x)>1e-5;}));
+ assert(sy1_web_live(12,144,60,100,1));assert(!sy1_web_live(4,144,60,100,1));assert(!sy1_web_render(32,0,120,1,0));for(int i=0;i<32;++i)assert(sy1_web_left()[i]==0);
+ sy1_web_destroy();return a;
+}
+static Audio clocked(double rate,int block){
+ constexpr double bpm=127,loopStart=0,loopEnd=.125;
+ const int cycle=int(std::llround((loopEnd-loopStart)*rate*60/bpm));
+ const int length=cycle*5+123;
+ assert(sy1_web_init(rate));StudioPlayback reference(rate);reference.setMasterTrim(-6);
+ for(int t=0;t<4;++t){
+  const int program=t==3?Engine::analogDrumProgram:t,note=t==3?36:60+t*3;
+  assert(sy1_web_track(program,.5,0,0,0,t+1));
+  assert(sy1_web_event(0,144,note,100));assert(sy1_web_event(45,128,note,0));assert(sy1_web_commit_track());
+  StudioPlaybackTrack track;track.engine=std::make_unique<Engine>(rate);track.engine->reloadProgram(program);track.volume=.5;track.midiChannel=t+1;track.events={{0,{144,uint8_t(note),100}},{45,{128,uint8_t(note),0}}};assert(reference.addTrack(std::move(track)));
+ }
+ assert(sy1_web_ready(0,-6));assert(!sy1_web_transport(0,bpm,1,1,0,0));assert(!sy1_web_transport(0,bpm,1,1,1,2));assert(sy1_web_transport(0,bpm,1,1,loopStart,loopEnd));
+ Audio a{std::vector<float>(length),std::vector<float>(length)},b=a;
+ auto liveAt=[&](int frame){return frame==cycle-1||frame==cycle||frame==cycle+9;};
+ for(int i=0;i<length;){
+  const int n=std::min(block,length-i);rt=true;
+  for(int j=0;j<n;++j)if(liveAt(i+j))assert(sy1_web_live(j,i+j==cycle+9?128:144,70,i+j==cycle+9?0:80,1));
+  assert(sy1_web_render_clocked(n,0));std::copy_n(sy1_web_left(),n,a[0].data()+i);std::copy_n(sy1_web_right(),n,a[1].data()+i);
+  for(int j=0;j<n;){const int phase=(i+j)%cycle;const int span=std::min(n-j,cycle-phase);StudioLiveEvent events[3];size_t count=0;
+   for(int k=0;k<span;++k)if(liveAt(i+j+k))events[count++]={k,{uint8_t(i+j+k==cycle+9?128:144),70,uint8_t(i+j+k==cycle+9?0:80)},true};
+   reference.render(b[0].data()+i+j,b[1].data()+i+j,span,phase*bpm/(rate*60),bpm,true,events,count,phase==0);j+=span;
+  }
+  rt=false;i+=n;
+ }
+ assert(a==b);assert(std::any_of(a[0].begin(),a[0].end(),[](float x){return std::abs(x)>1e-5;}));
+ assert(sy1_web_transport(.05,bpm,0,0,0,0));assert(sy1_web_render_clocked(32,0));
+ sy1_web_destroy();return a;
+}
+int main(){for(double r:{44100.,48000.}){auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, four tracks, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; observed C++ allocations=%u frees=%u\n",allocs,frees);}

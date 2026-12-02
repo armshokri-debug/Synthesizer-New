@@ -5,6 +5,7 @@
 // render the same samples. Platform audio I/O (CoreAudio / Oboe) and the UI
 // bridge live elsewhere; this file only renders audio.
 #pragma once
+#include "control_clock.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -94,7 +95,7 @@ struct Ladder {
   }
 };
 
-#if defined(__SSE2__) && !defined(SY1_SCALAR_FILTERS)
+#if defined(SY1_STEREO_SIMD)
 inline void tickStereo(Ladder& l, Ladder& r, dsp::Stereo x) {
   using dsp::Stereo;
   const Stereo g(l.g, r.g), k(l.k, r.k);
@@ -155,6 +156,9 @@ struct AnalogVoice {
   bool active = false, released = false, fast = false;
   int id = 0, order = 0, delay = 0, relDelay = -1;
   double vel = 1, relFast = 0, lf = 0, lfTarget = 0, glideC = 1;
+  uint32_t continuousRng = 1;
+  bool firstCoefficients = true;
+  double pitchKey=NAN,pitchValue=0,cutoffKey=NAN,resonanceKey=NAN;
   double ph[4] = {0, 0, 0, 0}, drift[3] = {0, 0, 0}, driftFix[3] = {0, 0, 0};
   double lfoPh = 0, lfoHold = 0, xPrev = 0;
   AnalogEnv amp, fenv;
@@ -232,6 +236,9 @@ class AnalogEngine {
     v.lfTarget = target;
     if (fromHz > 0 && glide > 0.004) { v.lf = std::log2(fromHz); v.glideC = 1 - std::exp(-1 / ((glide / 3) * sr)); }
     else { v.lf = target; v.glideC = 1; }
+    v.firstCoefficients = true;
+    v.pitchKey=v.cutoffKey=v.resonanceKey=NAN;
+    v.continuousRng = (static_cast<uint32_t>(id) * 0x9e3779b9u) | 1u;
     for (int k = 0; k < 4; k++) v.ph[k] = (rand() + 1) * 0.5;
     for (int k = 0; k < 3; k++) { v.drift[k] = rand() * 0.5; v.driftFix[k] = rand(); }
     v.lfoPh = 0; v.lfoHold = rand();
@@ -259,11 +266,29 @@ class AnalogEngine {
   void allOff() { for (auto& v : voices) if (v.active) release(v, 0); }
 
   // Adds n samples into L (and R if not null). Real-time safe.
-  void render(float* L, float* R, int n) {
+  void render(float* L, float* R, int n) { renderSpan(L, R, n, 0, false); }
+
+  // Preserve the original control cadence without buffering audio.
+  int controlPhase() const noexcept { return controlClock_.phase(); }
+
+  void renderContinuous(float* L, float* R, int n) {
+    controlClock_.render(n, [&](int offset, int span, int phase) {
+      renderSpan(L + offset, R ? R + offset : nullptr, span, phase, true);
+    });
+  }
+
+  void renderSpan(float* L, float* R, int n, int phase, bool continuous) {
+    const bool tick = !continuous || phase == 0;
+    const bool endTick = !continuous || phase + n == ControlClock::framesPerTick;
     const double fsOs = sr * 2;
-    const double blockA = 1 - std::exp(-n / (0.01 * sr));
-    for (Smooth* s : smooths()) s->step(blockA);
-    const double invSr = 1 / sr, invN = 1.0 / n;
+    if (tick) {
+      const double blockA = 1 - std::exp(-(continuous ? ControlClock::framesPerTick : n) / (0.01 * sr));
+      for (Smooth* s : smooths()) s->step(blockA);
+    }
+    bool anyActive = false;
+    for (const auto& v : voices) if (v.active) { anyActive = true; break; }
+    if (!anyActive) return;
+    const double invSr = 1 / sr, invN = 1.0 / (continuous ? ControlClock::framesPerTick : n);
     const double r = resToLadder(res.cur);
     const double comp = 1 + 0.9 * r;
     const double inGain = 1 + fDrive.cur * 4;
@@ -280,10 +305,11 @@ class AnalogEngine {
 
     for (auto& v : voices) {
       if (!v.active) continue;
-      if (!v.fast) { v.amp.set(aA, aD, aS.cur, aR, sr); v.fenv.set(fA, fD, fS.cur, aR, sr); }
+      auto random = [&] { return continuous ? randomValue(v.continuousRng) : rand(); };
+      if ((tick || v.firstCoefficients) && !v.fast) { v.amp.set(aA, aD, aS.cur, aR, sr); v.fenv.set(fA, fD, fS.cur, aR, sr); }
       const double gainV = PEAK * (1 - velS + velS * v.vel);
-      for (int k = 0; k < 3; k++) {
-        double d = v.drift[k] + rand() * 0.06;
+      if (tick) for (int k = 0; k < 3; k++) {
+        double d = v.drift[k] + random() * 0.06;
         d *= 0.996;
         v.drift[k] = d > 1 ? 1 : d < -1 ? -1 : d;
       }
@@ -291,15 +317,18 @@ class AnalogEngine {
       const double dr2 = std::pow(2, (driftC * (6 * v.drift[1] + 2 * v.driftFix[1])) / 1200);
       const double dr3 = std::pow(2, (driftC * (6 * v.drift[2] + 2 * v.driftFix[2])) / 1200);
 
+      // Exact memoization of unchanged pitch and filter coefficients.
+      double previousPitch=continuous?v.pitchKey:NAN,previousFrequency=continuous?v.pitchValue:0;
+      double previousCutoff=continuous&&v.resonanceKey==r?v.cutoffKey:NAN;
       for (int i = 0; i < n; i++) {
         if (v.delay > 0) { v.delay--; continue; }
         if (v.relDelay == 0) { release(v, v.relFast); v.relDelay = -1; }
         else if (v.relDelay > 0) v.relDelay--;
-        const double fr = i * invN;
+        const double fr = (i + phase) * invN;
 
         const double lfo = depth > 0 ? lfoValue(v) : 0;
         v.lfoPh += lfoInc;
-        if (v.lfoPh >= 1) { v.lfoPh -= 1; v.lfoHold = rand(); }
+        if (v.lfoPh >= 1) { v.lfoPh -= 1; v.lfoHold = random(); }
 
         if (v.lf != v.lfTarget) {
           v.lf += (v.lfTarget - v.lf) * v.glideC;
@@ -308,19 +337,20 @@ class AnalogEngine {
         double cents = bendC;
         if (lfoTarget == 0) cents += lfo * depth * 60;
         const double lp = v.lf + cents / 1200;
-        const double f0 = std::pow(2, lp);
+        if (lp != previousPitch) { previousFrequency = std::pow(2, lp); previousPitch = lp; }
+        const double f0 = previousFrequency;
 
         const double mixV = mix.prev + (mix.cur - mix.prev) * fr;
         const double l3 = lvl3.prev + (lvl3.cur - lvl3.prev) * fr;
         double x = 0;
-        double dt = std::fmin(0.49, f0 * ratio1 * dr1 * invSr);
+        double dt = std::min(0.49, f0 * ratio1 * dr1 * invSr);
         x += oscSample(w1, v.ph[0], dt) * (1 - mixV);
         v.ph[0] += dt; if (v.ph[0] >= 1) v.ph[0] -= 1;
-        dt = std::fmin(0.49, f0 * ratio2 * dr2 * invSr);
+        dt = std::min(0.49, f0 * ratio2 * dr2 * invSr);
         x += oscSample(w2, v.ph[1], dt) * mixV;
         v.ph[1] += dt; if (v.ph[1] >= 1) v.ph[1] -= 1;
         if (l3 > 0) {
-          dt = std::fmin(0.49, f0 * ratio3 * dr3 * invSr);
+          dt = std::min(0.49, f0 * ratio3 * dr3 * invSr);
           x += oscSample(w3, v.ph[2], dt) * l3;
           v.ph[2] += dt; if (v.ph[2] >= 1) v.ph[2] -= 1;
         }
@@ -328,18 +358,19 @@ class AnalogEngine {
         if (subG > 0) x += std::sin(2 * PI * v.ph[3]) * subG;
         v.ph[3] += f0 * ratioSub * dr1 * invSr; if (v.ph[3] >= 1) v.ph[3] -= 1;
         const double nz = noise.cur * 0.5;
-        if (nz > 0) x += rand() * nz;
+        if (nz > 0) x += random() * nz;
         x = fastTanh(x * 0.6) * inGain;
 
         const double ae = v.amp.tick();
         const double fe = v.fenv.tick();
 
         Ladder& lad = v.ladder;
-        if ((i & 3) == 0) {
+        if (((i + phase) & 3) == 0 || (continuous && v.firstCoefficients)) {
+          v.firstCoefficients = false;
           double fc = cutoff.prev + (cutoff.cur - cutoff.prev) * fr;
           fc *= std::pow(2, envOct * fe + kt * (lp - C4) + (lfoTarget == 1 ? lfo * depth * 2 : 0));
           if (fc < 20) fc = 20; else if (fc > maxFc) fc = maxFc;
-          lad.setCutoff(fc, fsOs, r);
+          if (fc != previousCutoff) { lad.setCutoff(fc, fsOs, r); previousCutoff = fc; }
         }
         lad.tick(0.5 * (v.xPrev + x));
         lad.tick(x);
@@ -350,12 +381,15 @@ class AnalogEngine {
         L[i] += static_cast<float>(y);
         if (R) R[i] += static_cast<float>(y);
       }
+      if(continuous){v.pitchKey=previousPitch;v.pitchValue=previousFrequency;v.cutoffKey=previousCutoff;v.resonanceKey=r;}else{v.pitchKey=v.cutoffKey=v.resonanceKey=NAN;}
+      if (!endTick) continue;
       v.ladder.flush();
       if (v.released && v.amp.stage == 0) v.active = false;
     }
   }
 
  private:
+  ControlClock controlClock_;
   double sr;
   AnalogVoice voices[POOL];
   int counter = 0;
@@ -373,12 +407,13 @@ class AnalogEngine {
              &driftAmt, &velSens, &lfoRate, &lfoDepth, &bendRange, &bend, &modWheel}};
   }
 
-  double rand() {  // xorshift32, identical to the TypeScript version
-    uint32_t x = rng;
+  double rand() { return randomValue(rng); }
+  static double randomValue(uint32_t& state) {
+    uint32_t x = state;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
-    rng = x;
+    state = x;
     return x / 2147483648.0 - 1;
   }
 

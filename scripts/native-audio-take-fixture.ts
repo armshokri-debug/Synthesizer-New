@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {NativeAudioTake} from '../src/studio/native-audio-take';
+const pcm=Buffer.alloc(8);pcm.writeFloatLE(.5,0);pcm.writeFloatLE(-.25,4);
+const p={take:1,frames:1,offset:0,pcm:pcm.toString('base64')};
+const frame={audioRate:44100,audioOverflowTake:0,completedTake:0,audioCompletedFrames:0,audio:[p]};
+const take=new NativeAudioTake(1,120,1024);
+assert.equal(take.accept(frame),null);
+const done=take.accept({...frame,completedTake:1,audioCompletedFrames:2,audio:[{...p,offset:1}]});
+assert.equal(done?.frames,2);assert.equal(done?.sampleRate,44100);
+const bytes=Buffer.from(await done!.wav.arrayBuffer());assert.equal(bytes.readUInt32LE(40),12);assert.equal(bytes.readIntLE(44,3),4194304);assert.equal(bytes.readIntLE(47,3),-2097152);
+assert.throws(()=>new NativeAudioTake(1,120,1024).accept({...frame,audioOverflowTake:1}),/overflow/);
+assert.throws(()=>new NativeAudioTake(1,120,1024).accept({...frame,audio:[{...p,offset:1}]}),/packet/);
+assert.throws(()=>new NativeAudioTake(1,120,1024).accept({...frame,completedTake:1,audioCompletedFrames:2}),/incomplete/);
+assert.throws(()=>new NativeAudioTake(1,120,13).accept(frame),/limit/);
+console.log('PASS: native PCM to stereo 24-bit WAV; ordered packets, loss/overflow and memory limit rejection');

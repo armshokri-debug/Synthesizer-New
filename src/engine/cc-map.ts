@@ -92,6 +92,12 @@ export function mappingLabel(paramKey: string): string {
 export function getMidiChannel(): number { return channel; }
 export function getMidiPickup(): boolean { return pickup; }
 export function getMidiMode(): MidiMode { return mode; }
+export function getHostCcRoutes(): number[] {
+  const routes: number[] = [];
+  for (let cc = 0; cc < MACRO_BASE; ++cc)
+    if (ccToParam[cc] !== undefined) routes.push(cc);
+  return routes;
+}
 
 /** A readable name for a mapping slot: "CC 74" or "Macro 3". */
 export function slotName(cc: number): string {

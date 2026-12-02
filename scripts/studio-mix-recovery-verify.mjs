@@ -1,11 +1,15 @@
 // Browser acceptance: actual 3-track project, IndexedDB restore, MIDI and WAV exports.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CdpClient, sleep, waitForCdp } from "./studio-cdp.mjs";
 
 const port = 9281;
+const profile = mkdtempSync(join(tmpdir(), "sy1-ci-chrome-"));
 const chrome = spawn(process.env.SY1_CHROME_BIN || "/usr/bin/chromium",
-  ["--headless", "--no-sandbox", "--disable-gpu", "--autoplay-policy=no-user-gesture-required",
+  ["--user-data-dir="+profile, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--enable-logging", "--autoplay-policy=no-user-gesture-required",
    "--remote-debugging-port=" + port, "about:blank"], { stdio: "ignore" });
 let cdp;
 const errors = [];
@@ -74,6 +78,13 @@ try {
       return {frames:t.frames,peak,first,bpm:t.bpm};
     }
     const mix=await wav(await e.bounceArrangementWav(opts));
+    e.setMasterTrimDb(-6);
+    const trimmed=await wav(await e.bounceArrangementWav(opts));
+    const context=await e.ensureAudio();await context.resume();
+    await new Promise(r=>setTimeout(r,180));
+    const trimGain=e.getMasterBus().trim.gain.value;
+    const restoredTrim=e.exportProject().masterTrimDb;
+    e.setMasterTrimDb(0);
     const raw=await e.bounceTrackStemsWav(opts);
     const stems=await Promise.all(raw.map(async t=>({id:t.trackId,...await wav(t)})));
     const midi=e.exportMidiBytes();
@@ -84,11 +95,14 @@ try {
     e.setTrackSolo(d.id,true);
     const solo=(await e.bounceTrackStemsWav(opts)).map(t=>t.trackId);
     e.setTrackSolo(d.id,false);e.setTrackMute(d.id,false);
-    return {saved:true,restored:true,bpm:e.getBpm(),mix,stems,midiHeader,midiTracks,muted,solo,drumId:d.id};
+    return {saved:true,restored:true,bpm:e.getBpm(),mix,trimmed,trimGain,restoredTrim,stems,midiHeader,midiTracks,muted,solo,drumId:d.id};
   })()`);
   assert.equal(report.bpm,96);
   assert.equal(report.mix.frames,120000);
   assert(report.mix.peak>.0001);
+  assert(report.trimmed.peak/report.mix.peak>.47&&report.trimmed.peak/report.mix.peak<.54,JSON.stringify(report));
+  assert(Math.abs(report.trimGain-Math.pow(10,-6/20))<.01,JSON.stringify(report));
+  assert.equal(report.restoredTrim,-6);
   assert.equal(report.stems.length,3);
   for(const stem of report.stems){assert.equal(stem.frames,report.mix.frames);assert.equal(stem.bpm,96);assert(stem.peak>.0001);assert(stem.first>=0);}
   assert.equal(report.midiHeader,"MThd");assert.equal(report.midiTracks,4);
@@ -96,4 +110,5 @@ try {
   assert.deepEqual(report.solo,[report.drumId]);
   assert.deepEqual(errors,[]);
   console.log("PASS: three-track IndexedDB save/restore, 96 BPM, PCM24 Mix/Stems, MIDI and mixer routing",JSON.stringify(report));
-} finally { cdp?.close();chrome.kill(); }
+} finally { cdp?.close();chrome.kill();
+  chrome.once("exit",()=>{try{rmSync(profile,{recursive:true,force:true});}catch{}}); }

@@ -1,4 +1,8 @@
+import { getParamMacro, paramNorm } from "../engine/cc-map";
+import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
+import { STUDIO_MACRO_KEYS, studioMacroSupported } from "./studio-macro-keys";
 import { drumPatternMidi } from "./track-drum-patterns";
+import {maxDrumWindowHits} from "./drum-window-density";
 import { LiveDrumSequence } from "./live-drum-sequence";
 import { arpStepBeats } from "./track-arpeggiator";
 /**
@@ -17,7 +21,11 @@ import {
   unlockAudio
 } from "../engine/bus";
 import { encodeWav, ensureRecorderWorklet, RECORDER_MAX_SECONDS } from "../engine/daw";
+import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
+
+import type { NativeStudioSession } from "./native-studio-session";
+import { preparedPlayback, preparedTrack, type PreparedMacroBinding } from "./prepared-playback";
 import { encodeStudioMidi } from "./midi-io";
 import {
   createProjectBlob,
@@ -27,11 +35,12 @@ import {
   slugifyFilename,
   validateStudioProject
 } from "./project-io";
-import { getStudioMachineDef, SY1TrackEngine } from "./track-engine";
+import { getStudioMachineDef, engineKindForMachine, SY1TrackEngine } from "./track-engine";
 import { RegionEditor } from "./region-editor";
 import { cloneRegion, flattenRegions, type MidiRegion } from "./midi-regions";
 import { StudioMetronome } from "./metronome";
 import {
+  normalizeMasterTrimDb,
   STUDIO_BEATS_PER_BAR,
   STUDIO_MAX_BARS,
   STUDIO_MAX_TRACKS,
@@ -73,6 +82,10 @@ export function getLiveRecordingRamBudgetBytes(): number {
 
 const SCHEDULER_INTERVAL_MS = 25;
 const LOOKAHEAD_SEC = 0.1;
+// Experimental bounded native drum queue, separate from the normal transport cursor.
+const DRUM_AHEAD_SEC = 1.5;
+const DRUM_REFILL_SEC = 1.1;
+const DRUM_MAX_WINDOW_HITS = 160;
 /** Small live-AudioContext start headroom so beat 1 (tick 0) schedules cleanly ahead of ctx.currentTime without late clamping or inter-voice flam. */
 const PLAY_START_LEAD_SEC = 0.05;
 const SEEK_PLAY_LEAD_SEC = 0.025;
@@ -108,20 +121,25 @@ export function makeStudioMasterClipCurve(): Float32Array {
 export interface StudioMasterBus {
   ctx: BaseAudioContext;
   sum: GainNode;
+  trim: GainNode;
   clipIn: GainNode;
   clip: WaveShaperNode;
   tap: GainNode;
   out: GainNode;
   analyser: AnalyserNode;
+  preClipSplit: ChannelSplitterNode | null;
+  preClipAnalysers: AnalyserNode[];
 }
 
 export function createStudioMasterBus(
   ctx: BaseAudioContext,
-  options: { connectToDestination?: boolean; unityOut?: boolean } = {}
+  options: { connectToDestination?: boolean; unityOut?: boolean; trimDb?: number } = {}
 ): StudioMasterBus {
   const connectToDest = options.connectToDestination !== false;
   const sum = ctx.createGain();
   sum.gain.value = 1;
+  const trim = ctx.createGain();
+  trim.gain.value = Math.pow(10, normalizeMasterTrimDb(options.trimDb) / 20);
 
   const clipIn = ctx.createGain();
   clipIn.gain.value = 1 / CLIP_RANGE;
@@ -139,8 +157,16 @@ export function createStudioMasterBus(
   const analyser = ctx.createAnalyser();
   analyser.fftSize = connectToDest ? 2048 : 256;
 
-  sum.connect(clipIn);
+  sum.connect(trim);
+  trim.connect(clipIn);
   clipIn.connect(clip);
+  // Monitor channels independently: a mono analyser can hide opposite-phase peaks.
+  const preClipSplit = connectToDest && !options.unityOut ? ctx.createChannelSplitter(2) : null;
+  const preClipAnalysers: AnalyserNode[] = [];
+  if(preClipSplit){
+    trim.connect(preClipSplit);
+    for(let c=0;c<2;c++){const a=ctx.createAnalyser();a.fftSize=4096;preClipSplit.connect(a,c);preClipAnalysers.push(a);}
+  }
   clip.connect(tap);
 
   if (connectToDest) {
@@ -149,13 +175,16 @@ export function createStudioMasterBus(
     analyser.connect(ctx.destination);
   }
 
-  return { ctx, sum, clipIn, clip, tap, out, analyser };
+  return { ctx, sum, trim, clipIn, clip, tap, out, analyser, preClipSplit, preClipAnalysers };
 }
 
 /** Disconnect all nodes of a StudioMasterBus cleanly. */
 export function disposeStudioMasterBus(bus: StudioMasterBus | null): void {
   if (!bus) return;
   try { bus.sum.disconnect(); } catch (e) {}
+  try { bus.trim.disconnect(); } catch (e) {}
+  try { bus.preClipSplit?.disconnect(); } catch (e) {}
+  for(const a of bus.preClipAnalysers)try{a.disconnect();}catch(e){}
   try { bus.clipIn.disconnect(); } catch (e) {}
   try { bus.clip.disconnect(); } catch (e) {}
   try { bus.tap.disconnect(); } catch (e) {}
@@ -170,6 +199,8 @@ interface LiveRecorderSession {
   chunks: Float32Array[][];
   frames: number;
   bpm: number;
+  firstFrame: number | null;
+  startAt: number | null;
 }
 
 export interface ScheduledDispatchRecord {
@@ -186,6 +217,8 @@ export interface StudioEngineOptions {
   isolatedTempo?: boolean;
   /** Initial BPM when isolatedTempo is true. */
   initialBpm?: number;
+  /** Enable the experimental audio-clock scheduler in an isolated candidate build. */
+  finiteScoreExperiment?: boolean;
 }
 
 const DEFAULT_TRACK_PRESETS = ["softKeys", "moogBass", "warmPad", "lead"];
@@ -196,26 +229,61 @@ export class SY1StudioEngine {
     length: () => this.getTotalTicks(),
     focus: id => this.setFocusedTrack(id),
     recording: () => this.recording || this.preparingRecord,
-    commit: () => this.refreshRegionPlayback()
+    commit: ids => this.refreshRegionPlayback(ids)
   });
 
-  private refreshRegionPlayback(): void {
-    if (this.playing) {
-      const tick = this.getCurrentTick();
-      this.playbackOpenNotes.clear();
-      this.playbackSustainDown.clear();
-      this.liveHeldTracksByMidi.clear();
-      for (const track of this.tracks) track.cancelRegionPlayback(this.masterBus?.sum);
-      this.seekToTick(tick);
-      this.stepScheduler(this.nowAudioTime());
-      this.notifyKeys();
-    } else this.notify();
+  private refreshRegionPlayback(trackIds: readonly string[]): void {
+    if(this.nativeSession){for(const id of trackIds){const t=this.getTrack(id);if(t?.events.length||t?.getRegions(this.getTotalTicks()).length)this.liveDrums.delete(id);}this.notify();return;}
+    for(const id of trackIds){this.getTrack(id)?.cancelFiniteScore();this.finiteScoreTracks.delete(id);this.finiteDrumCursors.delete(id);}
+    if (!this.playing) { this.notify(); return; }
+    const changed = new Set(trackIds);
+    if (!changed.size) return;
+    const now = this.nowAudioTime();
+    const secPerTick = this.secondsPerTick(this.anchorBpm);
+    // Retain the shared cursor and every unedited track's already queued events.
+    // Cancel only the affected tracks and refill their existing lookahead window.
+    // Choke automation must be unwound newest-first.
+    for(let i=this.scheduledTransportDrums.length-1;i>=0;i--){
+      const hit=this.scheduledTransportDrums[i];
+      if(changed.has(hit.track.id)&&hit.at>now)hit.handle?.cancel();
+    }
+    this.scheduledTransportDrums=this.scheduledTransportDrums.filter(hit=>!changed.has(hit.track.id));
+    this.pendingDrumCapture = this.pendingDrumCapture.filter(hit => !changed.has(hit.track.id));
+    for (const track of this.tracks) {
+      if (!changed.has(track.id)) continue;
+      track.cancelRegionPlayback(this.masterBus?.sum);
+      this.playbackOpenNotes.delete(track.id);
+      this.playbackSustainDown.delete(track.id);
+      this.liveDrums.get(track.id)?.reset();
+    }
+    for (const [midi, tracks] of this.liveHeldTracksByMidi) {
+      for (const id of changed) tracks.delete(id);
+      if (!tracks.size) this.liveHeldTracksByMidi.delete(midi);
+    }
+    const wrap = this.pendingLoopWrap;
+    const startAt = Math.max(now, wrap && now < wrap.at ? now : this.anchorAudioTime);
+    const tick = this.getCurrentTick(now);
+    if (startAt < this.cursorAudioTime) {
+      if (wrap && now < wrap.at) {
+        this.scheduleSegment(tick, wrap.end, startAt, secPerTick, changed);
+        this.releasePlaybackNotes(wrap.at, changed);
+        for (const id of changed) this.liveDrums.get(id)?.reset();
+        this.scheduleSegment(wrap.start, this.cursorTick, wrap.at, secPerTick, changed);
+      } else {
+        this.scheduleSegment(tick, this.cursorTick, startAt, secPerTick, changed);
+      }
+    }
+    this.stepScheduler(now);
+    this.notifyKeys();
+    this.notify();
   }
 
   private tracks: SY1TrackEngine[] = [];
   private focusedTrackId: string;
   private projectId = createProjectId();
   private projectName = "Untitled Project";
+  private masterTrimDb = 0;
+  private preClipMeterBuf = new Float32Array(4096);
   private hasRestoredBpmPending = false;
   private masterBus: StudioMasterBus | null = null;
   private unsubMasterVol: (() => void) | null = null;
@@ -223,10 +291,30 @@ export class SY1StudioEngine {
   private unsubAudioState: (() => void) | null = null;
 
   private active = false;
+  private finiteScoreExperiment = false;
+  private preparingFiniteScores = false;
+  private finiteScoreTracks = new Set<string>();
+  private finiteDrumCursors = new Map<string,{tick:number,revision:number,origin:number,period:number}>();
+  private finiteDrumStats = {queued:0,missed:0,maxQueued:0};
+  getFiniteDrumDiagnostics(){return {...this.finiteDrumStats};}
+  getFiniteDrumTrackIds():string[]{return [...this.finiteDrumCursors.keys()];}
+  private nativeSession: NativeStudioSession | null = null;
+  setNativeSession(session:NativeStudioSession):void { if(this.active||this.playing)throw Error("Studio must be closed");this.nativeSession=session; }
+  isNativeSession():boolean{return this.nativeSession!==null;}
+  saveNativeProject():void{this.nativeSession?.save();}
+  private nativeCountInBeat=0;
+  acceptNativeTransport(tick:number,playing:boolean,recording:boolean,countInBeat=0):void {
+    if(!this.nativeSession)return;
+    const changed=this.playing!==playing||this.recording!==recording||(!playing&&this.playheadTick!==tick);
+    this.nativeCountInBeat=playing&&Number.isInteger(countInBeat)&&countInBeat>=1&&countInBeat<=4?countInBeat:0;
+    this.playheadTick=Math.max(0,Math.min(this.getTotalTicks(),tick));this.playing=playing;this.recording=recording;
+    if(changed)this.notify();
+  }
   private playing = false;
   private recording = false;
   private transportEpoch = 0;
   private preparingRecord = false;
+  private finalizingRecord = false;
   private countInStart: number | null = null;
   private countInEnd: number | null = null;
   // The capture boundary is not the moving transport anchor (which changes at loops).
@@ -256,15 +344,29 @@ export class SY1StudioEngine {
     track: SY1TrackEngine;
     voice: SY1TrackEngine;
     sequence: LiveDrumSequence;
+    scheduled: {tick:number;midi:number;velocity:number;at:number;handle?: ReturnType<SY1TrackEngine['scheduleDrumNote']>}[];
     anchorTime: number;
     anchorTick: number;
     cursorTick: number;
     unsubscribe: () => void;
   } | null = null;
   private liveDrums = new Map<string, LiveDrumSequence>();
+  // Explicit instrument recording may overdub on an occupied track. Original
+  // arrangement hits remain the playback source at colliding tick/note pairs.
+  private patternOverdub = new Map<string, Set<string>>();
+  private patternCapturedEvents = new WeakSet<StudioMidiEvent>();
   private pendingDrumCapture: {track: SY1TrackEngine; tick: number; midi: number; velocity: number; duration: number; at: number}[] = [];
+  // Future transport-owned percussion events retain their audio cancellation
+  // handle and the corresponding capture record. Never re-trigger a sounding hit.
+  private scheduledTransportDrums: {track:SY1TrackEngine;tick:number;midi:number;velocity:number;at:number;handle?:ReturnType<SY1TrackEngine['scheduleDrumNote']>;capture?:SY1StudioEngine['pendingDrumCapture'][number]}[]=[];
   private recordedDrumHits = new Set<string>();
   private liveArpTimer: ReturnType<typeof setInterval> | null = null;
+  // Per-session transport telemetry; bounded scalar counters, no per-tick logs.
+  private schedulerStats = { calls: 0, underruns: 0, severeStalls: 0, maxLateMs: 0, maxWorkMs: 0, skippedNoteOns: 0, seamRecoveries: 0 };
+  getSchedulerDiagnostics() { return { ...this.schedulerStats }; }
+  resetSchedulerDiagnostics(): void {
+    this.schedulerStats = { calls: 0, underruns: 0, severeStalls: 0, maxLateMs: 0, maxWorkMs: 0, skippedNoteOns: 0, seamRecoveries: 0 };
+  }
   private cursorAudioTime = 0;
   private cursorTick = 0;
   private playbackOpenNotes = new Map<string, Set<number>>();
@@ -273,6 +375,32 @@ export class SY1StudioEngine {
   private liveRecordedOpenNotes = new Map<string, Map<number, { tick: number; velocity: number }>>();
   private pendingLoopWrap: { at: number; end: number; start: number } | null = null;
 
+  private nativeAudioTake:{take:number;bpm:number;frames:number;rate:number}|null=null;
+  private nativeLiveTake:{take:number;frames:number;sampleRate:number;durationSec:number;bpm:number;path:string}|null=null;
+  getNativeLiveTake(){return this.nativeLiveTake;}
+  beginNativeAudioTake(take:number):void {
+    this.nativeAudioTake={take,bpm:this.bpm,frames:0,rate:0};this.nativeLiveTake=null;
+    this.lastLiveTake=null;this.liveRecWarning='';
+  }
+  acceptNativeAudioFrame(raw:unknown):void {
+    const pending=this.nativeAudioTake;if(!pending||!raw||typeof raw!=='object')return;
+    const f=raw as {completedTake?:number;audioFile?:{take:number;frames:number;rate:number;error:string;path:string}};
+    const file=f.audioFile;
+    if(file?.take===pending.take){
+      if(Number.isInteger(file.rate)&&file.rate>=8000&&file.rate<=384000)pending.rate=file.rate;
+      if(Number.isSafeInteger(file.frames)&&file.frames>=pending.frames)pending.frames=file.frames;
+      if(file.error)this.liveRecWarning=file.error;
+    }
+    if(f.completedTake!==pending.take)return;
+    this.nativeAudioTake=null;
+    if(!file||file.take!==pending.take||file.error||typeof file.path!=='string'||!file.path||!Number.isSafeInteger(file.frames)||file.frames<=0||!Number.isInteger(file.rate)||file.rate<8000||file.rate>384000||file.frames>file.rate*1800){
+      this.liveRecWarning=file?.error||'Native WAV incomplete; MIDI retained';
+    }else this.nativeLiveTake={take:pending.take,frames:file.frames,sampleRate:file.rate,durationSec:file.frames/file.rate,bpm:pending.bpm,path:file.path};
+    this.notify();
+  }
+  cancelNativeAudioTake():void {
+    if(this.nativeAudioTake){this.nativeAudioTake=null;this.liveRecWarning='Native WAV capture cancelled';this.notify();}
+  }
   private recorder: LiveRecorderSession | null = null;
   private lastLiveTake: StudioTake | null = null;
   private liveRecWarning = "";
@@ -286,6 +414,7 @@ export class SY1StudioEngine {
   private dispatchObserver: ((rec: ScheduledDispatchRecord) => void) | null = null;
 
   constructor(opts: StudioEngineOptions = {}) {
+    this.finiteScoreExperiment=!!opts.finiteScoreExperiment;
     this.clockNowOverride = opts.clockNow || null;
     this.isolatedTempo = !!opts.isolatedTempo;
     this.bpm = opts.initialBpm ?? getTempo();
@@ -336,6 +465,22 @@ export class SY1StudioEngine {
     this.dispatchObserver = cb;
   }
 
+  /** Explicit opt-in on the audit branch; never persisted or enabled by default. */
+  setFiniteScoreExperiment(enabled:boolean):void {
+    if(this.playing||this.preparingFiniteScores)throw Error("Stop playback before changing scheduler mode.");
+    this.finiteScoreExperiment=!!enabled;
+    this.notify();
+  }
+  isFiniteScoreExperimentEnabled():boolean{return this.finiteScoreExperiment;}
+  getFiniteScoreTrackIds():string[]{return [...this.finiteScoreTracks];}
+  private fallbackRecordingScores():void {
+    const affected=[...this.finiteScoreTracks,...this.finiteDrumCursors.keys()].filter(id=>this.getTrack(id)?.armed);
+    if(affected.length)this.refreshRegionPlayback(affected);
+  }
+  private fallbackFiniteScores():void {
+    if(this.finiteScoreTracks.size||this.finiteDrumCursors.size)this.refreshRegionPlayback([...this.finiteScoreTracks,...this.finiteDrumCursors.keys()]);
+  }
+
   private notify(): void {
     this.stateListeners.forEach((cb) => cb());
   }
@@ -348,6 +493,10 @@ export class SY1StudioEngine {
   setActive(on: boolean): void {
     if (this.active === on) return;
     this.active = on;
+    if (this.nativeSession) {
+      try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
+      this.playing=false;this.recording=false;this.notify();return;
+    }
     if (on) {
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
       if (this.hasRestoredBpmPending && !this.isolatedTempo) {
@@ -399,6 +548,7 @@ export class SY1StudioEngine {
     this.notify();
   }
   getCountInBeat(): number {
+    if(this.nativeSession)return this.nativeCountInBeat;
     const now = this.nowAudioTime();
     return this.countInStart !== null && this.countInEnd !== null && now < this.countInEnd
       ? Math.max(1, Math.min(4, Math.floor((now - this.countInStart) * this.bpm / 60) + 1)) : 0;
@@ -446,8 +596,11 @@ export class SY1StudioEngine {
    */
   handleAudioContextStateChange(state: string, nowAudioTime = this.nowAudioTime()): void {
     if (state === "interrupted" || state === "suspended") {
+      this.finiteScoreTracks.clear();
+      this.finiteDrumCursors.clear();
       this.stopDrumPreview();
       this.flushDrumCapture(nowAudioTime, true);
+      this.cancelTransportDrums();
       this.pendingDrumCapture = [];
       this.metronome.cancel();
       if (this.playing || this.active) {
@@ -474,6 +627,7 @@ export class SY1StudioEngine {
 
   /** Lazily attach StudioMasterBus and all tracks to the single shared AudioContext. */
   async ensureAudio(): Promise<AudioContext | null> {
+    if(this.nativeSession)return null;
     if (typeof window === "undefined") return null;
     unlockAudio();
     const ctx = getAudioCtx();
@@ -481,7 +635,7 @@ export class SY1StudioEngine {
 
     if (!this.masterBus || this.masterBus.ctx !== ctx) {
       disposeStudioMasterBus(this.masterBus);
-      this.masterBus = createStudioMasterBus(ctx, { connectToDestination: true });
+      this.masterBus = createStudioMasterBus(ctx, { connectToDestination: true, trimDb: this.masterTrimDb });
       if (this.unsubMasterVol) this.unsubMasterVol();
       this.unsubMasterVol = onMasterVolumeChange((v) => {
         if (this.masterBus && this.masterBus.ctx === ctx) {
@@ -496,13 +650,14 @@ export class SY1StudioEngine {
 
   /** Synchronous kick for immediate audio unlock + bus attachment inside a user gesture. */
   prepareAudioSync(): AudioContext | null {
+    if(this.nativeSession)return null;
     if (typeof window === "undefined") return null;
     unlockAudio();
     const ctx = getAudioCtx();
     if (!ctx) return null;
     if (!this.masterBus || this.masterBus.ctx !== ctx) {
       disposeStudioMasterBus(this.masterBus);
-      this.masterBus = createStudioMasterBus(ctx, { connectToDestination: true });
+      this.masterBus = createStudioMasterBus(ctx, { connectToDestination: true, trimDb: this.masterTrimDb });
       if (this.unsubMasterVol) this.unsubMasterVol();
       this.unsubMasterVol = onMasterVolumeChange((v) => {
         if (this.masterBus && this.masterBus.ctx === ctx) {
@@ -523,6 +678,31 @@ export class SY1StudioEngine {
   }
 
   /** Zero-allocation instantaneous master output level (0..1) for the Mixer master meter. */
+  getMasterTrimDb():number{return this.masterTrimDb;}
+  setMasterTrimDb(db:number):void {
+    const next=normalizeMasterTrimDb(db);
+    if(next===this.masterTrimDb)return;
+    this.applyMasterTrim(next);
+    this.notify();
+  }
+  private applyMasterTrim(db:number):void{
+    this.masterTrimDb=db;
+    const bus=this.masterBus;
+    if(bus){
+      const now=bus.ctx.currentTime;
+      bus.trim.gain.cancelScheduledValues(now);
+      bus.trim.gain.setTargetAtTime(Math.pow(10,db/20),now,.012);
+    }
+  }
+  /** Recent stereo sample-peak snapshot before the safety clipper, not true peak. */
+  readMasterPreClipPeak():number{
+    let peak=0;
+    for(const a of this.masterBus?.preClipAnalysers??[]){
+      a.getFloatTimeDomainData(this.preClipMeterBuf as any);
+      for(let i=0;i<this.preClipMeterBuf.length;i++)peak=Math.max(peak,Math.abs(this.preClipMeterBuf[i]));
+    }
+    return peak;
+  }
   readMasterMeterLevel(): number {
     if (!this.masterBus) return 0;
     const an = this.masterBus.analyser;
@@ -569,6 +749,7 @@ export class SY1StudioEngine {
   }
 
   getCurrentTick(atAudioTime = this.nowAudioTime()): number {
+    if(this.nativeSession)return this.playheadTick;
     if (!this.playing) return this.playheadTick;
     const wrap = this.pendingLoopWrap;
     if (wrap && atAudioTime < wrap.at) {
@@ -605,7 +786,7 @@ export class SY1StudioEngine {
     if (!this.tracks.some((t) => t.id === id)) return;
     if (this.focusedTrackId === id) return;
     this.focusedTrackId = id;
-    if (this.drumPreview?.track.id !== id) this.stopDrumPreview();
+    if (this.drumPreview?.track.id !== id && !this.nativeSession?.previewing(id)) this.stopDrumPreview();
     this.notify();
     this.notifyKeys();
   }
@@ -653,6 +834,7 @@ export class SY1StudioEngine {
     const t = this.getTrack(id);
     if (!t) return;
     t.armed = !!armed;
+    if(this.recording&&t.armed)this.fallbackRecordingScores();
     this.notify();
   }
 
@@ -676,6 +858,7 @@ export class SY1StudioEngine {
   }
 
   setTrackPreset(id: string, presetId: string): void {
+    if(this.finiteScoreTracks.has(id)||this.finiteDrumCursors.has(id))this.refreshRegionPlayback([id]);
     const t = this.getTrack(id);
     if (!t) return;
     this.playbackOpenNotes.get(id)?.clear();
@@ -684,6 +867,7 @@ export class SY1StudioEngine {
   }
 
   setTrackMachinePreset(id: string, machineId: string, presetId: string): void {
+    if(this.finiteScoreTracks.has(id)||this.finiteDrumCursors.has(id))this.refreshRegionPlayback([id]);
     const t = this.getTrack(id);
     if (!t) return;
     if (this.liveDrums.has(id) && t.machineId !== machineId) this.liveDrums.delete(id);
@@ -706,18 +890,19 @@ export class SY1StudioEngine {
     t.setParam(key, value);
   }
 
-  replaceTrackNotes(id: string, spans: StudioNoteSpan[]): void {
+  replaceTrackNotes(id: string, spans: StudioNoteSpan[], wholeTrack=false): void {
     const t = this.getTrack(id);
     if (!t) return;
-    this.regions.editNotes(id, spans);
+    if(wholeTrack)this.regions.editWholeTrackNotes(id,spans);
+    else this.regions.editNotes(id, spans);
   }
 
-  quantizeTrackNotes(id: string, gridTicks: number, selectedIndices?: Iterable<number>): number {
+  quantizeTrackNotes(id: string, gridTicks: number, selectedIndices?: Iterable<number>, wholeTrack=false): number {
     const t = this.getTrack(id);
     if (!t) return 0;
     const selected = selectedIndices ? new Set(selectedIndices) : null;
-    const limit = Math.max(1, this.regions.editorLength(id));
-    const spans = this.regions.editorNotes(id);
+    const limit = Math.max(1, wholeTrack?this.getTotalTicks():this.regions.editorLength(id));
+    const spans = wholeTrack?this.regions.wholeTrackNotes(id):this.regions.editorNotes(id);
     const grid = Math.max(1, Math.round(gridTicks));
     const maxStart = Math.max(0, Math.floor((limit - 1) / grid) * grid);
     let changed = 0;
@@ -729,7 +914,7 @@ export class SY1StudioEngine {
       if (startTick !== span.startTick || endTick !== span.endTick) changed++;
       return { ...span, startTick, endTick };
     });
-    if (changed) this.regions.editNotes(id, next);
+    if(changed)this.replaceTrackNotes(id,next,wholeTrack);
     return changed;
   }
 
@@ -740,6 +925,7 @@ export class SY1StudioEngine {
 
   // ------------------------------------------------------------- transport ----
   setBars(bars: number): void {
+    this.fallbackFiniteScores();
     const next = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(Number(bars) || 8)));
     if (next === this.bars) return;
     const prevLoopWasFull = this.loopStartBar === 1 && this.loopEndBar === this.bars;
@@ -757,11 +943,13 @@ export class SY1StudioEngine {
   }
 
   setLoopEnabled(on: boolean): void {
+    this.fallbackFiniteScores();
     this.loopEnabled = !!on;
     this.notify();
   }
 
   setLoopRange(startBar: number, endBar: number): void {
+    this.fallbackFiniteScores();
     const s = Math.max(1, Math.min(this.bars, Math.round(startBar)));
     const e = Math.max(s, Math.min(this.bars, Math.round(endBar)));
     this.loopStartBar = s;
@@ -800,15 +988,37 @@ export class SY1StudioEngine {
   }
 
   private handleTempoChange(nextBpm: number): void {
+    if(this.nativeSession){if(nextBpm>0){this.bpm=nextBpm;this.anchorBpm=nextBpm;for(const t of this.tracks)t.syncTempo(nextBpm);this.notify();}return;}
     if (!(nextBpm > 0)) return;
+    if(nextBpm!==this.bpm)this.fallbackFiniteScores();
     const now = this.nowAudioTime();
     const preview = this.drumPreview;
     if (preview) {
-      preview.anchorTick = this.getDrumPreviewTick(now);
-      preview.anchorTime = Math.max(now, preview.anchorTime);
+      const tick=this.getDrumPreviewTick(now);
+      // Invalidate only future hits, retaining sounding tails and musical phase.
+      // Cancel reverse dispatch order for reversible hi-hat choke scheduling.
+      const redo: typeof preview.scheduled=[];
+      for(let i=preview.scheduled.length-1;i>=0;i--){
+        const hit=preview.scheduled[i];
+        if(hit.at>now && (hit.handle?.cancel() ?? !!this.clockNowOverride))redo.push(hit);
+      }
+      preview.scheduled=[];
+      preview.anchorTick=tick;
+      preview.anchorTime=Math.max(now,preview.anchorTime);
       preview.voice.syncTempo(nextBpm);
+      for(const hit of redo.reverse()){
+        const at=preview.anchorTime+(hit.tick-tick)*this.secondsPerTick(nextBpm);
+        this.dispatchPreviewHit(preview,hit,at);
+      }
     }
     this.metronome.cancel();
+    // Rescale the future audio-time offsets against the old/new tempo ratio.
+    // Tick identities stay unchanged even when the lookahead crosses a loop.
+    if(this.playing){
+      const anchor = this.countInEnd!==null && now<this.countInEnd
+        ? now : this.pendingLoopWrap ? now : Math.max(now,this.anchorAudioTime);
+      this.retimeTransportDrums(now, anchor, this.bpm/nextBpm);
+    }
     if (this.countInEnd !== null && this.countInStart !== null && now < this.countInEnd) {
       const remaining = (this.countInEnd - now) * this.bpm / 60;
       this.countInEnd = now + remaining * 60 / nextBpm;
@@ -817,6 +1027,7 @@ export class SY1StudioEngine {
       for (const track of this.tracks) track.liveArpeggiator.realignUnstarted(this.anchorAudioTime);
       if (this.recording && this.recordingStartAt !== null && now < this.recordingStartAt) {
         this.recordingStartAt = this.countInEnd;
+        if(this.recorder)this.recorder.startAt=this.recordingStartAt;
       }
       this.cursorAudioTime = this.countInEnd;
       this.anchorBpm = nextBpm;
@@ -826,16 +1037,29 @@ export class SY1StudioEngine {
     }
     if (this.playing) {
       const curTick = this.getCurrentTick(now);
-      this.anchorAudioTime = now;
-      this.anchorTick = curTick;
+      const wrap = this.pendingLoopWrap;
+      const secPerTick = this.secondsPerTick(nextBpm);
       this.anchorBpm = nextBpm;
-      // Re-align scheduler cursor time to the new tempo so future lookahead stays exact
-      const deltaTicks = this.cursorTick - curTick;
-      if (deltaTicks >= 0) {
-        this.cursorAudioTime = now + deltaTicks * this.secondsPerTick(nextBpm);
+      if (wrap && now < wrap.at) {
+        // The scheduler has already visited the next loop, but the listener
+        // is still on the previous pass. Preserve both sides of the seam.
+        const seamAt = now + (wrap.end - curTick) * secPerTick;
+        this.pendingLoopWrap = { ...wrap, at: seamAt };
+        this.anchorAudioTime = seamAt;
+        this.anchorTick = wrap.start;
+        this.cursorAudioTime = seamAt + (this.cursorTick - wrap.start) * secPerTick;
       } else {
-        this.cursorAudioTime = now;
-        this.cursorTick = curTick;
+        this.finishRecordingLoopBoundary(now);
+        const anchor = Math.max(now, this.anchorAudioTime);
+        this.anchorAudioTime = anchor;
+        this.anchorTick = curTick;
+        const deltaTicks = this.cursorTick - curTick;
+        if (deltaTicks >= 0) {
+          this.cursorAudioTime = anchor + deltaTicks * secPerTick;
+        } else {
+          this.cursorAudioTime = anchor;
+          this.cursorTick = curTick;
+        }
       }
     } else {
       this.anchorBpm = nextBpm;
@@ -846,7 +1070,12 @@ export class SY1StudioEngine {
   }
 
   seekToTick(tick: number): void {
+    if(this.nativeSession){try{this.nativeSession.seek(tick);}catch(e){this.nativeSession.error(e);}return;}
     if (this.recording) return;
+    for(const id of this.finiteScoreTracks)this.getTrack(id)?.cancelFiniteScore();
+    this.finiteScoreTracks.clear();
+    this.finiteDrumCursors.clear();
+    this.cancelTransportDrums();
     this.pendingDrumCapture = [];
     this.pendingLoopWrap = null;
     this.metronome.cancel();
@@ -874,7 +1103,8 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
-    if (this.playing) return;
+    if(this.nativeSession){try{if(countInSeconds)throw Error("Native count-in unavailable");this.nativeSession.play();}catch(e){this.nativeSession.error(e);}return;}
+    if (this.playing || this.finalizingRecord || this.preparingFiniteScores) return;
     this.stopDrumPreview();
     const epoch = this.transportEpoch;
     if (!this.clockNowOverride) {
@@ -885,11 +1115,45 @@ export class SY1StudioEngine {
     if (this.playheadTick >= this.getTotalTicks()) {
       this.playheadTick = 0;
     }
-    const now = this.nowAudioTime();
-    const startLead = countInSeconds > 0 ? countInSeconds : (!this.clockNowOverride ? PLAY_START_LEAD_SEC : 0);
+    let now = this.nowAudioTime();
+    let startLead = countInSeconds > 0 ? countInSeconds : (!this.clockNowOverride ? PLAY_START_LEAD_SEC : 0);
+    this.finiteScoreTracks.clear();
+    this.finiteDrumCursors.clear();
+    this.finiteDrumStats={queued:0,missed:0,maxQueued:0};
+    const ctx=this.masterBus?.ctx;
+    if(this.finiteScoreExperiment&&!this.clockNowOverride&&(!this.loopEnabled||this.getLoopStartTick()===0)&&
+      (!this.preparingRecord||this.recording)&&!this.dispatchObserver&&countInSeconds===0&&this.playheadTick===0&&ctx){
+      this.preparingFiniteScores=true;
+      const bpm=this.bpm,total=this.getTotalTicks(),repeat=this.loopEnabled,recording=this.recording;
+      const scoreTicks=repeat?this.getLoopEndTick():total;
+      const startFrame=Math.ceil((now+.35)*ctx.sampleRate);
+      const candidates=this.tracks.filter(t=>t.canUseFiniteScore()&&(!recording||!t.armed));
+      const snapshots=candidates.map(t=>({t,events:t.events,patch:JSON.stringify(t.patch)}));
+      try{
+        const ready=await Promise.all(candidates.map(t=>t.prepareFiniteScore(startFrame,this.secondsPerTick(bpm)*ctx.sampleRate,scoreTicks,repeat)));
+        now=this.nowAudioTime();
+        if(epoch!==this.transportEpoch||this.playing){candidates.forEach(t=>t.cancelFiniteScore());return;}
+        const valid=this.loopEnabled===repeat&&(!repeat||(this.getLoopStartTick()===0&&this.getLoopEndTick()===scoreTicks))&&this.recording===recording&&(!this.preparingRecord||recording)&&!this.dispatchObserver&&
+          this.bpm===bpm&&this.playheadTick===0&&this.getTotalTicks()===total&&startFrame/ctx.sampleRate-now>.06;
+        for(let i=0;i<candidates.length;i++){
+          const t=candidates[i],snap=snapshots[i];
+          if(valid&&ready[i]&&this.tracks.includes(t)&&(!recording||!t.armed)&&snap.events===t.events&&snap.patch===JSON.stringify(t.patch)&&t.armFiniteScore())this.finiteScoreTracks.add(t.id);
+          else t.cancelFiniteScore();
+        }
+        if(valid){
+          for(const t of this.tracks){
+            if((!recording||!t.armed)&&this.canBufferFiniteDrum(t,repeat?scoreTicks:0))this.finiteDrumCursors.set(t.id,{tick:0,revision:t.getChangeRevision(),origin:startFrame/ctx.sampleRate,period:repeat?scoreTicks:0});
+          }
+        }
+        if(this.finiteScoreTracks.size||this.finiteDrumCursors.size)startLead=startFrame/ctx.sampleRate-now;
+      }finally{this.preparingFiniteScores=false;}
+    }
     this.playing = true;
     this.anchorAudioTime = now + startLead;
-    if (this.recording) this.recordingStartAt = this.anchorAudioTime;
+    if (this.recording) {
+      this.recordingStartAt = this.anchorAudioTime;
+      if (this.recorder) this.recorder.startAt = this.recordingStartAt;
+    }
     this.anchorTick = this.playheadTick;
     this.anchorBpm = this.bpm;
     this.cursorAudioTime = now + startLead;
@@ -904,12 +1168,32 @@ export class SY1StudioEngine {
     this.notify();
   }
 
-  async record(options: { midiOnly?: boolean; onStart?: (at: number) => void } = {}): Promise<void> {
-    if (this.recording || this.preparingRecord) return;
+  async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
+    if(this.nativeSession){try{
+      if(options.onStart)throw Error("Native external start callbacks are not yet supported");
+      if(this.recording||this.preparingRecord)return;
+      let patternOverdubTrackId:string|undefined;
+      if(options.patternTrackId){
+        const target=this.getTrack(options.patternTrackId);
+        if(!target?.isDrumTrack())throw Error("Choose a drum track");
+        if(target.events.length||target.getRegions(this.getTotalTicks()).length){
+          if(!target.events.length)throw Error("Clear the empty regions before recording a drum pattern");
+          patternOverdubTrackId=target.id;
+        }else this.setLiveDrumEnabled(target.id,true);
+        this.setTrackArmed(target.id,true);
+      } else if (!this.tracks.some(track => track.armed)) {
+        this.setTrackArmed(this.getFocusedTrack().id, true);
+      }
+      this.nativeSession.record(patternOverdubTrackId,options.midiOnly??false);
+    }catch(e){this.nativeSession.error(e);}return;}
+    if (this.recording || this.preparingRecord || this.finalizingRecord || this.preparingFiniteScores) return;
     this.recordedDrumHits.clear();
+    this.patternOverdub.clear();
+    this.patternCapturedEvents = new WeakSet();
     // Keep already scheduled live hits so punch-in captures those that sound
     // after the recording boundary, not just hits scheduled after Record.
     this.preparingRecord = true;
+    const patternTrackId = options.patternTrackId ?? this.drumPreview?.track.id;
     this.stopDrumPreview();
     const epoch = this.transportEpoch;
     try {
@@ -917,26 +1201,45 @@ export class SY1StudioEngine {
         await this.ensureAudio();
       }
       if (epoch !== this.transportEpoch) return;
+      // Prepare the PCM recorder before establishing the MIDI capture boundary.
+      if (!this.clockNowOverride && !options.midiOnly) {
+        await this.startLiveMixRecorder();
+        if(epoch!==this.transportEpoch){await this.stopLiveMixRecorder();return;}
+      }
       // Ensure at least one track is armed; if none armed, arm the focused track
+      const instrumentTarget = patternTrackId ? this.getTrack(patternTrackId) : undefined;
+      if (instrumentTarget?.isDrumTrack() && !options.onStart) instrumentTarget.armed = true;
       if (!this.tracks.some((t) => t.armed)) {
         this.getFocusedTrack().armed = true;
       }
       const total = this.getTotalTicks();
+      // Explicit instrument Record plays the selected pattern even when the
+      // track already has regions. Overdub keeps old notes and avoids collisions;
+      // explicit Replace retains its existing replacement semantics.
+      const focused = patternTrackId ? this.getTrack(patternTrackId) : undefined;
+      if (!options.onStart && focused?.armed && focused.isDrumTrack()) {
+        const existing = new Set<string>();
+        if (this.recordingMode !== "replace") {
+          for (const event of focused.events) {
+            if(event.type==="noteOn") existing.add(event.tick+":"+event.midi);
+          }
+        }
+        this.patternOverdub.set(focused.id,existing);
+        if (!this.liveDrums.has(focused.id)) this.liveDrums.set(focused.id,new LiveDrumSequence());
+      }
       for (const track of this.tracks) {
         track.beginRegionTake(total, track.armed ? this.recordingMode : "overdub");
       }
       this.recording = true;
       this.recordingStartAt = this.playing
         ? Math.max(this.nowAudioTime(), this.pendingLoopWrap ? -Infinity : this.anchorAudioTime) : null;
+      if(this.recorder)this.recorder.startAt=this.recordingStartAt;
       this.performanceCaptureTimes = new WeakMap();
       this.pendingRecordingStart = options.onStart ?? null;
       this.liveRecordedOpenNotes.clear();
-
-      // Start live 24-bit WAV recorder on StudioMasterBus.tap if audio context is live
-      if (!this.clockNowOverride && !options.midiOnly) {
-        await this.startLiveMixRecorder();
-      }
-      if (epoch !== this.transportEpoch) { await this.stopLiveMixRecorder(); return; }
+      // Only recording targets return to the existing capture/overdub path.
+      // Backing tracks retain their audio-clock scores during punch-in.
+      if(this.playing)this.fallbackRecordingScores();
 
       if (!this.playing) {
         await this.play(this.countInEnabled ? 4 * 60 / this.bpm : 0);
@@ -947,10 +1250,20 @@ export class SY1StudioEngine {
     } finally { this.preparingRecord = false; }
   }
 
-  async stop(): Promise<void> {
+  /** Pause retains the current musical position; explicit Stop keeps its rewind behavior. */
+  async pause(): Promise<void> { await this.stop(true); }
+
+  async stop(preservePosition = false): Promise<void> {
+    if(this.nativeSession){try{this.nativeSession.stop(preservePosition);if(!preservePosition&&!this.recording){this.liveDrums.clear();this.notify();}}catch(e){this.nativeSession.error(e);}return;}
+    const stopAt=this.nowAudioTime();
     this.stopDrumPreview();
     this.flushDrumCapture(this.nowAudioTime(), true);
-    this.liveDrums.clear(); this.pendingDrumCapture = []; this.recordedDrumHits.clear();
+    this.cancelTransportDrums();
+    if (!preservePosition || this.recording) this.liveDrums.clear();
+    else for (const sequence of this.liveDrums.values()) sequence.reset();
+    this.pendingDrumCapture = []; this.recordedDrumHits.clear();
+    this.patternOverdub.clear();
+    this.patternCapturedEvents = new WeakSet();
     this.stopLiveArpTimer();
     for (const track of this.tracks) track.liveArpeggiator.stop();
     this.transportEpoch++;
@@ -980,14 +1293,14 @@ export class SY1StudioEngine {
       }
       this.regions.registerTake(previous);
       this.recording = false;
-      await this.stopLiveMixRecorder();
+      this.finalizingRecord = true;
     }
 
     this.playing = false;
     this.pendingLoopWrap = null;
-    this.playheadTick = 0;
-    this.anchorTick = 0;
-    this.cursorTick = 0;
+    this.playheadTick = preservePosition ? stopTick : 0;
+    this.anchorTick = this.playheadTick;
+    this.cursorTick = this.playheadTick;
     this.releasePlaybackNotes(0);
     this.allNotesOff();
 
@@ -995,9 +1308,16 @@ export class SY1StudioEngine {
       this.notify();
       this.notifyKeys();
     }
+    if (wasRecording) {
+      try { await this.stopLiveMixRecorder(stopAt); }
+      finally { this.finalizingRecord = false; this.notify(); }
+    }
   }
 
   allNotesOff(): void {
+    if(this.nativeSession){try{this.nativeSession.panic();}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
+    this.finiteScoreTracks.clear();
+    this.finiteDrumCursors.clear();
     this.playbackOpenNotes.clear();
     this.playbackSustainDown.clear();
     this.liveHeldTracksByMidi.clear();
@@ -1008,11 +1328,14 @@ export class SY1StudioEngine {
 
   // ------------------------------------------------------- lookahead engine ----
   private startSchedulerTimer(): void {
+    if(this.nativeSession)return;
     if (this.schedulerTimer !== null || this.clockNowOverride) return;
     // Preview and arrangement are mutually exclusive modes of this one scheduler.
     this.schedulerTimer = setInterval(() => {
       if (!this.playing && !this.drumPreview) return;
+      const started = performance.now();
       this.stepScheduler(this.nowAudioTime());
+      this.schedulerStats.maxWorkMs = Math.max(this.schedulerStats.maxWorkMs, performance.now() - started);
     }, SCHEDULER_INTERVAL_MS);
   }
 
@@ -1021,21 +1344,57 @@ export class SY1StudioEngine {
    * Public so deterministic tests can step exact clock timelines without timers.
    */
   stepScheduler(nowAudioTime: number): void {
+    if(this.nativeSession)return;
     if (!this.playing) { this.stepDrumPreview(nowAudioTime); return; }
+    // A direct patch change, panic or engine swap may invalidate the opt-in path.
+    const invalid=[...this.finiteScoreTracks].filter(id=>{const t=this.getTrack(id);return !t?.isFiniteScoreArmed()||!t.canUseFiniteScore()||(this.recording&&t.armed);});
+    for(const [id,state] of this.finiteDrumCursors){
+      const t=this.getTrack(id);
+      if(!t||!t.isDrumTrack()||t.getChangeRevision()!==state.revision||(this.recording&&t.armed))invalid.push(id);
+    }
+    if(invalid.length){this.refreshRegionPlayback(invalid);return;}
+    this.scheduledTransportDrums=this.scheduledTransportDrums.filter(h=>h.at>nowAudioTime);
     this.flushDrumCapture(nowAudioTime);
     this.finishRecordingLoopBoundary(nowAudioTime);
     this.metronome.schedule(this.masterBus?.ctx || null, nowAudioTime, this.anchorAudioTime, this.anchorTick / STUDIO_PPQ,
       this.bpm, this.clickEnabled, this.countInStart, this.countInEnd !== null && nowAudioTime < this.countInEnd ? this.countInEnd : null);
     this.dispatchRecordingStart(nowAudioTime);
+    this.refillFiniteDrums(nowAudioTime);
     const windowEnd = nowAudioTime + LOOKAHEAD_SEC;
     if (this.cursorAudioTime > windowEnd) return;
 
-    // Stall / background sleep recovery guard: if the audio clock jumped far ahead of the scheduler
-    // cursor (e.g. main-thread hitch or iPad Safari returning from background), release open notes and
-    // re-anchor cleanly at `nowAudioTime` instead of burst-firing dozens of stale past notes.
-    if (nowAudioTime - this.cursorAudioTime > SCHEDULER_STALL_THRESHOLD_SEC) {
-      this.releasePlaybackNotes(nowAudioTime);
+    this.schedulerStats.calls++;
+    const late = Math.max(0, nowAudioTime - this.cursorAudioTime);
+    if (late > 0.005) {
+      this.schedulerStats.underruns++;
+      this.schedulerStats.maxLateMs = Math.max(this.schedulerStats.maxLateMs, late * 1000);
+    }
+    if (late > SCHEDULER_STALL_THRESHOLD_SEC) {
+      this.schedulerStats.severeStalls++;
       const resyncTick = this.getCurrentTick(nowAudioTime);
+      const elapsedTicks = late * this.ticksPerSecond(this.anchorBpm);
+      const samePass = !this.pendingLoopWrap &&
+        resyncTick >= this.cursorTick &&
+        this.cursorTick + elapsedTicks < (this.loopEnabled ? this.getLoopEndTick() : this.getTotalTicks());
+      if (samePass) {
+        // Events already scheduled on the audio clock remain intact. Only
+        // reconcile missed releases/controllers; never replay stale attacks.
+        for (const track of this.tracks) {
+          if(this.finiteScoreTracks.has(track.id)||this.finiteDrumCursors.has(track.id))continue;
+          let open = this.playbackOpenNotes.get(track.id);
+          if (!open) this.playbackOpenNotes.set(track.id, open = new Set<number>());
+          const held = open;
+          track.forEachEventInRange(this.cursorTick, resyncTick, ev => {
+            if (ev.type === "noteOn") { this.schedulerStats.skippedNoteOns++; return; }
+            if (ev.type === "noteOff" && !held.has(ev.midi)) return;
+            this.dispatchEventToTrack(track, ev, nowAudioTime, held);
+          });
+        }
+      } else {
+        // An uncertain loop seam or arrangement end retains safe release.
+        this.schedulerStats.seamRecoveries++;
+        this.releasePlaybackNotes(nowAudioTime);
+      }
       for (const sequence of this.liveDrums.values()) sequence.reset();
       this.anchorAudioTime = nowAudioTime;
       this.anchorTick = resyncTick;
@@ -1094,11 +1453,12 @@ export class SY1StudioEngine {
   }
 
   isDrumPreviewEnabled(id: string): boolean {
-    return this.drumPreview?.track.id === id;
+    return this.nativeSession?.previewing(id) ?? (this.drumPreview?.track.id === id);
   }
 
   /** Preview has its own disposable voice graph, with no arrangement or recording dispatch. */
   startDrumPreview(id: string): void {
+    if(this.nativeSession){this.nativeSession.startPreview(id);this.notify();return;}
     if (this.playing || this.recording || this.preparingRecord) throw new Error("Stop the transport before previewing a pattern.");
     const track = this.getTrack(id);
     if (!track?.isDrumTrack()) throw new Error("Choose a drum track.");
@@ -1118,7 +1478,7 @@ export class SY1StudioEngine {
     if (context && this.masterBus) void voice.attachAudio(context, this.masterBus.sum);
     const now = this.nowAudioTime();
     const preview = {
-      track, voice, sequence: new LiveDrumSequence(),
+      track, voice, sequence: new LiveDrumSequence(), scheduled: [] as NonNullable<SY1StudioEngine['drumPreview']>['scheduled'],
       anchorTime: now + (context ? PLAY_START_LEAD_SEC : 0), anchorTick: 0, cursorTick: 0,
       unsubscribe: track.onChange(copySound)
     };
@@ -1129,6 +1489,7 @@ export class SY1StudioEngine {
   }
 
   stopDrumPreview(): void {
+    if(this.nativeSession){if(this.nativeSession.stopPreview())this.notify();return;}
     const preview = this.drumPreview;
     if (!preview) return;
     this.drumPreview = null;
@@ -1136,6 +1497,8 @@ export class SY1StudioEngine {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
+    for(let i=preview.scheduled.length-1;i>=0;i--)preview.scheduled[i].handle?.cancel();
+    preview.scheduled=[];
     preview.unsubscribe();
     preview.voice.dispose();
     this.notify();
@@ -1146,9 +1509,18 @@ export class SY1StudioEngine {
     return preview.anchorTick + Math.max(0, now - preview.anchorTime) * this.ticksPerSecond(this.bpm);
   }
 
+  private dispatchPreviewHit(preview: NonNullable<SY1StudioEngine['drumPreview']>, hit: {tick:number;midi:number;velocity:number}, at:number): void {
+    const handle=preview.voice.scheduleDrumNote(hit.midi,hit.velocity,at);
+    const actualAt=handle?.at??at;
+    preview.scheduled.push({tick:hit.tick,midi:hit.midi,velocity:hit.velocity,at:actualAt,handle});
+    this.dispatchObserver?.({trackId:preview.track.id,source:"drum-preview",
+      event:{type:"noteOn",tick:hit.tick,midi:hit.midi,velocity:hit.velocity},audioTime:actualAt});
+  }
+
   private stepDrumPreview(now: number): void {
     const preview = this.drumPreview;
     if (!preview) return;
+    preview.scheduled=preview.scheduled.filter(h=>h.at>now);
     const tick = this.getDrumPreviewTick(now);
     if ((tick - preview.cursorTick) * this.secondsPerTick(this.bpm) > SCHEDULER_STALL_THRESHOLD_SEC) {
       preview.sequence.reset();
@@ -1159,9 +1531,7 @@ export class SY1StudioEngine {
     const anchor = Math.max(now, preview.anchorTime);
     preview.sequence.drain(preview.track, start, end, this.bpm, hit => {
       const at = anchor + (hit.tick - tick) * this.secondsPerTick(this.bpm);
-      preview.voice.noteOn(hit.midi, hit.velocity, at);
-      this.dispatchObserver?.({ trackId: preview.track.id, source: "drum-preview",
-        event: { type: "noteOn", tick: hit.tick, midi: hit.midi, velocity: hit.velocity }, audioTime: at });
+      this.dispatchPreviewHit(preview,hit,at);
     });
     preview.cursorTick = end;
   }
@@ -1178,7 +1548,10 @@ export class SY1StudioEngine {
     return start;
   }
 
-  isLiveDrumEnabled(id: string): boolean { return this.liveDrums.has(id); }
+  isLiveDrumEnabled(id: string): boolean {
+    if(!this.nativeSession)return this.liveDrums.has(id);
+    const t=this.getTrack(id);return this.liveDrums.has(id)&&!!t?.isDrumTrack()&&!t.events.length&&!t.getRegions(this.getTotalTicks()).length;
+  }
 
   /** Enable an explicit live pattern source; never overwrite or mask an existing clip. */
   setLiveDrumEnabled(id: string, enabled: boolean): void {
@@ -1192,6 +1565,88 @@ export class SY1StudioEngine {
     this.notify();
   }
 
+  /** Eligible finite drum arrangements retain the exact existing synthesis,
+   * randomization, effects and native start times. No rendered samples/cache.
+   * The bounded native queue survives short UI stalls, but is not an
+   * unbounded audio-thread drum synthesizer. Dense scores fall back safely. */
+  private canBufferFiniteDrum(track:SY1TrackEngine,period=0):boolean {
+    if(!track.isDrumTrack()||!track.isAudioAttached()||!track.events.length||this.liveDrums.has(track.id))return false;
+    track.ensureEventsSorted();
+    const span=DRUM_AHEAD_SEC*this.ticksPerSecond();
+    const hits:number[]=[];
+    for(const ev of track.events){
+      if(ev.type!=="noteOn"&&ev.type!=="noteOff")return false;
+      if(ev.type!=="noteOn")continue;
+      if(period&&ev.tick>=period)continue;
+      hits.push(ev.tick);
+    }
+    return hits.length>0&&maxDrumWindowHits(hits,span,period)<=DRUM_MAX_WINDOW_HITS;
+  }
+  private refillFiniteDrums(now:number):void {
+    if(!this.finiteDrumCursors.size)return;
+    const tps=this.ticksPerSecond(this.anchorBpm);
+    const secPerTick=1/tps;
+    const total=this.getTotalTicks();
+    for(const [id,state] of this.finiteDrumCursors){
+      const track=this.getTrack(id);
+      if(!track)continue;
+      const limit=state.period?Infinity:total;
+      const current=Math.min(limit,Math.max(0,(now-state.origin)*tps));
+      const end=Math.min(limit,Math.max(0,(now+DRUM_AHEAD_SEC-state.origin)*tps));
+      const visit=(from:number,to:number,emit:boolean)=>{
+        let cursor=from;
+        // A long blocked/suspended host must not scan arbitrarily many cycles.
+        if(state.period&&to-from>state.period*4){
+          const cycles=Math.floor((to-from)/state.period)-1;
+          if(!emit){
+            let count=0;
+            track.forEachEventInRange(0,state.period,ev=>{if(ev.type==="noteOn")count++;});
+            this.finiteDrumStats.missed+=cycles*count;
+            cursor+=cycles*state.period;
+          }
+        }
+        while(cursor<to){
+          const cycle=state.period?Math.floor(cursor/state.period)*state.period:0;
+          const stop=state.period?Math.min(to,cycle+state.period):to;
+          if(stop<=cursor)break;
+          track.forEachEventInRange(cursor-cycle,stop-cycle,ev=>{
+            if(ev.type!=="noteOn")return;
+            if(!emit){this.finiteDrumStats.missed++;return;}
+            const at=state.origin+(cycle+ev.tick)*secPerTick;
+            this.dispatchTransportDrum(track,ev,at);
+            this.finiteDrumStats.queued++;
+          });
+          cursor=stop;
+        }
+      };
+      if(state.tick<current){visit(state.tick,current,false);state.tick=current;}
+      if(state.tick>=limit||(state.tick-current)/tps>=DRUM_REFILL_SEC||end<=state.tick)continue;
+      visit(state.tick,end,true);state.tick=end;
+    }
+    this.finiteDrumStats.maxQueued=Math.max(this.finiteDrumStats.maxQueued,this.scheduledTransportDrums.length);
+  }
+
+  private dispatchTransportDrum(track:SY1TrackEngine,hit:{tick:number;midi:number;velocity:number},at:number,capture?:SY1StudioEngine['pendingDrumCapture'][number]):void {
+    const handle=track.audible?track.scheduleDrumNote(hit.midi,hit.velocity,at):undefined;
+    const actualAt=handle?.at??at;
+    if(capture)capture.at=actualAt;
+    this.scheduledTransportDrums.push({track,tick:hit.tick,midi:hit.midi,velocity:hit.velocity,at:actualAt,handle,capture});
+    this.dispatchObserver?.({trackId:track.id,event:{type:"noteOn",tick:hit.tick,midi:hit.midi,velocity:hit.velocity},audioTime:actualAt});
+  }
+  private cancelTransportDrums():void {
+    for(let i=this.scheduledTransportDrums.length-1;i>=0;i--)this.scheduledTransportDrums[i].handle?.cancel();
+    this.scheduledTransportDrums=[];
+  }
+  private retimeTransportDrums(now:number,anchor:number,ratio:number):void {
+    const redo:typeof this.scheduledTransportDrums=[];
+    for(let i=this.scheduledTransportDrums.length-1;i>=0;i--){
+      const h=this.scheduledTransportDrums[i];
+      if(h.at>now && (h.handle?h.handle.cancel():true))redo.push(h);
+    }
+    this.scheduledTransportDrums=[];
+    for(const h of redo.reverse())this.dispatchTransportDrum(h.track,h,anchor+(h.at-anchor)*ratio,h.capture);
+  }
+
   private flushDrumCapture(now: number, stopping = false): void {
     if (!this.pendingDrumCapture.length) return;
     const remaining: typeof this.pendingDrumCapture = [];
@@ -1203,33 +1658,38 @@ export class SY1StudioEngine {
       this.recordedDrumHits.add(key);
       const limit = this.loopEnabled && h.tick < this.getLoopEndTick() ? this.getLoopEndTick() : this.getTotalTicks();
       const duration = stopping ? Math.min(h.duration, Math.max(1,Math.round((now-h.at)*this.ticksPerSecond()))) : h.duration;
-      this.addRecordedEvent(h.track,{type:"noteOn",tick:h.tick,midi:h.midi,velocity:h.velocity},h.at);
-      this.addRecordedEvent(h.track,{type:"noteOff",tick:Math.min(limit,h.tick+duration),midi:h.midi},h.at);
+      const on:StudioMidiEvent={type:"noteOn",tick:h.tick,midi:h.midi,velocity:h.velocity};
+      const off:StudioMidiEvent={type:"noteOff",tick:Math.min(limit,h.tick+duration),midi:h.midi};
+      if(this.patternOverdub.has(h.track.id)){this.patternCapturedEvents.add(on);this.patternCapturedEvents.add(off);}
+      this.addRecordedEvent(h.track,on,h.at);
+      this.addRecordedEvent(h.track,off,h.at);
     }
     this.pendingDrumCapture = remaining;
   }
 
-  private scheduleSegment(startTick: number, endTick: number, segStartAudio: number, secPerTick: number): void {
+  private scheduleSegment(startTick: number, endTick: number, segStartAudio: number, secPerTick: number, onlyTracks?: ReadonlySet<string>): void {
     if (endTick <= startTick) return;
     const observer = this.dispatchObserver;
     const replacingArmed = this.recording && this.recordingMode === "replace";
     for (let ti = 0; ti < this.tracks.length; ti++) {
       const track = this.tracks[ti];
+      if (onlyTracks && !onlyTracks.has(track.id)) continue;
+      if(this.finiteScoreTracks.has(track.id)||this.finiteDrumCursors.has(track.id))continue;
       const sequence = this.liveDrums.get(track.id);
+      const overdub = this.recording ? this.patternOverdub.get(track.id) : undefined;
       if (sequence && track.isDrumTrack()) {
         // Live is an explicit source on an empty track. If a clip was added
         // during preview, restore normal arrangement playback instead of doubling.
         if (!this.recording && (track.events.length || track.getRegions(this.getTotalTicks()).length)) this.liveDrums.delete(track.id);
         else {
           sequence.drain(track, startTick, endTick, this.bpm, hit => {
+            if(overdub?.has(hit.tick+":"+hit.midi))return;
             const at = segStartAudio + (hit.tick - startTick) * secPerTick;
-            if (track.audible) track.noteOn(hit.midi, hit.velocity, at);
-            observer?.({trackId:track.id,event:{type:"noteOn",tick:hit.tick,midi:hit.midi,velocity:hit.velocity},audioTime:at});
-            // Queue each scheduled hit until its actual audio time. The capture
-            // gate at that time determines whether it belongs to the take.
-            this.pendingDrumCapture.push({track,...hit,at});
+            const capture={track,...hit,at};
+            this.dispatchTransportDrum(track,hit,at,capture);
+            this.pendingDrumCapture.push(capture);
           });
-          continue;
+          if(!overdub || replacingArmed)continue;
         }
       }
       if (track.events.length === 0) continue;
@@ -1239,6 +1699,7 @@ export class SY1StudioEngine {
       let openSet: Set<number> | undefined;
       const skipMutedNoteOn = !track.audible && !observer;
       track.forEachEventInRange(startTick, endTick, (ev) => {
+        if(overdub && this.patternCapturedEvents.has(ev))return;
         if (skipMutedNoteOn && ev.type === "noteOn") return;
         const at = segStartAudio + (ev.tick - startTick) * secPerTick;
         const capturedAt = this.performanceCaptureTimes.get(ev);
@@ -1253,6 +1714,10 @@ export class SY1StudioEngine {
           }
         }
         if (skipMutedNoteOn && ev.type === "noteOff" && !openSet.has(ev.midi)) return;
+        if(track.isDrumTrack() && ev.type==="noteOn"){
+          this.dispatchTransportDrum(track,ev,at);
+          return;
+        }
         this.dispatchEventToTrack(track, ev, at, openSet);
         if (observer) {
           observer({ trackId: track.id, event: ev, audioTime: at });
@@ -1287,8 +1752,9 @@ export class SY1StudioEngine {
     }
   }
 
-  private releasePlaybackNotes(at: number): void {
+  private releasePlaybackNotes(at: number, onlyTracks?: ReadonlySet<string>): void {
     for (const track of this.tracks) {
+      if (onlyTracks && !onlyTracks.has(track.id)) continue;
       if (this.playbackSustainDown.has(track.id)) {
         track.setSustainPedal(false, at);
         this.playbackSustainDown.delete(track.id);
@@ -1405,11 +1871,16 @@ export class SY1StudioEngine {
   }
 
   liveNoteOn(midi: number, velocity = 0.85, midiChannel = 0): void {
+    if(this.nativeSession){try{this.nativeSession.noteOn(midi,velocity);}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
     if (!this.clockNowOverride) this.prepareAudioSync();
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const vel = Math.max(1 / 127, Math.min(1, Number(velocity) || 0.85));
     const targets = this.resolveLiveTargets(midiChannel);
     if (targets.length === 0) return;
+    // Direct performance on a score track requires the original pitch/hold
+    // ownership semantics. Fall back before dispatching the live note.
+    const liveScoreIds=targets.filter(t=>this.finiteScoreTracks.has(t.id)).map(t=>t.id);
+    if(liveScoreIds.length)this.refreshRegionPlayback(liveScoreIds);
 
     let heldSet = this.liveHeldTracksByMidi.get(m);
     if (!heldSet) {
@@ -1440,6 +1911,7 @@ export class SY1StudioEngine {
   }
 
   liveNoteOff(midi: number, midiChannel = 0): void {
+    if(this.nativeSession){try{this.nativeSession.noteOff(midi);}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const heldSet = this.liveHeldTracksByMidi.get(m);
     const targets =
@@ -1465,6 +1937,7 @@ export class SY1StudioEngine {
   }
 
   livePitchBend(norm: number, midiChannel = 0): void {
+    if(this.nativeSession){try{this.nativeSession.bend(norm);}catch(e){this.nativeSession.error(e);}return;}
     const v = Math.max(-1, Math.min(1, Number(norm) || 0));
     const targets = this.resolveLiveTargets(midiChannel);
     const now = this.nowAudioTime();
@@ -1479,6 +1952,7 @@ export class SY1StudioEngine {
   }
 
   liveCC(cc: number, value: number, midiChannel = 0): void {
+    if(this.nativeSession){try{this.nativeSession.cc(cc,value);}catch(e){this.nativeSession.error(e);}return;}
     const targets = this.resolveLiveTargets(midiChannel);
     const now = this.nowAudioTime();
     this.finishRecordingLoopBoundary(now);
@@ -1505,6 +1979,7 @@ export class SY1StudioEngine {
   }
 
   isFocusedNoteSounding(midi: number): boolean {
+    if(this.nativeSession)return this.nativeSession.held(midi);
     return this.getFocusedTrack().isNoteSounding(midi);
   }
 
@@ -1533,12 +2008,15 @@ export class SY1StudioEngine {
       sink,
       chunks: [[], []],
       frames: 0,
-      bpm: this.bpm
+      bpm: this.bpm,
+      firstFrame:null,
+      startAt:null
     };
 
     this.liveRecWarning = "";
     node.port.onmessage = (e) => {
       const d = e.data;
+      if(d && Number.isFinite(d.start))rec.firstFrame=Math.round(d.start*ctx.sampleRate);
       if (d && d.l) {
         rec.chunks[0].push(d.l);
         rec.chunks[1].push(d.r);
@@ -1573,7 +2051,7 @@ export class SY1StudioEngine {
     return true;
   }
 
-  private stopLiveMixRecorder(): Promise<void> {
+  private stopLiveMixRecorder(endAt = this.nowAudioTime()): Promise<void> {
     const rec = this.recorder;
     if (!rec) return Promise.resolve();
     this.recorder = null;
@@ -1586,13 +2064,18 @@ export class SY1StudioEngine {
         try { rec.node.port.onmessage = null; } catch (e) {}
         try { this.masterBus?.tap.disconnect(rec.node); } catch (e) {}
         try { rec.node.disconnect(); rec.sink.disconnect(); } catch (e) {}
-        if (rec.frames > 0) {
-          const wav = encodeWav(rec.chunks, rec.frames, rec.ctx.sampleRate);
+        const rate=rec.ctx.sampleRate;
+        const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
+          ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),Math.round(endAt*rate))
+          : {chunks:[[],[]],frames:0,missingFrames:0};
+        if(trimmed.missingFrames>0)this.liveRecWarning='Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
+        if (trimmed.frames > 0) {
+          const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
           this.lastLiveTake = {
             wav,
             sampleRate: rec.ctx.sampleRate,
-            durationSec: rec.frames / rec.ctx.sampleRate,
-            frames: rec.frames,
+            durationSec: trimmed.frames / rate,
+            frames: trimmed.frames,
             bpm: rec.bpm,
             kind: "live",
             createdAt: Date.now()
@@ -1648,6 +2131,7 @@ export class SY1StudioEngine {
       id: this.projectId,
       name: this.projectName,
       savedAt: Date.now(),
+      ...(this.masterTrimDb!==0?{masterTrimDb:this.masterTrimDb}:{}),
       bpm: this.bpm,
       bars: this.bars,
       loopEnabled: this.loopEnabled,
@@ -1678,6 +2162,60 @@ export class SY1StudioEngine {
     };
   }
 
+  /** Serialize the real edited V12 arrangement for the prepared C++ bridge.
+   * This is a control-side snapshot, not a second audio engine. The existing
+   * WebView remains web-only until the native transport/recording contract is
+   * complete; never send a partial project or silently fall back to web audio.
+   * The current native endpoint consumes host PPQ, not the Studio loop clock.
+   */
+  exportNativePlayback() {
+    const project = this.exportProject();
+    return preparedPlayback(project, data => {
+      const track = this.getTrack(data.id);
+      if (!track) throw Error("Native Studio track disappeared");
+      const prepared=preparedTrack(data, track, project.bpm);
+      const macros: PreparedMacroBinding[] = data.id===project.focusedTrackId?STUDIO_MACRO_KEYS.flatMap<PreparedMacroBinding>(key=>{
+        const slot=getParamMacro(key),definition=SYNTH_PARAMS[key];
+        if(slot===undefined||!definition||!studioMacroSupported(key,engineKindForMachine(getStudioMachineDef(data.machineId))))return [];
+        if(definition.type){
+          const choices=PARAM_CHOICES[definition.type];
+          if(!choices||choices.length<2||!choices.includes(String(data.patch[key])))return [];
+          return [{slot,key,lo:0,hi:1,step:0,log:false,seed:paramNorm(key,data.patch[key]),choices:[...choices]}];
+        }
+        if(!Number.isFinite(data.patch[key]))return [];
+        const {min:lo,max:hi,step=0,curve}=definition;
+        const log=curve==="log";
+        if(typeof lo!=="number"||typeof hi!=="number"||!Number.isFinite(lo)||!Number.isFinite(hi)||
+          hi<=lo||!Number.isFinite(step)||step<0||(log&&lo<=0))throw Error(`Invalid native macro range: ${key}`);
+        const seed=Math.max(0,Math.min(1,paramNorm(key,data.patch[key])));
+        if(!Number.isFinite(seed))throw Error(`Invalid native macro seed: ${key}`);
+        return [{slot,key,seed,lo,hi,step,log,choices:[]}];
+      }):[];
+      return {...prepared,nativePatch:{...prepared.nativePatch,macros},livePattern:this.isLiveDrumEnabled(data.id)};
+    }, STUDIO_MAX_TRACKS);
+  }
+
+  /** Isolated prepared drum preview. The editable arrangement is never changed.
+   * A 12-step pattern repeats four times across three 4/4 bars (exact seam).
+   * Probability is baked for this preview snapshot, as for inserted MIDI. */
+  exportNativeDrumPreview(id:string) {
+    const project=this.exportProject(), track=this.getTrack(id), data=project.tracks.find(t=>t.id===id);
+    if(!track?.isDrumTrack()||!data)throw Error("Choose a drum track");
+    const bank=track.getTrackDrumBank(), pattern=drumPatternMidi(bank.patterns[bank.selected],track.patch,project.bpm);
+    const bars=pattern.length===3*STUDIO_PPQ?3:1;
+    const events=Array.from({length:bars*4*STUDIO_PPQ/pattern.length},(_,i)=>pattern.events.map(e=>({...e,tick:e.tick+i*pattern.length}))).flat();
+    const preview={...project,bars,loopEnabled:true,loopStartBar:1,loopEndBar:bars,focusedTrackId:id,
+      tracks:[{...data,events,regions:[],armed:false,mute:false,solo:false}]};
+    const payload=preparedPlayback(preview,t=>preparedTrack(t,track,preview.bpm),STUDIO_MAX_TRACKS);
+    return {...payload,transport:{format:"sy1-native-studio-transport",version:1,projectId:preview.id,beat:0,bpm:preview.bpm,playing:true,loopEnabled:true,loopStartBar:1,loopEndBar:bars}};
+  }
+
+  /** Mixer-only edits use the native mailbox; no voice/graph replacement. */
+  exportNativeMixer() {
+    return {format:"sy1-native-studio-mixer",version:1,projectId:this.projectId,masterTrimDb:this.getMasterTrimDb(),
+      tracks:this.getTracks().map(({id,volume,pan,mute,solo})=>({trackId:id,volume,pan,mute,solo}))};
+  }
+
   exportProjectJson(): string {
     return serializeStudioProject(this.exportProject());
   }
@@ -1701,6 +2239,7 @@ export class SY1StudioEngine {
       throw new Error("Stop recording before creating a new project.");
     }
     await this.stop();
+    this.liveDrums.clear();
     for (const old of this.tracks) {
       old.dispose();
     }
@@ -1708,13 +2247,14 @@ export class SY1StudioEngine {
     this.playbackSustainDown.clear();
     this.liveHeldTracksByMidi.clear();
     this.liveRecordedOpenNotes.clear();
-    this.lastLiveTake = null;
+    this.lastLiveTake = null;this.nativeLiveTake=null;
     this.liveRecWarning = "";
 
     let nextId = createProjectId();
     while (nextId === this.projectId) nextId = createProjectId();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(opts.name ?? "Untitled Project");
+    this.applyMasterTrim(0);
     const nextBpm = Math.max(40, Math.min(240, Math.round(opts.bpm ?? 110)));
     const nextBars = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(opts.bars ?? 8)));
     this.bpm = nextBpm;
@@ -1782,12 +2322,13 @@ export class SY1StudioEngine {
       throw new Error("Stop recording before switching projects.");
     }
     const check = validateStudioProject(raw);
-    if (!check.ok) {
+    if (check.ok === false) {
       throw new Error(check.error);
     }
     const proj = check.project;
 
     await this.stop();
+    this.liveDrums.clear();
     for (const old of this.tracks) {
       old.dispose();
     }
@@ -1795,11 +2336,12 @@ export class SY1StudioEngine {
     this.playbackSustainDown.clear();
     this.liveHeldTracksByMidi.clear();
     this.liveRecordedOpenNotes.clear();
-    this.lastLiveTake = null;
+    this.lastLiveTake = null;this.nativeLiveTake=null;
     this.liveRecWarning = "";
 
     this.projectId = proj.id;
     this.projectName = proj.name;
+    this.applyMasterTrim(normalizeMasterTrimDb(proj.masterTrimDb));
     this.bars = proj.bars;
     this.loopEnabled = proj.loopEnabled;
     this.loopStartBar = proj.loopStartBar;
@@ -1918,7 +2460,7 @@ export class SY1StudioEngine {
     const preRollSec = preRollFrames / sampleRate;
     const offline = new OfflineAudioContext(2, totalFrames + preRollFrames, sampleRate);
     const offlineMaster = useMasterBus
-      ? createStudioMasterBus(offline, { connectToDestination: true, unityOut: true })
+      ? createStudioMasterBus(offline, { connectToDestination: true, unityOut: true, trimDb: this.masterTrimDb })
       : null;
     const destination: AudioNode = offlineMaster ? offlineMaster.sum : offline.destination;
 
@@ -2062,6 +2604,7 @@ export class SY1StudioEngine {
     bars?: number;
     tailSec?: number;
   } = {}): Promise<StudioTake> {
+    if(this.nativeSession)throw Error("Native WAV bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));
     const tailSec = Math.max(0, options.tailSec ?? 0);
@@ -2100,6 +2643,7 @@ export class SY1StudioEngine {
     includeMuted?: boolean;
     onProgress?: (done: number, total: number, trackName: string) => void;
   } = {}): Promise<StudioStemTake[]> {
+    if(this.nativeSession)throw Error("Native stem bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));
     const tailSec = Math.max(0, options.tailSec ?? 0);
@@ -2164,7 +2708,7 @@ export class SY1StudioEngine {
   // ---------------------------------------------------------------- snapshot ---
   getTransportSnapshot(): StudioTransportSnapshot {
     const pos = this.getPlayheadPosition();
-    const liveFrames = this.recorder ? this.recorder.frames : 0;
+    const liveFrames = this.nativeAudioTake?.frames ?? this.recorder?.frames ?? 0;
 
     return {
       projectId: this.projectId,
@@ -2182,12 +2726,12 @@ export class SY1StudioEngine {
       currentBeat: pos.currentBeat,
       focusedTrackId: this.focusedTrackId,
       maxLiveSeconds: RECORDER_MAX_SECONDS,
-      liveRecSeconds: this.recorder ? liveFrames / this.recorder.ctx.sampleRate : 0,
-      liveRecBytes: liveFrames * STUDIO_LIVE_BYTES_PER_FRAME,
-      maxLiveBytes: this.maxLiveRamBytes,
+      liveRecSeconds: this.nativeAudioTake?.rate ? liveFrames / this.nativeAudioTake.rate : this.recorder ? liveFrames / this.recorder.ctx.sampleRate : 0,
+      liveRecBytes: liveFrames * (this.nativeAudioTake?6:STUDIO_LIVE_BYTES_PER_FRAME),
+      maxLiveBytes: this.nativeAudioTake?.rate?Math.min(0xffffffff-36,this.nativeAudioTake.rate*1800*6):this.maxLiveRamBytes,
       liveRecWarning: this.liveRecWarning,
-      hasLiveTake: !!this.lastLiveTake,
-      liveTakeDurationSec: this.lastLiveTake ? this.lastLiveTake.durationSec : 0,
+      hasLiveTake: !!(this.nativeLiveTake||this.lastLiveTake),
+      liveTakeDurationSec: this.nativeLiveTake?.durationSec??this.lastLiveTake?.durationSec??0,
       recordingMode: this.recordingMode
     };
   }
@@ -2199,6 +2743,7 @@ export class SY1StudioEngine {
   dispose(): void {
     this.metronome.dispose();
     void this.stop();
+    this.nativeSession?.dispose();
     if (this.unsubMasterVol) {
       this.unsubMasterVol();
       this.unsubMasterVol = null;
@@ -2225,4 +2770,9 @@ export function createStudioEngine(opts?: StudioEngineOptions): SY1StudioEngine 
 }
 
 /** Shared singleton for the web Studio UI (isolated from standalone SY-1 tempo/localStorage; never instantiated in AU/VST3 plugin mode). */
-export const studioEngine = new SY1StudioEngine({ isolatedTempo: true });
+// Prefer the audio-clock scheduler on eligible tracks. Keep the existing
+// fallback for unsupported transport, editing and recording configurations.
+export const studioEngine = new SY1StudioEngine({
+  isolatedTempo: true,
+  finiteScoreExperiment: import.meta.env?.VITE_STUDIO_STABILITY_CANDIDATE !== '0',
+});

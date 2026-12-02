@@ -12,6 +12,7 @@
 //    BEFORE subtracting neighbours, like JS does.
 //  - JS `x | 0` (truncation) -> static_cast<int>; Math.round(n) -> floor(n + 0.5).
 #pragma once
+#include "control_clock.hpp"
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -153,6 +154,11 @@ struct Voice {
   double aL1 = 0, aL2 = 0, aR1 = 0, aR2 = 0, bL1 = 0, bL2 = 0, bR1 = 0, bR2 = 0;
   Ladder ladL, ladR;                     // LADDER filter type (L/R)
   double xPrevL = 0, xPrevR = 0;          // its 2x-oversampling input memory
+  uint32_t continuousRng = 1;
+  bool firstCoefficients = true;
+  double cachedA1 = 0, cachedA2 = 0, cachedA3 = 0, cachedB1 = 0, cachedB2 = 0, cachedB3 = 0;
+  double pitchKey = NAN, pitchValue = 0, trackingKey = NAN, trackingValue = 0, cutoffKey = NAN, resonanceKey = NAN;
+  int filterKey = -1;
   double drift[2] = {}, driftFix[2] = {};  // analog drift per oscillator (-1..1)
 };
 
@@ -234,6 +240,9 @@ class Engine {
     s.id = id;
     s.order = ++counter;
     s.vel = vel < 0 ? 0 : vel > 1 ? 1 : vel;
+    s.firstCoefficients = true;
+    s.pitchKey=s.trackingKey=s.cutoffKey=s.resonanceKey=NAN;s.filterKey=-1;
+    s.continuousRng = xorshift(static_cast<uint32_t>(s.order) ^ 0x9e3779b9u) | 1u;
     s.delay = offset < 0 ? 0 : offset;
     s.relDelay = -1;
     s.relFast = 0;
@@ -285,9 +294,24 @@ class Engine {
   void allOff() { for (auto& v : voices) if (v.active) release(v, 0); }
 
   // Adds n samples into L (and R when not null).
-  void render(float* L, float* R, int n) {
-    const double blockA = 1 - std::exp(-n / (0.01 * sr));
-    for (Smooth* s : smooths()) s->step(blockA);
+  void render(float* L, float* R, int n) { renderSpan(L, R, n, 0, false); }
+
+  // Preserve the original control cadence without buffering audio.
+  int controlPhase() const noexcept { return controlClock_.phase(); }
+
+  void renderContinuous(float* L, float* R, int n) {
+    controlClock_.render(n, [&](int offset, int span, int phase) {
+      renderSpan(L + offset, R ? R + offset : nullptr, span, phase, true);
+    });
+  }
+
+  void renderSpan(float* L, float* R, int n, int phase, bool continuous) {
+    const bool tick = !continuous || phase == 0;
+    const bool endTick = !continuous || phase + n == ControlClock::framesPerTick;
+    if (tick) {
+      const double blockA = 1 - std::exp(-(continuous ? ControlClock::framesPerTick : n) / (0.01 * sr));
+      for (Smooth* s : smooths()) s->step(blockA);
+    }
     // Smoothing still advances during silence. No active voice means the
     // original voice loop cannot write output or advance any voice state.
     bool anyActive = false;
@@ -330,7 +354,7 @@ class Engine {
     const double velS = velSens.cur;
     const double aSv = aS.cur;
     const double maxFc = sr * 0.45;
-    const double invN = 1.0 / n;
+    const double invN = 1.0 / (continuous ? ControlClock::framesPerTick : n);
     const double invSr = 1 / sr;
     const int lt = lfoTarget, shape = lfoShape;
     const float* SINE = T.sine;
@@ -351,12 +375,19 @@ class Engine {
       if (!v.active) continue;
       const double peak = PEAK * (1 - velS + velS * v.vel);
       const double sus = std::fmax(0.0001, peak * aSv);
-      double g = 0, a1 = 0, a2 = 0, a3 = 0, b1 = 0, b2 = 0, b3 = 0;
+      double g = 0, a1 = continuous ? v.cachedA1 : 0, a2 = continuous ? v.cachedA2 : 0,
+             a3 = continuous ? v.cachedA3 : 0, b1 = continuous ? v.cachedB1 : 0,
+             b2 = continuous ? v.cachedB2 : 0, b3 = continuous ? v.cachedB3 : 0;
+      auto random = [&] {
+        if (!continuous) return nextNoise();
+        v.continuousRng = xorshift(v.continuousRng);
+        return v.continuousRng / 2147483648.0 - 1;
+      };
 
       double dr1 = 1, dr2 = 1;
       if (driftC > 0) {
-        for (int k = 0; k < 2; k++) {
-          double d = v.drift[k] + (nextInit() * 2 - 1) * 0.06;
+        if (tick) for (int k = 0; k < 2; k++) {
+          double d = v.drift[k] + (continuous ? random() : nextInit() * 2 - 1) * 0.06;
           d *= 0.996;
           v.drift[k] = d > 1 ? 1 : d < -1 ? -1 : d;
         }
@@ -365,23 +396,23 @@ class Engine {
       }
 
       const double fb = std::pow(2.0, std::fmax(v.lf, v.lfTarget)) * std::pow(2.0, (std::fmax(0.0, bendCents) + 60) / 1200);
-      for (int k = 0; k < N; k++) {
+      if (tick || v.firstCoefficients) for (int k = 0; k < N; k++) {
         v.tb1[k] = tableFor((fb * ratio1 * uRatio[k]) / sr);
         v.tb2[k] = tableFor((fb * ratio2 * uRatio[k]) / sr);
       }
 
-      double previousExponent = NAN, previousFrequency = 0;
-      double previousKeyExponent = NAN, previousKeyRatio = 0;
-      double previousCutoff = NAN;
+      double previousExponent = continuous?v.pitchKey:NAN, previousFrequency = continuous?v.pitchValue:0;
+      double previousKeyExponent = continuous?v.trackingKey:NAN, previousKeyRatio = continuous?v.trackingValue:0;
+      double previousCutoff = continuous&&v.filterKey==ft&&v.resonanceKey==rs?v.cutoffKey:NAN;
       for (int i = 0; i < n; i++) {
         if (v.delay > 0) { v.delay--; continue; }
         if (v.relDelay == 0) { release(v, v.relFast); v.relDelay = -1; }
         else if (v.relDelay > 0) v.relDelay--;
-        const double fr = i * invN;
+        const double fr = (i + phase) * invN;
 
         const double lfo = depth > 0 ? lfoValue(v, shape) : 0;
         v.lfoPh += lfoInc;
-        if (v.lfoPh >= 1) { v.lfoPh -= 1; v.lfoHold = nextNoise(); }
+        if (v.lfoPh >= 1) { v.lfoPh -= 1; v.lfoHold = random(); }
 
         if (v.lf != v.lfTarget) {
           v.lf += (v.lfTarget - v.lf) * v.glideC;
@@ -443,7 +474,7 @@ class Engine {
         if (subG > 0) c += sineAt(SINE, v.subPh) * subG;
         v.subPh += f0 * ratioSub * dr1 * invSr;
         if (v.subPh >= 1) v.subPh -= std::floor(v.subPh);
-        if (noiseG > 0) c += nextNoise() * noiseG;
+        if (noiseG > 0) c += random() * noiseG;
         xl = (xl + c) * 0.5;
         xr = (xr + c) * 0.5;
         if (fd > 0) {
@@ -457,7 +488,8 @@ class Engine {
         else v.fenv += (fSv - v.fenv) * fDecayC;
         v.t = t + invSr;
 
-        if ((i & 3) == 0) {
+        if (((i + phase) & 3) == 0 || (continuous && v.firstCoefficients)) {
+          v.firstCoefficients = false;
           double fc = base + (top - base) * v.fenv;
           if (lt == 1) fc *= std::pow(2.0, lfo * depth * 2);
           if (kt != 0) {
@@ -488,7 +520,7 @@ class Engine {
         double yl, yr;
         if (ft == 4) {  // LADDER: Tabriz transistor ladder, 2x oversampled, fed at 2x level
           const double inL = xl * 2, inR = xr * 2;
-#if defined(__SSE2__) && !defined(SY1_SCALAR_FILTERS)
+#if defined(SY1_STEREO_SIMD)
           tickStereo(v.ladL, v.ladR, dsp::Stereo(0.5) * (dsp::Stereo(v.xPrevL, v.xPrevR) + dsp::Stereo(inL, inR)));
           tickStereo(v.ladL, v.ladR, dsp::Stereo(inL, inR));
           v.xPrevL = inL; v.xPrevR = inR;
@@ -499,7 +531,7 @@ class Engine {
           yl = v.ladL.s4 * ladComp * 0.5;
           yr = v.ladR.s4 * ladComp * 0.5;
         } else {
-#if defined(__SSE2__) && !defined(SY1_SCALAR_FILTERS)
+#if defined(SY1_STEREO_SIMD)
           // Independent stereo lanes: preserve double precision and the exact
           // scalar operation order, while sharing each instruction across L/R.
           using dsp::Stereo;
@@ -562,6 +594,14 @@ class Engine {
         if (R) R[i] += yr * gain;
       }
 
+      if (continuous) {
+        v.pitchKey=previousExponent;v.pitchValue=previousFrequency;
+        v.trackingKey=previousKeyExponent;v.trackingValue=previousKeyRatio;
+        v.cutoffKey=previousCutoff;v.filterKey=ft;v.resonanceKey=rs;
+        v.cachedA1 = a1; v.cachedA2 = a2; v.cachedA3 = a3;
+        v.cachedB1 = b1; v.cachedB2 = b2; v.cachedB3 = b3;
+      }else{v.pitchKey=v.trackingKey=v.cutoffKey=v.resonanceKey=NAN;v.filterKey=-1;}
+      if (!endTick) continue;
       if (std::fabs(v.aL1) < 1e-20) v.aL1 = 0;
       if (std::fabs(v.aL2) < 1e-20) v.aL2 = 0;
       if (std::fabs(v.aR1) < 1e-20) v.aR1 = 0;
@@ -619,6 +659,7 @@ class Engine {
     }
   }
 
+  ControlClock controlClock_;
   double sr;
   const Tables& T;
   int counter = 0;

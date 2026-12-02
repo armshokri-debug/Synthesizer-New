@@ -1,3 +1,4 @@
+import {normalizeMasterTrimDb} from "./types";
 import { STUDIO_DRUM_BANK_KEY, normalizeTrackDrumBank } from "./track-drum-patterns";
 import { STUDIO_TUNING_KEY, normalizeStudioTuning } from "./track-tuning";
 /**
@@ -170,6 +171,15 @@ function validateMidiEvent(raw: unknown, idx: number, trackLabel: string): Studi
  * Strictly validate an untrusted project object before applying it to SY1StudioEngine.
  */
 export function validateStudioProject(raw: unknown): ProjectValidationResult {
+  return validateProjectWithTrackLimit(raw, STUDIO_MAX_TRACKS);
+}
+
+/** Opt-in scalable format validation; legacy playback still rejects >4 tracks. */
+export function validateScalableStudioProject(raw: unknown): ProjectValidationResult {
+  return validateProjectWithTrackLimit(raw, 100);
+}
+
+function validateProjectWithTrackLimit(raw: unknown, maxTracks: number): ProjectValidationResult {
   if (!isPlainObject(raw)) {
     return { ok: false, error: "Invalid project file: root must be a JSON object." };
   }
@@ -208,10 +218,10 @@ export function validateStudioProject(raw: unknown): ProjectValidationResult {
   if (!Array.isArray(raw.tracks)) {
     return { ok: false, error: "Invalid project file: tracks must be an array." };
   }
-  if (raw.tracks.length < 1 || raw.tracks.length > STUDIO_MAX_TRACKS) {
+  if (raw.tracks.length < 1 || raw.tracks.length > maxTracks) {
     return {
       ok: false,
-      error: `Invalid track count (${raw.tracks.length}): must be between 1 and ${STUDIO_MAX_TRACKS}.`
+      error: `Invalid track count (${raw.tracks.length}): must be between 1 and ${maxTracks}.`
     };
   }
 
@@ -394,6 +404,7 @@ export function validateStudioProject(raw: unknown): ProjectValidationResult {
       id,
       name: sanitizeProjectName(raw.name),
       savedAt,
+      ...(normalizeMasterTrimDb(raw.masterTrimDb)!==0?{masterTrimDb:normalizeMasterTrimDb(raw.masterTrimDb)}:{}),
       bpm: Math.round(bpm),
       bars,
       loopEnabled,
@@ -418,6 +429,12 @@ export function serializeStudioProject(project: StudioProjectData): string {
 }
 
 export function parseStudioProjectJson(text: string): ProjectValidationResult {
+  return parseProjectJson(text, validateStudioProject);
+}
+export function parseScalableStudioProjectJson(text: string): ProjectValidationResult {
+  return parseProjectJson(text, validateScalableStudioProject);
+}
+function parseProjectJson(text: string, validate: (raw: unknown) => ProjectValidationResult): ProjectValidationResult {
   if (typeof text !== "string" || text.trim().length === 0) {
     return { ok: false, error: "Project file is empty." };
   }
@@ -433,7 +450,7 @@ export function parseStudioProjectJson(text: string): ProjectValidationResult {
   } catch (err) {
     return { ok: false, error: "Corrupted project file: invalid JSON syntax." };
   }
-  return validateStudioProject(parsed);
+  return validate(parsed);
 }
 
 export function createProjectBlob(project: StudioProjectData): Blob {

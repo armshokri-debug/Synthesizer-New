@@ -1,0 +1,54 @@
+name: Shared engine candidate (no deployment)
+on:
+  workflow_dispatch:
+    inputs:
+      stress_seconds:
+        description: Native stress duration per case (30-1800 seconds)
+        default: '30'
+        required: true
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pinned dependencies
+        run: npm ci
+      - name: Install Emscripten
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+      - name: TypeScript and production build (no publish)
+        run: |
+          npm run lint
+          npm run build
+      - name: Candidate validation
+        shell: bash
+        env:
+          STRESS_SECONDS: ${{ inputs.stress_seconds }}
+        run: |
+          set -eo pipefail
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          set -u
+          [[ "$STRESS_SECONDS" =~ ^[0-9]{1,4}$ ]] && (( 10#$STRESS_SECONDS >= 30 && 10#$STRESS_SECONDS <= 1800 ))
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          mkdir -p "$RUNNER_TEMP/shared-evidence"
+          node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/shared-evidence/v12.json"
+          bash native/web/accept-candidate.sh "$RUNNER_TEMP/shared-evidence/v12.json" "$RUNNER_TEMP/shared-evidence/assets" "$STRESS_SECONDS" 2>&1 | tee "$RUNNER_TEMP/shared-evidence/validation.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shared-engine-validation-evidence
+          path: ${{ runner.temp }}/shared-evidence
+          if-no-files-found: warn
+          retention-days: 7

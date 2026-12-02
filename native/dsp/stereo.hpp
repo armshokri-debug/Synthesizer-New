@@ -1,6 +1,37 @@
 #pragma once
-// SSE2 is baseline on Intel Macs. Other platforms retain the scalar DSP.
-#if defined(__SSE2__) && !defined(SY1_SCALAR_FILTERS)
+// Independent double-precision stereo lanes. Scalar remains available for
+// parity testing and targets without SIMD.
+#if !defined(SY1_SCALAR_FILTERS) && defined(__wasm_simd128__)
+#define SY1_STEREO_SIMD 1
+#include <wasm_simd128.h>
+namespace sy1 { namespace dsp {
+struct Stereo {
+  v128_t v;
+  explicit Stereo(double a) : v(wasm_f64x2_splat(a)) {}
+  Stereo(double l, double r) : v(wasm_f64x2_make(l,r)) {}
+  explicit Stereo(v128_t a) : v(a) {}
+  void store(double& l, double& r) const {
+    l=wasm_f64x2_extract_lane(v,0); r=wasm_f64x2_extract_lane(v,1);
+  }
+};
+inline Stereo operator+(Stereo a, Stereo b) { return Stereo(wasm_f64x2_add(a.v,b.v)); }
+inline Stereo operator-(Stereo a, Stereo b) { return Stereo(wasm_f64x2_sub(a.v,b.v)); }
+inline Stereo operator*(Stereo a, Stereo b) { return Stereo(wasm_f64x2_mul(a.v,b.v)); }
+inline Stereo operator/(Stereo a, Stereo b) { return Stereo(wasm_f64x2_div(a.v,b.v)); }
+inline Stereo select(v128_t mask, Stereo yes, Stereo no) {
+  return Stereo(wasm_v128_bitselect(yes.v,no.v,mask));
+}
+inline Stereo tanh(Stereo x) {
+  const auto hi=wasm_f64x2_gt(x.v,Stereo(3).v);
+  const auto lo=wasm_f64x2_lt(x.v,Stereo(-3).v);
+  const auto bounded=select(wasm_v128_or(hi,lo),Stereo(0),x);
+  const auto x2=bounded*bounded;
+  const auto y=(bounded*(Stereo(27)+x2))/(Stereo(27)+Stereo(9)*x2);
+  return select(hi,Stereo(1),select(lo,Stereo(-1),y));
+}
+}}
+#elif defined(__SSE2__) && !defined(SY1_SCALAR_FILTERS)
+#define SY1_STEREO_SIMD 1
 #include <emmintrin.h>
 namespace sy1 { namespace dsp {
 struct Stereo {

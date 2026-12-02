@@ -3,6 +3,8 @@
 // ("sy1-strings") as a wa worklet node. Precision follows JS: doubles, the
 // string and excitation buffers and the output are float (Float32Array).
 #pragma once
+#include "control_clock.hpp"
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -28,7 +30,7 @@ inline double jsNumber(const std::string& v) {
 
 class StringsWorklet : public WorkletNode {
  public:
-  explicit StringsWorklet(wa::Context* c) : WorkletNode(c), voices_(kPool) {}
+  explicit StringsWorklet(wa::Context* c) : WorkletNode(c), voices_(kPool) { q_.reserve(kQueue); }
 
   void param(const std::string& key, double n) override { setParam(key, n, nullptr); }
   void param(const std::string& key, const std::string& v) override { setParam(key, jsNumber(v), &v); }
@@ -72,7 +74,9 @@ class StringsWorklet : public WorkletNode {
     int excW = 0;
     double excPos = 0, excLen = 0, excTotal = 0, excCombM = 8, excGain = 0, excLpCoef = 0.5, excLpState = 0;
     double rizSamples = 0;
-    bool rizAlt = false;
+    bool rizAlt = false, needsCourseUpdate = true;
+    double controlPeak = 0;
+    uint32_t noiseState = 0;
     double dcX = 0, dcY = 0, out = 1, relCoef = 0, relTau = 0.35, silentCount = 0;
     void clearBuffers() {
       std::fill(buf.begin(), buf.end(), 0.0f);
@@ -84,7 +88,10 @@ class StringsWorklet : public WorkletNode {
     void reset(int i, long o, double freqHz, double v, double d) {
       active = true; released = false; id = i; order = o; vel = v; delay = d;
       relDelay = -1; relFast = 0; lf = lfTarget = std::log2(freqHz); glideC = 1;
-      out = 1; relCoef = 0; rizAlt = false; silentCount = 0;
+      out = 1; relCoef = 0; rizAlt = false; silentCount = controlPeak = 0;
+      needsCourseUpdate = true;
+      noiseState = 0x12345678u ^ (static_cast<uint32_t>(o) * 0x9e3779b9u);
+      if (noiseState == 0) noiseState = 1;
       clearBuffers();
     }
   };
@@ -101,7 +108,7 @@ class StringsWorklet : public WorkletNode {
   std::vector<Ev> q_;
   double bL1_[3] = {}, bL2_[3] = {}, bR1_[3] = {}, bR2_[3] = {}, bA1_[3] = {}, bA2_[3] = {}, bA3_[3] = {}, bKq_[3] = {};
 
-  std::vector<Smooth*> smooths() {
+  std::array<Smooth*, 15> smooths() {
     return {&strHard_, &strPos_, &strDecay_, &strDamp_, &strBright_, &strStiff_, &strDetune_, &strBody_, &strTone_, &strBuzz_,
             &rizRate_, &velSens_, &bendRange_, &bend_, &modWheel_};
   }
@@ -130,12 +137,12 @@ class StringsWorklet : public WorkletNode {
     else if (key == "bendRange") bendRange_.target = n;
   }
 
-  double nextNoise() {
-    uint32_t x = rng_;
+  static double nextNoise(uint32_t& state) {
+    uint32_t x = state;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
-    rng_ = x;
+    state = x;
     return x / 2147483648.0 - 1;
   }
   void release(Voice& v, double fastTau) {
@@ -279,13 +286,53 @@ class StringsWorklet : public WorkletNode {
     deliverDeferred();
     out.channels = 2;
     out.zero();
-    float* Lo = out.ch[0];
-    float* Ro = out.ch[1];
-    const int n = wa::RQ;
+    renderSamples(out.ch[0], out.ch[1], wa::RQ);
+  }
+
+ public:
+  void nativeNoteOn(int id, int note, double cents, double velocity, double from, double glide) {
+    noteOn({1, ctx->currentTime(), id, static_cast<double>(note), cents, velocity, from, glide}, 0);
+  }
+
+  void nativeGlideTo(int id, int midi, double cents, double glide) {
+    if (auto* voice = find(id)) {
+      voice->lfTarget = std::log2(440 * std::pow(2.0, (midi - 69) / 12.0 + cents / 1200));
+      voice->glideC = glide > 0.004 ? 1 - std::exp(-1 / ((glide / 3) * ctx->sampleRate)) : 1;
+    }
+  }
+
+  void nativeNoteOff(int id, bool fast) {
+    if (auto* voice = find(id)) {
+      voice->relDelay = voice->delay;
+      voice->relFast = fast ? 0.005 : 0;
+    }
+  }
+
+  // The standalone backend supplies a host-sized span with the same DSP state.
+  void renderSamples(float* Lo, float* Ro, int n) {
     handleEvents(n);
+    renderSpan(Lo, Ro, n, 0, false);
+  }
+
+  // Keep the reference control cadence while rendering each host span immediately.
+  void renderContinuous(float* left, float* right, int frames) {
+    controlClock_.render(frames, [&](int offset, int span, int phase) {
+      renderSpan(left + offset, right + offset, span, phase, true);
+    });
+  }
+
+ private:
+  ControlClock controlClock_;
+
+  void renderSpan(float* Lo, float* Ro, int n, int phase, bool continuous) {
+    const int controlFrames = continuous ? ControlClock::framesPerTick : n;
+    const bool tick = !continuous || phase == 0;
+    const bool endTick = !continuous || phase + n == ControlClock::framesPerTick;
     const double sr = ctx->sampleRate;
-    const double blockA = 1 - std::exp(-n / (0.01 * sr));
-    for (Smooth* s : smooths()) s->step(blockA);
+    if (tick) {
+      const double blockA = 1 - std::exp(-controlFrames / (0.01 * sr));
+      for (Smooth* s : smooths()) s->step(blockA);
+    }
     const double bendCents = bend_.cur * bendRange_.cur * 100 + modWheel_.cur * 35;
     const double C = courses_;
     const double buzz = strBuzz_.cur, bodyMix = strBody_.cur;
@@ -296,9 +343,13 @@ class StringsWorklet : public WorkletNode {
     updateBodyFilters(sr);
     for (auto& v : voices_) {
       if (!v.active) continue;
-      updateVoiceCourses(v, bendCents);
+      if (tick || v.needsCourseUpdate) {
+        updateVoiceCourses(v, bendCents);
+        v.needsCourseUpdate = false;
+      }
       const int M = v.stiffStages;
-      double peakBlock = 0;
+      double peakBlock = tick ? 0 : v.controlPeak;
+      auto& noise = continuous ? v.noiseState : rng_;
       for (int i = 0; i < n; i++) {
         if (v.delay > 0) { v.delay--; continue; }
         if (v.relDelay == 0) {
@@ -309,7 +360,7 @@ class StringsWorklet : public WorkletNode {
         if (v.lf != v.lfTarget) {
           v.lf += (v.lfTarget - v.lf) * v.glideC;
           if (std::fabs(v.lfTarget - v.lf) < 1e-6) v.lf = v.lfTarget;
-          if ((i & 15) == 0) updateVoiceCourses(v, bendCents);
+          if (((i + phase) & 15) == 0) updateVoiceCourses(v, bendCents);
         }
         if (rizOn && !v.released) {
           v.rizSamples--;
@@ -326,10 +377,10 @@ class StringsWorklet : public WorkletNode {
             if (isHammer) {
               const double ph = v.excPos / v.excLen;
               const double a = 0.5 * (1 - std::cos(2 * kPi * ph));
-              raw = a + 0.22 * hard * nextNoise() * std::sin(kPi * ph);
+              raw = a + 0.22 * hard * nextNoise(noise) * std::sin(kPi * ph);
             } else {
               const double env = 1 - v.excPos / v.excLen;
-              raw = (nextNoise() * 0.85 + 0.3 * std::sin((kPi * v.excPos) / v.excLen)) * env;
+              raw = (nextNoise(noise) * 0.85 + 0.3 * std::sin((kPi * v.excPos) / v.excLen)) * env;
             }
           }
           v.excLpState += v.excLpCoef * (raw - v.excLpState);
@@ -387,6 +438,8 @@ class StringsWorklet : public WorkletNode {
         Lo[i] = static_cast<float>(Lo[i] + vl);
         Ro[i] = static_cast<float>(Ro[i] + vr);
       }
+      v.controlPeak = peakBlock;
+      if (!endTick) continue;
       for (int c = 0; c < C; c++) {
         if (std::fabs(v.apX1[c]) < 1e-20) v.apX1[c] = 0;
         if (std::fabs(v.apY1[c]) < 1e-20) v.apY1[c] = 0;
@@ -394,7 +447,7 @@ class StringsWorklet : public WorkletNode {
       }
       if (std::fabs(v.dcY) < 1e-20) v.dcY = 0;
       if (peakBlock < 2e-5 && v.excPos >= v.excTotal && (!rizOn || v.released)) {
-        v.silentCount += n;
+        v.silentCount += controlFrames;
         if (v.silentCount > sr * 0.15 || (v.released && v.out < 2e-5)) v.active = false;
       } else v.silentCount = 0;
     }
@@ -421,7 +474,7 @@ class StringsWorklet : public WorkletNode {
         Lo[i] = static_cast<float>(xl * dryG + sumL * wetG);
         Ro[i] = static_cast<float>(xr * dryG + sumR * wetG);
       }
-      for (int b = 0; b < 3; b++) {
+      if (endTick) for (int b = 0; b < 3; b++) {
         if (std::fabs(bL1_[b]) < 1e-20) bL1_[b] = 0;
         if (std::fabs(bL2_[b]) < 1e-20) bL2_[b] = 0;
         if (std::fabs(bR1_[b]) < 1e-20) bR1_[b] = 0;

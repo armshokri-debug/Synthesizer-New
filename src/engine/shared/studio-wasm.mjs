@@ -1,0 +1,117 @@
+// Experimental adapter shared by the browser worklet and the offline smoke test.
+// No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
+export function createStudioWasm(module, rate, project) {
+  const imports = {};
+  // A standalone module may import WASI process/error functions. Never fake a
+  // successful syscall or allow unknown imports to silently return zero.
+  for (const {module: namespace, name, kind} of WebAssembly.Module.imports(module)) {
+    if (kind !== 'function') throw Error(`Unsupported WASM import ${namespace}.${name}`);
+    const allowed = (namespace === 'wasi_snapshot_preview1' && ['proc_exit','fd_write','fd_close','fd_seek'].includes(name)) ||
+      (namespace === 'env' && name === 'emscripten_notify_memory_growth');
+    if (!allowed) throw Error(`Unsupported WASM import ${namespace}.${name}`);
+    (imports[namespace] ??= {})[name] = () => { throw Error(`Unexpected WASM syscall ${namespace}.${name}`); };
+  }
+  const e = new WebAssembly.Instance(module, imports).exports;
+  if (typeof e._initialize !== 'function') throw Error('Expected standalone reactor WASM');
+  e._initialize();
+  const check = (ok, name) => { if (!ok) throw Error(`Native Studio rejected ${name}`); };
+  check(e.sy1_web_init(rate), 'sample rate');
+  const memory = e.memory.buffer;
+  const bytes = new Uint8Array(memory);
+  function text(i, value) {
+    if (typeof value !== 'string' || value.includes('\0')) throw Error('Invalid native string');
+    // TextEncoder is not guaranteed to be exposed in AudioWorkletGlobalScope.
+    const encoded=encodeURIComponent(value); const p=e.sy1_web_text(i);let n=0;
+    for(let j=0;j<encoded.length;j++){
+      if(n>=255)throw Error('Native string too long');
+      if(encoded[j]==='%'){bytes[p+n++]=parseInt(encoded.slice(j+1,j+3),16);j+=2;}
+      else bytes[p+n++]=encoded.charCodeAt(j);
+    }
+    bytes[p+n]=0;return p;
+  }
+  const num = (v,lo,hi) => typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
+  const integer = (v,lo,hi) => num(v,lo,hi) && Number.isInteger(v);
+  const bool = v => typeof v==='boolean';
+  const mixValid=t=>t && num(t.volume,0,1)&&num(t.pan,-1,1)&&bool(t.mute)&&bool(t.solo);
+  if (project?.format!=='sy1-native-studio-playback'||project.version!==1||!Array.isArray(project.tracks)||!integer(project.tracks.length,1,100)||!integer(project.focusedTrackIndex,0,project.tracks.length-1)||!num(project.masterTrimDb,-24,0)) throw Error('Invalid prepared Studio project');
+  const ids = project.tracks.map(t=>t.trackId);
+  if (ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==ids.length) throw Error('Invalid track identity');
+  // Preflight the fixed memory budget before allocating a single track.
+  let liveCount=0, cachedBytes=0, cacheTempo=null;
+  for(const t of project.tracks){
+    const f=t.frozen;
+    if(!f){if(++liveCount>4)throw Error('At most four live DSP tracks; prepare a freeze cache first');continue;}
+    if(!mixValid(t)||t.midiChannel!==0||f.rate!==rate||!num(f.bpm,20,400)||
+      !(f.left instanceof Float32Array)||!(f.right instanceof Float32Array)||!f.left.length||f.left.length!==f.right.length||
+      (cacheTempo!==null&&cacheTempo!==f.bpm))throw Error('Invalid freeze cache');
+    cacheTempo=f.bpm;cachedBytes+=f.left.byteLength+f.right.byteLength;
+    if(cachedBytes>128*1024*1024)throw Error('Freeze cache exceeds fixed memory budget');
+  }
+  for (const t of project.tracks) {
+    if(t.frozen){
+      const f=t.frozen;
+      check(e.sy1_web_frozen_begin(f.left.length,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'freeze allocation');
+      new Float32Array(memory,e.sy1_web_frozen_left(),f.left.length).set(f.left);
+      new Float32Array(memory,e.sy1_web_frozen_right(),f.right.length).set(f.right);
+      check(e.sy1_web_frozen_commit(),'freeze PCM');continue;
+    }
+    const p=t.nativePatch;
+    if (!mixValid(t)||!integer(t.midiChannel,0,16)||!p?.patch||Array.isArray(p.patch)||typeof p.patch!=='object'||!Array.isArray(t.events)||t.events.length>100000||!Array.isArray(p.tuning)||p.tuning.length!==128) throw Error('Invalid track payload');
+    const program=e.sy1_web_program(text(0,p.machine),text(1,p.preset),text(2,p.drumModel??''));
+    check(e.sy1_web_track(program,t.volume,t.pan,+t.mute,+t.solo,t.midiChannel),'track');
+    for (const [key,value] of Object.entries(p.patch)) {
+      if (typeof value==='number') check(e.sy1_web_number(text(0,key),value),'numeric patch');
+      else if (typeof value==='string') check(e.sy1_web_choice(text(0,key),text(1,value)),'choice patch');
+    }
+    if (num(p.orbitRateHz,Number.MIN_VALUE,Number.MAX_VALUE)) check(e.sy1_web_number(text(0,'orbitRateHz'),p.orbitRateHz),'orbit rate');
+    for (let n=0;n<128;n++) check(e.sy1_web_tuning(n,p.tuning[n]),'tuning');
+    const path=p.vectorPath??[];
+    if(!Array.isArray(path)||path.length%2||path.length>8192) throw Error('Invalid vector path');
+    for(let i=0;i<path.length;i+=2) check(e.sy1_web_vector(path[i],path[i+1]),'vector path');
+    for(const event of t.events){
+      const {tick,type}=event; if(!integer(tick,0,512*4*480))throw Error('Invalid event tick');
+      let s,a,b;
+      if(type==='noteOn'||type==='noteOff'){
+        if(!integer(event.midi,0,127)||(type==='noteOn'&&!num(event.velocity,0,1)))throw Error('Invalid note');
+        s=type==='noteOn'?144:128;a=event.midi;b=type==='noteOn'?Math.max(1,Math.round(event.velocity*127)):0;
+      } else if(type==='cc'){
+        if(!integer(event.cc,0,127)||!num(event.value,0,127))throw Error('Invalid CC');s=176;a=event.cc;b=Math.round(event.value);
+      } else if(type==='pitchBend'){
+        if(!num(event.value,-1,1))throw Error('Invalid bend');const v=Math.min(16383,Math.round(8192+event.value*8192));s=224;a=v&127;b=v>>7;
+      } else throw Error('Unsupported timeline event');
+      check(e.sy1_web_event(tick,s,a,b),'timeline event');
+    }
+    check(e.sy1_web_commit_track(),'commit track');
+  }
+  check(e.sy1_web_ready(project.focusedTrackIndex,project.masterTrimDb),'focus/trim');
+  if(e.memory.buffer!==memory)throw Error('Unexpected WASM memory growth');
+  const l=new Float32Array(memory,e.sy1_web_left(),256), r=new Float32Array(memory,e.sy1_web_right(),256);
+  let focus=project.focusedTrackIndex;
+  const liveChannels=new Uint8Array(17),liveTracks=new Uint8Array(ids.length);
+  for(let i=0;i<ids.length;i++){const t=project.tracks[i];if(!t.frozen){liveTracks[i]=1;liveChannels[t.midiChannel]=1;}}
+  return {
+    dispose(){e.sy1_web_destroy();}, // disconnected control/worker only
+    canRouteLive(status,ui){
+      const channel=(status&15)+1;
+      if(ui)return !!liveTracks[focus];
+      return !!(liveChannels[channel]||liveTracks[focus]);
+    },
+    mixer(m) {
+      if(m?.format!=='sy1-native-studio-mixer'||m.version!==1||m.projectId!==project.editableProject?.id||!Array.isArray(m.tracks)||m.tracks.length!==ids.length||!num(m.masterTrimDb,-24,0)||!m.tracks.every((t,i)=>mixValid(t)&&t.trackId===ids[i]))return false;
+      const next=m.focusedTrackIndex??focus;if(!integer(next,0,ids.length-1))return false;
+      for(let i=0;i<ids.length;i++){const t=m.tracks[i];if(!e.sy1_web_mixer(i,t.volume,t.pan,+t.mute,+t.solo))return false;}
+      if(!e.sy1_web_apply_mixer(m.masterTrimDb,next))return false;focus=next;return true;
+    },
+    live(offset,status,a,b,ui){return !!e.sy1_web_live(offset,status,a,b,+ui);},
+    transport(beat,bpm,playing,loop=false,first=0,last=0){return !!e.sy1_web_transport(beat,bpm,+playing,+loop,first,last);},
+    renderClocked(left,right,start,n,panic){
+      if(!e.sy1_web_render_clocked(n,+panic))return false;
+      for(let i=0;i<n;i++){left[start+i]=l[i];right[start+i]=r[i];}return true;
+    },
+    render(left,right,start,n,position,bpm,playing,panic){
+      if(!e.sy1_web_render(n,position,bpm,+playing,+panic))return false;
+      // No temporary typed-array views inside render.
+      for(let i=0;i<n;i++){left[start+i]=l[i];right[start+i]=r[i];}return true;
+    }
+  };
+}

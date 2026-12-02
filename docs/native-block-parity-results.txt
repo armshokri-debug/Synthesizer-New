@@ -1,0 +1,11 @@
+BLOCK PARITY FAIL: synth 44100 Hz / 32 samples SNR 34.95 dB
+BLOCK PARITY FAIL: synth 44100 Hz / 64 samples SNR 36.21 dB
+BLOCK PARITY FAIL: synth 44100 Hz / 128 samples SNR 39.24 dB
+BLOCK PARITY FAIL: synth 44100 Hz / 256 samples SNR 35.50 dB
+BLOCK PARITY FAIL: synth 44100 Hz / 257 samples SNR 34.96 dB
+BLOCK PARITY FAIL: synth 48000 Hz / 32 samples SNR 34.27 dB
+BLOCK PARITY FAIL: synth 48000 Hz / 64 samples SNR 35.21 dB
+BLOCK PARITY FAIL: synth 48000 Hz / 128 samples SNR 35.75 dB
+BLOCK PARITY FAIL: synth 48000 Hz / 256 samples SNR 35.74 dB
+BLOCK PARITY FAIL: synth 48000 Hz / 257 samples SNR 35.65 dB
+PASS: event cursor equals explicit span processing for MIDI and control events at identical offsets

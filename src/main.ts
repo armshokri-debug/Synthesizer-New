@@ -1,3 +1,7 @@
+import { renderMasterKnob as projectMasterKnob } from "./ui/daw-panel";
+import { setLibraryOpen as closeProjectLibrary } from "./ui/library";
+import { setMachineBrowserOpen as closeProjectMachineBrowser } from "./ui/machine-browser";
+import { exportDrumMidi as exportProjectDrumMidi } from "./ui/drum-export";
 /**
  * SY-1 Main Entry Point
  */
@@ -7,6 +11,9 @@ import { getAnalogState } from "./engine/analog";
 import "./ui/skins.css";
 import "./ui/keyboard.css";
 import "./ui/studio.css";
+import "./ui/yazd-design.css";
+import "./ui/tehran-design.css";
+import "./ui/bushehr-design.css";
 import { installAudioUnlock } from "./engine/bus";
 import { DRUM_NOTES, DRUM_VOICES, stopDrums } from "./engine/drums";
 import { applySkin } from "./ui/skins";
@@ -16,6 +23,7 @@ import { SYNTH_PARAMS } from "./engine/params";
 import {
   allNotesOff,
   applySynthPreset,
+  downKeys,
   getMachine,
   getMachines,
   getSynthPatch,
@@ -46,6 +54,8 @@ import { applyEngineCall } from "./engine/calls";
 import { getParamMacro, paramNorm } from "./engine/cc-map";
 import { batchPluginVisuals } from "./ui/plugin-visuals";
 import { studioEngine } from "./studio/studio-engine";
+import { createNativeStudioControl, type NativeRecordingState } from "./studio/native-studio-control";
+import {createNativeStudioSession, type NativeStudioSession} from "./studio/native-studio-session";
 import { studioStorage } from "./studio/storage";
 import { getDrumLabelsForTrack, getStudioMachineDef } from "./studio/track-engine";
 import {
@@ -74,8 +84,79 @@ function initApp(): void {
   // Inside the AU/VST3 plugin: the plugin's engine makes the sound; this window mirrors
   // every engine call to it, and applies the calls the plugin sends back (DAW MIDI, tempo).
   const plugin = (window as any).__SY1_PLUGIN__;
+  const nativeCandidate=!!plugin&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+  let nativeSession:NativeStudioSession|null=null;
+  let restoreNativeProject: (()=>Promise<unknown>)|null=null;
   if (plugin) {
     document.documentElement.classList.add("is-plugin");
+    // Private, explicitly invoked integration API. The normal Studio button
+    // stays disabled in the plugin until native transport/recording is ready.
+    let nativeRequestId=0;
+    const nativePending=new Map<number,string>();
+    const sendNativeCommand = (name:string,args:unknown) => {
+      if(name==="nativeStudioSubscribe"||name==="nativeStudioAck")return plugin.send(name,args)===true;
+      if(nativePending.size>=128)return false;
+      const id=++nativeRequestId;
+      nativePending.set(id,name);
+      if(plugin.send(name,args,id)===true)return true;
+      nativePending.delete(id);return false;
+    };
+    const nativeControl = createNativeStudioControl(studioEngine,sendNativeCommand);
+    if(nativeCandidate){
+      nativeSession=createNativeStudioSession(studioEngine,nativeControl,(name,args)=>name==="nativeStudioPreview"?sendNativeCommand(name,args):plugin.send(name,args)===true,detail=>window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail})));
+      studioEngine.setNativeSession(nativeSession);
+      restoreNativeProject=async()=>{
+        const raw=(window as any).__SY1_NATIVE_STUDIO_PROJECT__;
+        if(raw)await nativeControl.restoreEditableProject(raw);
+        await new Promise<void>((resolve,reject)=>{
+          const onReady=()=>resolve();
+          window.addEventListener("sy1-studio-recording",onReady,{once:true});
+          try {nativeControl.subscribe();}
+          catch(error){window.removeEventListener("sy1-studio-recording",onReady);reject(error);}
+        });
+      };
+    }
+    window.addEventListener("sy1-studio-command",event=>{
+      const ack=(event as CustomEvent).detail;
+      if(!ack||typeof ack.requestId!=="number"||nativePending.get(ack.requestId)!==ack.name)return;
+      nativePending.delete(ack.requestId);
+      if(ack.ok!==true){
+        if(ack.name==="nativeStudioPreview")plugin.send("nativeStudioDeactivate",[]);
+        nativeControl.rejectCommand(ack.name);
+        if(ack.name!=="nativeStudioMixer"&&ack.name!=="nativeStudioEndTake")nativeSession?.reject();
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(ack.error||"Native Studio command rejected")}));
+      }
+      window.dispatchEvent(new CustomEvent("sy1-studio-command-result",{detail:ack}));
+    });
+    (window as any).SY1_NATIVE_STUDIO = {
+      ...nativeControl,
+      restoreSavedProject: () => nativeControl.restoreEditableProject((window as any).__SY1_NATIVE_STUDIO_PROJECT__)
+    };
+    let audioTake=0;
+    window.addEventListener("sy1-studio-recording", event => {
+      try {
+        const frame=(event as CustomEvent<NativeRecordingState>).detail;
+        nativeControl.observeRecording(frame);
+        const receipt=frame.receipt;
+        const wavTake=receipt?.take??frame.requestedTake;
+        if(wavTake&&(receipt?.recordAudio??frame.recordAudio)&&audioTake!==wavTake) {
+          audioTake=wavTake;
+          studioEngine.beginNativeAudioTake(wavTake);
+        }
+        if(receipt) {
+          const result=nativeControl.acceptReceipt(receipt);
+          if(result) {
+            if(result.error) window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:result.error}));
+            else nativeSession?.adoptRecordedGraph();
+            nativeSession?.audioFrame({completedTake:receipt.take,audioFile:receipt.audioFile});
+            window.dispatchEvent(new CustomEvent("sy1-studio-take-complete",{detail:result}));
+          }
+        }
+        nativeSession?.frame(frame);
+      } catch(error) {
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));
+      }
+    });
     plugin.onCall = (name: string, args: unknown[]) => applyEngineCall(name, args);
     plugin.onCalls = (calls: { name: string; args: string }[]) => batchPluginVisuals(() => {
       for (const c of calls) {
@@ -148,9 +229,10 @@ function initApp(): void {
     });
   }
 
-  // Web-only SY-1 Studio initialization (strictly disabled inside AU/VST3 plugin)
-  if (!plugin) {
-    let synthRecording: ReturnType<typeof initSynthRecording>;
+  // Original V12 panel; the native candidate is opt-in at build time, never a silent WebAudio fallback.
+  if (!plugin||nativeCandidate) {
+    let synthRecording: ReturnType<typeof initSynthRecording>|null=null;
+    let nativeRestoreDone=!nativeCandidate;
     let lastStudioKbSig = "";
     const studioKeyboardSig = () => {
       const ft = studioEngine.getFocusedTrack();
@@ -158,12 +240,16 @@ function initApp(): void {
     };
 
     const enterStudioMode = () => {
+      if(!nativeRestoreDone)return;
       // Standalone drum playback must not continue alongside the project.
-      stopDrums();
-      allNotesOff();
+      if(!nativeSession?.isCapturing()){
+        stopDrums();
+        allNotesOff();
+      }
       closeArpPanel();
       setOrientalOpen(false);
       studioEngine.setActive(true);
+      if(!studioEngine.isActive())return;
       studioEngine.setKeyHighlightListener(syncKeyboardHighlights);
       lastStudioKbSig = studioKeyboardSig();
       setKeyboardTarget({
@@ -173,7 +259,13 @@ function initApp(): void {
         setModWheel: (n) => studioEngine.liveModWheel(n),
         prepareAudio: () => { studioEngine.prepareAudioSync(); },
         isNoteSounding: (m) => studioEngine.isFocusedNoteSounding(m),
-        releasePhysical: () => studioEngine.allNotesOff(),
+        releasePhysical: () => {
+          if (!nativeSession) { studioEngine.allNotesOff(); return; }
+          downKeys.clear();
+          try { nativeSession.releasePhysical(); }
+          catch (error) { nativeSession.error(error); }
+          syncKeyboardHighlights();
+        },
         getHold: () => studioEngine.getFocusedTrack().patch.hold === "on",
         toggleHold: () => {
           const ft = studioEngine.getFocusedTrack();
@@ -217,21 +309,23 @@ function initApp(): void {
 
     const exitStudioMode = () => {
       studioEngine.setActive(false);
+      if(studioEngine.isActive())return;
       studioEngine.setKeyHighlightListener(null);
       lastStudioKbSig = "";
-      setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording.captureController(cmd,d1,d2,ch));
+      setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording?.captureController(cmd,d1,d2,ch)??false);
       setKeyboardTarget(null);
       hideStudioPanel();
+      applySkin(getMachine().skin);
       renderPanel();
       syncArpButton();
       fitPanel();
     };
 
-    initStudioPanel({ onClose: exitStudioMode });
+    initStudioPanel({onClose:exitStudioMode,instrumentHeader:()=>({output:projectMasterKnob(),connections:""}),closeInstrumentMenus:()=>{closeProjectLibrary(false);closeProjectMachineBrowser(false);},exportInstrumentPattern:()=>exportProjectDrumMidi(false)});
     setStudioOpenHandler(enterStudioMode);
-    const readyHydrate = hydrateStudioFromStorage();
-    synthRecording = initSynthRecording(studioEngine, { ready: readyHydrate, openStudio: enterStudioMode, autosave: scheduleAutosave, save: saveStudioProjectNow });
-    setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording.captureController(cmd,d1,d2,ch));
+    const readyHydrate = nativeCandidate ? (restoreNativeProject?.()??Promise.resolve()).then(()=>{nativeRestoreDone=true;return true;}).catch(error=>{window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));return false;}) : hydrateStudioFromStorage();
+    if(!nativeCandidate)synthRecording = initSynthRecording(studioEngine, { ready: readyHydrate, openStudio: enterStudioMode, autosave: scheduleAutosave, save: saveStudioProjectNow });
+    setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording?.captureController(cmd,d1,d2,ch)??false);
     studioEngine.onChange(() => {
       if (studioEngine.isActive()) {
         const sig = studioKeyboardSig();

@@ -118,7 +118,7 @@ function bindPanelEvents(): void {
       const reader = new FileReader();
       reader.onload = (e) => {
         const res = parseScalaScl(String(e.target?.result || ""));
-        if (res.ok) {
+        if (res.ok === true) {
           applyCustom(res.offsets);
           sclStatusMsg = `Loaded: ${res.description || file.name}`;
           sclStatusIsError = false;

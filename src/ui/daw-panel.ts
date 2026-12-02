@@ -383,8 +383,31 @@ export function setDawSheetOpen(v: boolean): void {
   }
 }
 
+type KeyboardRecordingState = {supported:boolean;available:boolean;enabled:boolean;port:string;channel:number;error:string};
+function keyboardRecordingState():KeyboardRecordingState|undefined {
+  return (window as any).__SY1_KEYBOARD_RECORDING__;
+}
+function keyboardRecordMessage(state:KeyboardRecordingState):string {
+  if(state.error)return state.error;
+  if(state.enabled)return `${state.port} · Ch ${state.channel}. Arm only this Live track. Turn off to play locally.`;
+  return 'Same-track keyboard recording: enable the SY1 Record IAC bus and Track input in Live first.';
+}
+export function renderKeyboardRecordControl():string {
+  const state=keyboardRecordingState();
+  if(!state?.supported)return '';
+  return `<div class="conn-pop-row"><button type="button" class="synth-midi-btn conn-daw-btn-key${state.enabled?' active':''}" data-daw="keyboard-recording" aria-pressed="${state.enabled}"${!state.available&&!state.enabled?' disabled':''}>KEY REC ${state.enabled?'ON':'OFF'}</button></div><div class="synth-midi-msg" id="keyboard-record-status" role="status" aria-live="polite">${escapeHtml(keyboardRecordMessage(state))}</div>`;
+}
+function updateKeyboardRecordControl():void {
+  const state=keyboardRecordingState();
+  if(!state)return;
+  const btn=document.querySelector<HTMLButtonElement>('[data-daw="keyboard-recording"]');
+  if(btn){btn.textContent=`KEY REC ${state.enabled?'ON':'OFF'}`;btn.classList.toggle('active',state.enabled);btn.setAttribute('aria-pressed',String(state.enabled));btn.disabled=!state.available&&!state.enabled;}
+  const status=document.getElementById('keyboard-record-status');
+  if(status)status.textContent=keyboardRecordMessage(state);
+}
 export function initDawPanel(): void {
   initMasterKnob();
+  window.addEventListener("sy1-keyboard-recording",updateKeyboardRecordControl);
   onDawChange(() => {
     if (sheetOpen) renderSheet();
   });
@@ -403,6 +426,12 @@ export function initDawPanel(): void {
         case "toast-close": toastOpen = false; renderToast(); return;
         case "names": revealNames(); return;
         case "midi-on": enableMidiOut(); return;
+        case "keyboard-recording": {
+          const state=keyboardRecordingState();
+          const plugin=(window as any).__SY1_PLUGIN__;
+          if(state?.supported&&plugin)plugin.send("setKeyboardRecording",[!state.enabled]);
+          return;
+        }
         case "clock": {
           const on = !getFollowClock();
           setFollowClock(on);

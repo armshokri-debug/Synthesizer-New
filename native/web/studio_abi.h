@@ -1,0 +1,36 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+// v1: one renderer per isolated module instance. Setup and destruction must
+// never run in a connected real-time callback. All output storage is fixed.
+int sy1_web_init(double rate);
+void sy1_web_destroy(void);
+int sy1_web_program(const char* machine, const char* preset, const char* drum);
+int sy1_web_track(int program, double volume, double pan, int mute, int solo, int channel);
+int sy1_web_number(const char* key, double value);
+int sy1_web_choice(const char* key, const char* value);
+int sy1_web_tuning(int note, double cents);
+int sy1_web_vector(double x, double y);
+int sy1_web_event(int tick, int status, int a, int b);
+int sy1_web_commit_track(void);
+// Frozen audio is pre-fader, fixed rate/tempo, rendered on a non-audio thread.
+// Pointers valid only until commit/destroy. No allocation after ready.
+int sy1_web_frozen_begin(int frames, double bpm, double volume, double pan, int mute, int solo);
+float* sy1_web_frozen_left(void);
+float* sy1_web_frozen_right(void);
+int sy1_web_frozen_commit(void);
+int sy1_web_ready(int focus, double trim_db);
+int sy1_web_mixer(int index, double volume, double pan, int mute, int solo);
+int sy1_web_apply_mixer(double trim_db, int focus);
+int sy1_web_live(int offset, int status, int a, int b, int ui);
+int sy1_web_render(int frames, double position, double bpm, int playing, int panic);
+int sy1_web_transport(double beat, double bpm, int playing, int loop, double first, double last);
+int sy1_web_render_clocked(int frames, int panic);
+const float* sy1_web_left(void);
+const float* sy1_web_right(void);
+char* sy1_web_text(int index);
+#ifdef __cplusplus
+}
+#endif

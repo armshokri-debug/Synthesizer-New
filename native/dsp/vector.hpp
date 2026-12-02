@@ -4,6 +4,7 @@
 // drawn path and the output buffer are float (Float32Array), and voices add into
 // the output one at a time.
 #pragma once
+#include "control_clock.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -119,7 +120,9 @@ class VectorWorklet : public WorkletNode {
     double svfIc1L = 0, svfIc2L = 0, svfIc1R = 0, svfIc2R = 0;
     double ampEnv = 0, fltEnv = 0;
     int ampStage = 0, fltStage = 0;
-    double silent = 0;
+    double silent = 0, controlPeak = 0;
+    double a1 = 0, a2 = 0, a3 = 0;
+    uint32_t noiseState = 0;
     void start(int i, long o, double hz, double v, double m, int d, double seed) {
       active = true; released = false; id = i; order = o; vel = v; midi = m; delay = d;
       relDelay = -1; relFast = 0; lf = std::log2(hz); lfTarget = lf; glideC = 1;
@@ -132,7 +135,9 @@ class VectorWorklet : public WorkletNode {
       phD = std::fmod(s0 + 0.23, 1.0);
       f1Ic1 = f1Ic2 = f2Ic1 = f2Ic2 = 0;
       svfIc1L = svfIc2L = svfIc1R = svfIc2R = 0;
-      ampEnv = 0; ampStage = 0; fltEnv = 0; fltStage = 0; silent = 0;
+      ampEnv = 0; ampStage = 0; fltEnv = 0; fltStage = 0; silent = controlPeak = 0;
+      a1 = a2 = a3 = 0;
+      noiseState = 0x12345678u + static_cast<uint32_t>(o) * 0x9e3779b9u;
     }
   };
 
@@ -290,48 +295,88 @@ class VectorWorklet : public WorkletNode {
     deliverDeferred();
     out.channels = 2;
     out.zero();
-    float* L = out.ch[0];
-    float* R = out.ch[1];
-    const int n = wa::RQ;
-    handleEvents(n);
-    const double sr = ctx->sampleRate;
-    const double sm = 1 - std::exp(-n / (0.015 * sr));
-    vecX_.step(sm); vecY_.step(sm); orbitSize_.step(sm);
-    vecAPw_.step(sm); vecALevel_.step(sm); vecBIndex_.step(sm); vecBLevel_.step(sm);
-    vecCPos_.step(sm); vecCLevel_.step(sm); vecDVowel_.step(sm); vecDLevel_.step(sm);
-    cutoff_.step(sm); res_.step(sm); envAmt_.step(sm); bend_.step(sm); modWheel_.step(sm);
+    renderSamples(out.ch[0], out.ch[1], wa::RQ);
+  }
 
-    // orbit on the audio clock
-    const double effSize = std::min(1.0, orbitSize_.cur + modWheel_.cur);
-    double tx = vecX_.cur, ty = vecY_.cur;
-    if (orbitMode_ > 0) {
-      orbitPhase_ = std::fmod(orbitPhase_ + (orbitRateHz_ * n) / sr, 1.0);
-      const double p = orbitPhase_;
-      if (orbitMode_ == 1) {
-        const double ang = 2 * kPi * p;
-        tx = clamp(tx + std::cos(ang) * 0.42 * effSize, 0, 1);
-        ty = clamp(ty + std::sin(ang) * 0.42 * effSize, 0, 1);
-      } else if (orbitMode_ == 2) {
-        const double ang = 2 * kPi * p;
-        tx = clamp(tx + std::sin(ang) * 0.44 * effSize, 0, 1);
-        ty = clamp(ty + std::sin(2 * ang) * 0.36 * effSize, 0, 1);
-      } else if (orbitMode_ == 3 && drawnLen_ >= 2) {
-        const double pos = p * drawnLen_;
-        const int i0 = toInt32(pos);
-        const int i1 = (i0 + 1) % drawnLen_;
-        const double fr = pos - i0;
-        const double px = static_cast<double>(drawnX_[i0]) + (static_cast<double>(drawnX_[i1]) - static_cast<double>(drawnX_[i0])) * fr;
-        const double py = static_cast<double>(drawnY_[i0]) + (static_cast<double>(drawnY_[i1]) - static_cast<double>(drawnY_[i0])) * fr;
-        const double cx = drawnCx_ + (vecX_.cur - 0.5);
-        const double cy = drawnCy_ + (vecY_.cur - 0.5);
-        tx = clamp(cx + (px - drawnCx_) * effSize, 0, 1);
-        ty = clamp(cy + (py - drawnCy_) * effSize, 0, 1);
-      }
+ public:
+  void nativeNoteOn(int id, int note, double cents, double velocity, double from, double glide) {
+    noteOn({1, ctx->currentTime(), id, static_cast<double>(note), cents, velocity, from, glide}, 0);
+  }
+
+  void nativeGlideTo(int id, int midi, double cents, double glide) {
+    if (auto* voice = find(id)) {
+      voice->lfTarget = std::log2(440 * std::pow(2.0, (midi - 69) / 12.0 + cents / 1200));
+      voice->glideC = glide > 0.004 ? 1 - std::exp(-1 / ((glide / 3) * ctx->sampleRate)) : 1;
     }
-    curX_.target = tx;
-    curY_.target = ty;
-    curX_.step(sm);
-    curY_.step(sm);
+  }
+
+  void nativeNoteOff(int id, bool fast) {
+    if (auto* voice = find(id)) {
+      voice->relDelay = voice->delay;
+      voice->relFast = fast ? 0.005 : 0;
+    }
+  }
+
+  // The standalone backend supplies a host-sized span with the same DSP state.
+  void renderSamples(float* L, float* R, int n) {
+    handleEvents(n);
+    renderSpan(L, R, n, 0, false);
+  }
+
+  // Keep the reference control cadence while rendering each host span immediately.
+  void renderContinuous(float* left, float* right, int frames) {
+    controlClock_.render(frames, [&](int offset, int span, int phase) {
+      renderSpan(left + offset, right + offset, span, phase, true);
+    });
+  }
+
+ private:
+  ControlClock controlClock_;
+
+  void renderSpan(float* L, float* R, int n, int phase, bool continuous) {
+    const int controlFrames = continuous ? ControlClock::framesPerTick : n;
+    const bool tick = !continuous || phase == 0;
+    const bool endTick = !continuous || phase + n == ControlClock::framesPerTick;
+    const double sr = ctx->sampleRate;
+    if (tick) {
+      const double sm = 1 - std::exp(-controlFrames / (0.015 * sr));
+      vecX_.step(sm); vecY_.step(sm); orbitSize_.step(sm);
+      vecAPw_.step(sm); vecALevel_.step(sm); vecBIndex_.step(sm); vecBLevel_.step(sm);
+      vecCPos_.step(sm); vecCLevel_.step(sm); vecDVowel_.step(sm); vecDLevel_.step(sm);
+      cutoff_.step(sm); res_.step(sm); envAmt_.step(sm); bend_.step(sm); modWheel_.step(sm);
+
+      // orbit on the audio clock
+      const double effSize = std::min(1.0, orbitSize_.cur + modWheel_.cur);
+      double tx = vecX_.cur, ty = vecY_.cur;
+      if (orbitMode_ > 0) {
+        orbitPhase_ = std::fmod(orbitPhase_ + (orbitRateHz_ * controlFrames) / sr, 1.0);
+        const double p = orbitPhase_;
+        if (orbitMode_ == 1) {
+          const double ang = 2 * kPi * p;
+          tx = clamp(tx + std::cos(ang) * 0.42 * effSize, 0, 1);
+          ty = clamp(ty + std::sin(ang) * 0.42 * effSize, 0, 1);
+        } else if (orbitMode_ == 2) {
+          const double ang = 2 * kPi * p;
+          tx = clamp(tx + std::sin(ang) * 0.44 * effSize, 0, 1);
+          ty = clamp(ty + std::sin(2 * ang) * 0.36 * effSize, 0, 1);
+        } else if (orbitMode_ == 3 && drawnLen_ >= 2) {
+          const double pos = p * drawnLen_;
+          const int i0 = toInt32(pos);
+          const int i1 = (i0 + 1) % drawnLen_;
+          const double fr = pos - i0;
+          const double px = static_cast<double>(drawnX_[i0]) + (static_cast<double>(drawnX_[i1]) - static_cast<double>(drawnX_[i0])) * fr;
+          const double py = static_cast<double>(drawnY_[i0]) + (static_cast<double>(drawnY_[i1]) - static_cast<double>(drawnY_[i0])) * fr;
+          const double cx = drawnCx_ + (vecX_.cur - 0.5);
+          const double cy = drawnCy_ + (vecY_.cur - 0.5);
+          tx = clamp(cx + (px - drawnCx_) * effSize, 0, 1);
+          ty = clamp(cy + (py - drawnCy_) * effSize, 0, 1);
+        }
+      }
+      curX_.target = tx;
+      curY_.target = ty;
+      curX_.step(sm);
+      curY_.step(sm);
+    }
 
     // equal-power bilinear corner weights
     const double x = curX_.cur, y = curY_.cur;
@@ -391,7 +436,9 @@ class VectorWorklet : public WorkletNode {
       const double velPeak = 0.25 * (1 - velSens_ + velSens_ * v.vel);
       const double keyScale = std::pow(2.0, -std::max(0.0, v.midi - 60) / 32);
       const double fmIndex = fmIdxBase * keyScale * (0.4 + 0.6 * v.vel);
-      double svfA1 = 0, svfA2 = 0, svfA3 = 0, peak = 0;
+      double svfA1 = tick ? 0 : v.a1, svfA2 = tick ? 0 : v.a2, svfA3 = tick ? 0 : v.a3;
+      double peak = tick ? 0 : v.controlPeak;
+      auto& noise = continuous ? v.noiseState : rng;
 
       for (int i = 0; i < n; i++) {
         if (i < v.delay) continue;
@@ -480,8 +527,8 @@ class VectorWorklet : public WorkletNode {
 
         // corner D: two formant band-passes on noise + glottal pulse
         double sigD = 0;
-        rng = rng * 1664525u + 1013904223u;
-        const double white = static_cast<double>(static_cast<int32_t>(rng) >> 16) / 32768;
+        noise = noise * 1664525u + 1013904223u;
+        const double white = static_cast<double>(static_cast<int32_t>(noise) >> 16) / 32768;
         double pd = v.phD;
         const double glottal = 2 * pd - 1 - polyBlep(pd, dt);
         pd += dt;
@@ -505,7 +552,7 @@ class VectorWorklet : public WorkletNode {
         const double inL = sigA * 1.08 + sigB * 0.92 + sigC * 1.06 + sigD * 0.94;
         const double inR = sigA * 0.92 + sigB * 1.08 + sigC * 0.94 + sigD * 1.06;
 
-        if ((i & 3) == 0 || svfA1 == 0) {
+        if (((i + phase) & 3) == 0 || svfA1 == 0) {
           const double cutHz = std::max(40.0, std::min(sr * 0.44, baseCut * std::pow(2.0, fe * envOct)));
           const double g = std::tan((kPi * cutHz) / sr);
           svfA1 = 1 / (1 + g * (g + svfK));
@@ -539,10 +586,13 @@ class VectorWorklet : public WorkletNode {
         if (ay > peak) peak = ay;
       }
 
-      if (v.released && v.ampEnv < 1e-4) v.active = false;
-      else if (!v.released && peak < 1e-6) { v.silent += n; if (v.silent > sr * 2) v.active = false; }
-      else v.silent = 0;
+      v.a1 = svfA1; v.a2 = svfA2; v.a3 = svfA3;
+      v.controlPeak = peak;
       v.delay = 0;
+      if (!endTick) continue;
+      if (v.released && v.ampEnv < 1e-4) v.active = false;
+      else if (!v.released && peak < 1e-6) { v.silent += controlFrames; if (v.silent > sr * 2) v.active = false; }
+      else v.silent = 0;
     }
     rng_ = static_cast<int32_t>(rng);
   }

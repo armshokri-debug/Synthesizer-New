@@ -312,18 +312,10 @@ export function shiftOctave(d: number): void {
 }
 
 function keyAt(kbEl: HTMLElement, x: number, y: number): number | null {
-  // Geometry hit-test (black keys first, they sit on top); works during pointer capture
-  const blackKeys = Array.from(kbEl.querySelectorAll(".key.black")) as HTMLElement[];
-  const whiteKeys = Array.from(kbEl.querySelectorAll(".key:not(.black)")) as HTMLElement[];
-  const keys = blackKeys.concat(whiteKeys);
-
-  for (const k of keys) {
-    const r = k.getBoundingClientRect();
-    if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
-      return Number(k.dataset.midi);
-    }
-  }
-  return null;
+  // Browser hit testing still follows the physical pointer under pointer
+  // capture and respects the keys' existing stacking order.
+  const key = document.elementFromPoint(x, y)?.closest<HTMLElement>(".key[data-midi]");
+  return key && kbEl.contains(key) ? Number(key.dataset.midi) : null;
 }
 
 const KEYMAP: Record<string, number> = {
@@ -372,6 +364,14 @@ export function initKeyboardInteractions(): void {
 
   // Pointer tracking for mouse + touch multi-touch with glide
   const pointerNotes = new Map<number, number>(); // pointerId -> midi
+  const anotherOwner = (midi: number) => {
+    for (const note of pointerNotes.values()) if (note === midi) return true;
+    for (const note of downKeys.values()) if (note === midi) return true;
+    return false;
+  };
+  const releaseOwned = (midi: number) => {
+    if (isTargetDrums() || !anotherOwner(midi)) targetNoteOff(midi);
+  };
   const kbEl = document.getElementById("kb");
 
   if (kbEl) {
@@ -383,26 +383,28 @@ export function initKeyboardInteractions(): void {
       try {
         kbEl.setPointerCapture(e.pointerId);
       } catch (err) {}
+      const alreadyDown = !isTargetDrums() && anotherOwner(m);
       pointerNotes.set(e.pointerId, m);
-      targetNoteOn(m);
+      if (!alreadyDown) targetNoteOn(m);
     });
 
     kbEl.addEventListener("pointermove", (e) => {
       if (!pointerNotes.has(e.pointerId)) return;
       const m = keyAt(kbEl, e.clientX, e.clientY);
       const prev = pointerNotes.get(e.pointerId);
-      if (m != null && m !== prev) {
-        if (prev != null) targetNoteOff(prev);
-        pointerNotes.set(e.pointerId, m);
-        targetNoteOn(m);
-      }
+      if (m == null || m === prev) return;
+      pointerNotes.delete(e.pointerId);
+      if (prev != null) releaseOwned(prev);
+      const alreadyDown = !isTargetDrums() && anotherOwner(m);
+      pointerNotes.set(e.pointerId, m);
+      if (!alreadyDown) targetNoteOn(m);
     });
 
     const endPointer = (e: PointerEvent) => {
       const m = pointerNotes.get(e.pointerId);
       if (m != null) {
         pointerNotes.delete(e.pointerId);
-        targetNoteOff(m);
+        releaseOwned(m);
       }
     };
 
@@ -414,6 +416,7 @@ export function initKeyboardInteractions(): void {
   // Computer keyboard listener
   document.addEventListener("keydown", (e) => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    // Process only key events delivered to the WebView. Host-focused keys arrive as MIDI.
     const target = e.target as HTMLElement | null;
     if (target?.closest?.(".sk, .st-knob, input, textarea, select")) return;
 
@@ -437,8 +440,9 @@ export function initKeyboardInteractions(): void {
     }
     if (k in KEYMAP && !downKeys.has(k)) {
       const m = baseMidi + KEYMAP[k];
+      const alreadyDown = anotherOwner(m);
       downKeys.set(k, m);
-      targetNoteOn(m);
+      if (!alreadyDown) targetNoteOn(m);
     }
   });
 
@@ -446,24 +450,24 @@ export function initKeyboardInteractions(): void {
     const k = e.key.toLowerCase();
     if (downKeys.has(k)) {
       const midi = downKeys.get(k)!;
-      targetNoteOff(midi);
       downKeys.delete(k);
+      releaseOwned(midi);
     }
   });
 
-  // Blur and tab visibility handlers release only physically held keys
-  window.addEventListener("blur", () => {
-    pointerNotes.forEach((m) => targetNoteOff(m));
+  const releaseKeyboard = () => {
+    const notes = new Set(pointerNotes.values());
     pointerNotes.clear();
+    for (const note of notes) releaseOwned(note);
     if (externalTarget) externalTarget.releasePhysical();
-    else releasePhysicalNotes();
-  });
+    else if (Reflect.has(window, "__SY1_PLUGIN__")) {
+      const computerNotes = new Set(downKeys.values());
+      downKeys.clear();
+      for (const note of computerNotes) targetNoteOff(note);
+    } else releasePhysicalNotes();
+  };
+  window.addEventListener("blur", releaseKeyboard);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      pointerNotes.forEach((m) => targetNoteOff(m));
-      pointerNotes.clear();
-      if (externalTarget) externalTarget.releasePhysical();
-      else releasePhysicalNotes();
-    }
+    if (document.hidden) releaseKeyboard();
   });
 }

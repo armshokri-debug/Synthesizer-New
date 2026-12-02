@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {createKnobFrameBatch} from '../src/ui/knob-frame-batch';
+let id=0;const callbacks=new Map<number,()=>void>();const values:[string,number][]=[];
+const batch=createKnobFrameBatch(f=>{callbacks.set(++id,f);return id;},n=>{callbacks.delete(n);},(k,v)=>values.push([k,v]));
+for(let i=0;i<1000;i++)batch.push('cutoff',i);
+assert.equal(callbacks.size,1);assert.equal(values.length,0);
+const first=callbacks.get(id)!;callbacks.delete(id);first();assert.deepEqual(values,[['cutoff',999]]);
+batch.push('res',2);batch.push('res',3);batch.flush();assert.equal(callbacks.size,0);assert.deepEqual(values.at(-1),['res',3]);
+batch.push('cutoff',100);batch.push('res',4);batch.flush();assert.deepEqual(values.slice(-2),[['cutoff',100],['res',4]]);
+console.log('PASS: frame-batched human drag, final value flush and key ordering');
+// A long knob gesture must not recreate the preset label on every edit.
+const storage=new Map<string,string>();
+(globalThis as any).localStorage={getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,String(v)),removeItem:(k:string)=>storage.delete(k)};
+(globalThis as any).window={};
+(globalThis as any).document={querySelectorAll:()=>[],getElementById:()=>null,querySelector:()=>null};
+const {setMachine,applySynthPreset,setSynthParam,onPresetChange,onParamChange,getSynthPresetId}=await import('../src/engine/synth');
+setMachine('yazd');applySynthPreset('dawnGlass');assert.equal(getSynthPresetId(),'dawnGlass');
+let presetChanges=0,paramChanges=0;
+const unPreset=onPresetChange(()=>presetChanges++),unParam=onParamChange(key=>{if(key==='cutoff')paramChanges++;});
+for(let i=0;i<1000;i++)setSynthParam('cutoff',100+i);
+assert.equal(presetChanges,1);assert.equal(paramChanges,1000);assert.equal(getSynthPresetId(),'custom');
+unPreset();unParam();
+console.log('PASS: 1000 actual parameter changes preserve all edits and emit one custom-preset transition');

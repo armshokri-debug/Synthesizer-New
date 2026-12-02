@@ -7,18 +7,28 @@
 // Macs. See NOTICE.md.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace wa {
 
-constexpr int RQ = 128;  // render quantum
+inline constexpr int referenceQuantum = 128;
+#ifdef SY1_SHORT_RENDER_QUANTUM
+inline constexpr int RQ = 32;
+#else
+inline constexpr int RQ = referenceQuantum;
+#endif
+
+class PeriodicWave;
 
 struct Context {
   double sampleRate = 48000;
   size_t frame = 0;  // first frame of the quantum being rendered
+  std::array<std::shared_ptr<PeriodicWave>, 4> builtinWaves{};
   double currentTime() const { return frame / sampleRate; }
 };
 

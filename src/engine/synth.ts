@@ -230,7 +230,7 @@ function setSynthParam__impl(
         saveKitSoon();
         presetChangeListeners.forEach((cb) => cb(synthPresetId));
       }
-    } else {
+    } else if (synthPresetId !== "custom") {
       synthPresetId = "custom";
       presetChangeListeners.forEach((cb) => cb(synthPresetId));
     }
@@ -1031,8 +1031,10 @@ export function setSustainPedal(...args: Parameters<typeof setSustainPedal__impl
 }
 
 /** mirrored for the plugin (see mirror.ts) */
-export function noteOn(...args: Parameters<typeof noteOn__impl>): ReturnType<typeof noteOn__impl> {
-  return mirrorCall("noteOn", noteOn__impl, args);
+export function noteOn(midi: number, velocity = 1): ReturnType<typeof noteOn__impl> {
+  // Resolve the default before JSON serialization: undefined array entries
+  // become null, which a native numeric conversion treats as zero velocity.
+  return mirrorCall("noteOn", noteOn__impl, [midi, velocity]);
 }
 
 /** mirrored for the plugin (see mirror.ts) */
