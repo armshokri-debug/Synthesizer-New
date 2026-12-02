@@ -18,7 +18,8 @@ jobs:
           set -euo pipefail
           mkdir -p evidence "$RUNNER_TEMP/base"
           git archive 70f47d0f0fe108fd1f37c10cbf21e691cec5aa1c native | tar -x -C "$RUNNER_TEMP/base"
-          cp native/web/studio_scale_test.cpp "$RUNNER_TEMP/base/native/web/"
+          # Apply the same MIDI enum ABI compatibility fix on both sides, so only the mixer optimization differs.
+          cp native/web/studio_abi.cpp native/web/studio_scale_test.cpp "$RUNNER_TEMP/base/native/web/"
           for kind in before after; do
             root="$PWD"
             if [[ "$kind" == before ]]; then root="$RUNNER_TEMP/base"; fi

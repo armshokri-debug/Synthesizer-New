@@ -35,7 +35,7 @@ static Audio run(double rate,int block){
   rt=true;
   if(i==4096){StudioMixerState m;m.count=4;m.masterGain=std::pow(10.,-6./20.);for(int k=0;k<4;++k)m.tracks[k]={k==1?.2:.4+k*.1,-.3+k*.2,false,false};assert(sy1_web_mixer(1,.2,-.3+1*.2,0,0));assert(sy1_web_apply_mixer(-6,0));assert(reference.applyMixer(m));}
   StudioLiveEvent live[2];size_t count=0;
-  for(auto frame:{301,701})if(frame>=i&&frame<i+n){auto status=uint8_t(frame==301?0x91:0x81);assert(sy1_web_live(frame-i,status,65,frame==301?90:0,0));live[count++]={frame-i,{status,65,uint8_t(frame==301?90:0)},false};}
+  for(auto frame:{301,701})if(frame>=i&&frame<i+n){auto status=uint8_t(frame==301?0x91:0x81);assert(sy1_web_live(frame-i,status,65,frame==301?90:0,0));live[count++]={frame-i,{status,65,uint8_t(frame==301?90:0)},MidiOrigin::host};}
   assert(sy1_web_render(n,i*120/(rate*60),120,1,0));reference.render(b[0].data()+i,b[1].data()+i,n,i*120/(rate*60),120,true,live,count);
   std::copy_n(sy1_web_left(),n,a[0].data()+i);std::copy_n(sy1_web_right(),n,a[1].data()+i);rt=false;i+=n;
  }
@@ -64,7 +64,7 @@ static Audio clocked(double rate,int block){
   for(int j=0;j<n;++j)if(liveAt(i+j))assert(sy1_web_live(j,i+j==cycle+9?128:144,70,i+j==cycle+9?0:80,1));
   assert(sy1_web_render_clocked(n,0));std::copy_n(sy1_web_left(),n,a[0].data()+i);std::copy_n(sy1_web_right(),n,a[1].data()+i);
   for(int j=0;j<n;){const int phase=(i+j)%cycle;const int span=std::min(n-j,cycle-phase);StudioLiveEvent events[3];size_t count=0;
-   for(int k=0;k<span;++k)if(liveAt(i+j+k))events[count++]={k,{uint8_t(i+j+k==cycle+9?128:144),70,uint8_t(i+j+k==cycle+9?0:80)},true};
+   for(int k=0;k<span;++k)if(liveAt(i+j+k))events[count++]={k,{uint8_t(i+j+k==cycle+9?128:144),70,uint8_t(i+j+k==cycle+9?0:80)},MidiOrigin::keyboard};
    reference.render(b[0].data()+i+j,b[1].data()+i+j,span,phase*bpm/(rate*60),bpm,true,events,count,phase==0);j+=span;
   }
   rt=false;i+=n;
