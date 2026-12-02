@@ -40,4 +40,15 @@ try{
  return results;
  })()`),new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('Offline browser test timeout')),60000);})]);
  console.log('PASS: real WASM + Chromium AudioWorklet offline PCM equivalence',JSON.stringify(result));
-}finally{clearTimeout(watchdog);client?.close();proc.kill();server.close();await Promise.race([once(proc,'exit').catch(()=>{}),new Promise(r=>setTimeout(r,1000))]);rmSync(dir,{recursive:true,force:true});}
+}finally{
+ clearTimeout(watchdog);client?.close();server.close();
+ // Wait for Chromium to release its profile before removal. Preserve actual
+ // render/test errors; never turn a cleanup race into an audio result.
+ if(proc.exitCode===null&&proc.signalCode===null){
+  const exited=once(proc,'exit');
+  proc.kill();
+  await Promise.race([exited,new Promise(r=>setTimeout(r,2500))]);
+  if(proc.exitCode===null&&proc.signalCode===null){proc.kill('SIGKILL');await exited;}
+ }
+ rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+}
