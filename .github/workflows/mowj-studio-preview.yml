@@ -1,0 +1,61 @@
+name: MOWJ Studio preview
+on:
+  push:
+    branches: [dev/mowj-studio-ui]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: npm run lint
+      - run: bun test --preload ./tests/vite-worklet-preload.js tests
+      - run: npm run build
+      - name: Browser verification and real screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          export SY1_EVIDENCE_DIR="$RUNNER_TEMP/mowj-evidence"
+          npm run preview -- --host 127.0.0.1 --port 4178 > "$RUNNER_TEMP/mowj-preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4178/ >/dev/null
+          node scripts/mowj-studio-ui-verify.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mowj-studio-screenshots
+          path: ${{ runner.temp }}/mowj-evidence
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-studio-web
+          path: dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/dev/mowj-studio-ui'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

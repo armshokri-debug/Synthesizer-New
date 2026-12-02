@@ -3275,3 +3275,22 @@ html:not(.is-plugin) #sy1-studio :focus-visible{outline:2px solid #7be5d6;outlin
 @media(max-width:760px){html:not(.is-plugin) #sy1-studio{--st-hdr-w:155px;}html:not(.is-plugin) #sy1-studio .st-daw{padding:5px;gap:5px;}html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:42px;gap:8px;}html:not(.is-plugin) #sy1-studio .mw-logo{width:81px;padding-right:7px;}html:not(.is-plugin) #sy1-studio .mw-logo svg{width:54px;height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}html:not(.is-plugin) #sy1-studio .mw-logo small{font-size:6px;}html:not(.is-plugin) #sy1-studio .mw-nav{gap:2px;}html:not(.is-plugin) #sy1-studio .mw-nav .st-btn,html:not(.is-plugin) #sy1-studio .mw-nav-current{font-size:11px;letter-spacing:.03em;padding:0 6px;}html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}html:not(.is-plugin) #sy1-studio .st-track-ctl{padding:5px;}html:not(.is-plugin) #sy1-studio .st-topbar{padding:4px;gap:4px;}}
 @media(max-height:520px){html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:36px;}html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}html:not(.is-plugin) #sy1-studio .mw-logo svg{height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}}
 @media(pointer:coarse){html:not(.is-plugin) #sy1-studio .mw-nav button,html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn,html:not(.is-plugin) #sy1-studio .st-dock-tab{min-height:44px;}html:not(.is-plugin) #sy1-studio .st-mini-btn{min-height:32px;}}
+
+/* The exact lower decorative strip, cropped from the approved MOWJ reference.
+   It contains no controls; all controls above remain live DOM elements. */
+html:not(.is-plugin) #sy1-studio .mw-footer {height:clamp(23px,6.6vh,62px);margin-inline:-14px;background:#0b1925 url("./mowj-studio-footer.webp") center bottom / 100% 100% no-repeat;}
+html:not(.is-plugin) #sy1-studio .mw-footer>.mw-wave{display:none;}
+html:not(.is-plugin) #sy1-studio .mw-nav .mw-nav-current{color:#ffe2ae;border-bottom:2px solid #f1c98b;border-radius:0;text-shadow:0 0 16px #f2b96877;}
+html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn{min-height:38px;display:flex;align-items:center;gap:5px;padding:0 10px;text-transform:uppercase;font-size:12px;letter-spacing:.04em;}
+html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .mw-sound{color:#a1e2f6;border-color:#487e91;background:linear-gradient(#254e63,#122d3d);}
+html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .mw-midi{color:#a0e9d8;border-color:#468d83;background:linear-gradient(#24534f,#122e31);}
+html:not(.is-plugin) #sy1-studio .st-tb-right{flex-shrink:0;}
+html:not(.is-plugin) #sy1-studio .st-tb-right .st-save-state{white-space:nowrap;max-width:72px;overflow:hidden;text-overflow:ellipsis;}
+html:not(.is-plugin) #sy1-studio .st-track-mid{min-width:0;}
+html:not(.is-plugin) #sy1-studio .st-track-vol{min-width:25px;}
+@media(max-width:1450px){html:not(.is-plugin) #sy1-studio .mw-output{flex-basis:125px;min-width:70px;}html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn{padding-inline:7px;}html:not(.is-plugin) #sy1-studio .st-tb-right .st-save-state{display:none;}}
+@media(max-width:1250px){html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn span{display:none;}html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn{min-width:38px;justify-content:center;}}
+@media(max-width:1023px){html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts{display:none;}html:not(.is-plugin) #sy1-studio .st-tb-left{flex:1 1 0;}}
+@media(max-width:760px),(max-height:520px){html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}}
+@media(max-width:600px){html:not(.is-plugin) #sy1-studio .st-track-mid{flex-wrap:wrap;}html:not(.is-plugin) #sy1-studio .st-track-vol{flex:1 1 50px;}}
