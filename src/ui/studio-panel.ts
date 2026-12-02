@@ -755,7 +755,7 @@ function stIcon(name: keyof typeof STUDIO_ICONS): string {
 }
 
 export function renderStudioHtml(): string {
-  const mowjWeb = typeof document !== "undefined" && !document.documentElement.classList.contains("is-plugin");
+  const mowjWeb = typeof document !== "undefined" && !!document.documentElement?.classList && !document.documentElement.classList.contains("is-plugin");
   const tr = studioEngine.getTransportSnapshot();
   const tracks = studioEngine.getTracks();
   const focused = studioEngine.getFocusedTrack();
