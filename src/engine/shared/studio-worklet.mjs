@@ -11,7 +11,10 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     const setup = options.profileStartup ? [] : null;
     const mark = setup ? label=>setup.push({label,epochMs:Date.now(),frame:currentFrame}) : undefined;
     mark?.('constructor');
-    this.engine = createStudioWasm(options.module, sampleRate, options.project, mark, options.tables, options.liveBudget);
+    if(options.sharedMemory&&Atomics.compareExchange(options.sharedOwner,0,1,2)!==1)
+      throw Error('Shared Studio graph has no render ownership');
+    this.engine = createStudioWasm(options.module,sampleRate,options.project,mark,options.tables,
+      options.liveBudget,options.sharedMemory,!!options.sharedMemory);
     this.monitor = options.monitor ? new StudioOutputMonitor(sampleRate) : null;
     this.renderFrames = options.renderFrames ?? 0;
     this.remaining = this.renderFrames;
@@ -105,15 +108,16 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     } else if (message?.type === 'panic') {
       this.head = this.tail;
       this.panic = true;
-    } else if (message?.type === 'mixer') {
+    } else if (message?.type === 'mixer' || message?.type === 'parameter') {
       const frame = message.frame ?? currentFrame;
       const next = (this.mixerTail + 1) % this.mixerQueue.length;
       const previous = this.mixerQueue[(this.mixerTail + this.mixerQueue.length - 1) % this.mixerQueue.length];
-      const mixer = this.engine.prepareMixer(message.payload);
-      if (!mixer || !Number.isSafeInteger(frame) || frame < currentFrame || next === this.mixerHead ||
+      const isParameter=message.type==='parameter';
+      const change=isParameter?this.engine.prepareParameter(message.track,message.key,message.value):this.engine.prepareMixer(message.payload);
+      if (!change || !Number.isSafeInteger(frame) || frame < currentFrame || next === this.mixerHead ||
           (this.mixerTail !== this.mixerHead && previous.frame > frame))
-        return this.error('Invalid or late Studio mixer automation');
-      this.mixerQueue[this.mixerTail] = {frame, mixer, id:message.id};
+        return this.error('Invalid or late Studio automation');
+      this.mixerQueue[this.mixerTail] = {frame, change, isParameter, id:message.id};
       this.mixerTail = next;
     } else if (message?.type === 'midi') {
       const {id = -1, status, a, b, ui, track = -1} = message;
@@ -185,11 +189,13 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
           frame, beat:this.engine.beatAt(), cycle:this.engine.cycleAt(), playing:this.engine.playing()});
       }
       while (!this.failed && this.mixerHead !== this.mixerTail && this.mixerQueue[this.mixerHead].frame <= frame) {
-        const {mixer,id} = this.mixerQueue[this.mixerHead];
+        const {change,isParameter,id} = this.mixerQueue[this.mixerHead];
         this.mixerQueue[this.mixerHead] = undefined;
         this.mixerHead = (this.mixerHead + 1) % this.mixerQueue.length;
-        if (!this.engine.applyMixer(mixer)) { this.error('Invalid Studio mixer state'); break; }
-        if (id !== undefined) this.port.postMessage({type:'mixerApplied',id,frame});
+        if (!(isParameter?this.engine.applyParameter(change):this.engine.applyMixer(change))) {
+          this.error('Invalid Studio automation state');break;
+        }
+        if (id !== undefined) this.port.postMessage({type:isParameter?'parameterApplied':'mixerApplied',id,frame});
       }
       if (this.failed) break;
       let count = Math.min(256, length - start);

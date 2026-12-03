@@ -8,11 +8,20 @@ export function sharedStudioBase(base='./shared-studio/', documentURL=globalThis
   if(!url.pathname.endsWith('/'))url.pathname+='/';
   return url.href;
 }
-async function loadModule(base){
-  const response=await fetch(base+'studio.wasm');if(!response.ok)throw Error(`WASM fetch failed: ${response.status}`);
+async function loadModule(base,name='studio.wasm'){
+  const response=await fetch(base+name);if(!response.ok)throw Error(`WASM fetch failed: ${response.status}`);
   return WebAssembly.compile(await response.arrayBuffer());
 }
-async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false){
+async function loadSharedModules(base){
+  const modules=await Promise.all(['studio-shared-prepare.wasm','studio-shared-attach.wasm'].map(name=>loadModule(base,name)));
+  const stamps=modules.map(m=>WebAssembly.Module.customSections(m,'mowj.shared.v1'));
+  if(stamps.some(parts=>parts.length!==1||parts[0].byteLength!==33))throw Error('Missing Studio shared module identity');
+  const [prepare,attach]=stamps.map(parts=>new Uint8Array(parts[0]));
+  if(prepare[0]!==0||attach[0]!==1||!prepare.subarray(1).every((byte,index)=>byte===attach[index+1]))
+    throw Error('Studio shared module revisions do not match');
+  return modules;
+}
+async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');
   await context.audioWorklet.addModule(base+'studio-worklet.mjs');
@@ -21,11 +30,23 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   const initialTransport=playbackOptions.initialTransport;
   const bpm=project.tracks?.find(t=>t.frozen?.paged)?.frozen.bpm;
   const initialPages=pager?await pager.preparePosition(initialTransport??{beat:0,bpm,playing:false}):null;
+  const processorProject=pager?.processorProject??project;
+  const shared=prepareShared?await prepareShared(processorProject,initialPages?.freezePages??[]):null;
   if(!canPrepare())throw Error('AudioContext changed state during preparation');
+  // The attachment needs routing and page descriptors only. The Worker has
+  // already decoded events, instantiated instruments and copied resident PCM.
+  const renderProject=shared?{
+    focusedTrackIndex:processorProject.focusedTrackIndex,
+    editableProject:{id:processorProject.editableProject?.id},
+    tracks:processorProject.tracks.map(({trackId,midiChannel,frozen})=>({
+      trackId,midiChannel,frozen:frozen?{paged:frozen.paged,frames:frozen.frames,backing:frozen.backing}:undefined
+    }))
+  }:processorProject;
   const node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
     numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
-    processorOptions:{...playbackOptions,module,project:pager?.processorProject??project,
-      freezePages:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}
+    processorOptions:{...playbackOptions,module:shared?.module??module,project:renderProject,
+      sharedMemory:shared?.memory,sharedOwner:shared?.owner,
+      freezePages:shared?undefined:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}
   });
   // AudioWorklet initialization may require the context to resume; caller
   // must await ready before connecting output or issuing commands.
@@ -63,11 +84,14 @@ export async function prepareSharedStudioNode(context, project, base='./shared-s
 }
 // Scope cache to a single compiled DSP revision. No graph is auto-connected,
 // and no old node is implicitly replaced. Caller owns transport and disposal.
-export async function createScalableStudioSession(context,base='./shared-studio/',{allowRunning=false,prepareTables=true,measureCapacity=false}={}){
+export async function createScalableStudioSession(context,base='./shared-studio/',{
+  allowRunning=false,prepareTables=true,measureCapacity=false,sharedPreparation=false
+}={}){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
   const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
+  let sharedModules;
   let closed=false,busy=false,tables;
   let capacityKey='', measuredBudget=0;
   const candidates=new Map();
@@ -104,9 +128,17 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         }
         const result=await coordinator.prepare(project,rate,bpm,frames,worker.render,{...freezeOptions,maxLive:liveBudget});
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
-        if(prepareTables && !tables && result.report.live) tables=await worker.tables();
+        const isolated=sharedPreparation&&globalThis.crossOriginIsolated===true&&typeof SharedArrayBuffer==='function';
+        if(!isolated && prepareTables && !tables && result.report.live) tables=await worker.tables();
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
-        const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning);
+        const prepareShared=isolated?async(p,pages)=>{
+          sharedModules??=loadSharedModules(base);
+          const [initializer,attachment]=await sharedModules;
+          if(closed)throw Error('Scalable Studio preparation cancelled');
+          const prepared=await worker.prepareGraph(initializer,p,rate,liveBudget,pages);
+          return {...prepared,module:attachment};
+        }:undefined;
+        const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
         candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
         const liveIndices=new Map();

@@ -217,6 +217,13 @@ class StudioPlayback {
     return true;
   }
   bool setFocusedTrack(size_t index) noexcept { if(index>=count_)return false;focus_=index;return true; }
+  bool supportsNumericParameter(size_t track,std::string_view key) const noexcept {
+    return track<count_&&tracks_[track].engine&&
+      studioMacroSupported(key,tracks_[track].engine->studioMacroMask());
+  }
+  bool setNumericParameter(size_t track,std::string_view key,double value) noexcept {
+    return supportsNumericParameter(track,key)&&tracks_[track].engine->setLiveParameter(key,value);
+  }
   void setContinuityProject(std::shared_ptr<const std::string> project) {
     continuityProject_=std::move(project);
   }
@@ -231,6 +238,7 @@ class StudioPlayback {
     anchor_=old.anchor_;elapsed_=old.elapsed_;playing_=old.playing_;bpm_=old.bpm_;
     if(clickEnabled_&&old.clickEnabled_){clickAge_=old.clickAge_;clickAccent_=old.clickAccent_;}
     const double first=(localClock_.beat()-.5*bpm_/(rate_*60))*ppq;
+    std::array<bool,maxTracks> reused{};
     for(size_t i=0;i<count_;++i){
       auto& track=tracks_[i];
       const auto match=std::find_if(old.tracks_.begin(),old.tracks_.begin()+old.count_,[&](const auto& candidate){
@@ -241,16 +249,46 @@ class StudioPlayback {
       if(match==old.tracks_.begin()+old.count_){
         cursors_[i]=static_cast<size_t>(std::lower_bound(track.events.begin(),track.events.end(),first,
           [](const StudioEvent& event,double tick){return event.tick<tick;})-track.events.begin());
+        mixReady_[i]=true;
         continue;
       }
       const auto j=static_cast<size_t>(match-old.tracks_.begin());
+      reused[j]=true;
       track.engine.swap(match->engine);
       track.patternRunning=match->patternRunning;
       track.macroValues=match->macroValues;
       mixReady_[i]=old.mixReady_[j];mixCurrent_[i]=old.mixCurrent_[j];
       cursors_[i]=old.cursors_[j];
     }
+    size_t slots=0;
+    for(auto& tail:old.tails_)if(tail.remaining>0&&slots<tails_.size()){
+      auto& target=tails_[slots++];
+      target.engine.swap(tail.engine);
+      target.mix=tail.mix;target.elapsed=tail.elapsed;target.remaining=tail.remaining;
+      tail.remaining=0;
+    }
+    for(size_t j=0;j<old.count_&&slots<tails_.size();++j){
+      auto& track=old.tracks_[j];
+      if(reused[j]||!track.engine||!old.mixReady_[j]||old.mixCurrent_[j]==MixMatrix{})continue;
+      auto& target=tails_[slots++];
+      target.engine.swap(track.engine);
+      target.mix=old.mixCurrent_[j];target.elapsed=0;target.remaining=static_cast<int>(rate_*3);
+    }
     return true;
+  }
+  void mixRetiringEffects(float* left,float* right,int frames) noexcept {
+    const int fade=std::max(1,int(rate_*.012));
+    const int endFade=std::max(1,int(rate_*.1));
+    for(auto& tail:tails_)for(int start=0;start<frames&&tail.remaining>0;){
+      const auto count=std::min({frames-start,tail.remaining,scratchFrames});
+      tail.engine->renderRetiring(scratchL_.data(),scratchR_.data(),count,tail.elapsed,fade);
+      for(int i=0;i<count;++i){
+        const float gain=std::min(1.f,float(tail.remaining-i)/endFade);
+        left[start+i]+=gain*(tail.mix.ll*scratchL_[i]+tail.mix.lr*scratchR_[i]);
+        right[start+i]+=gain*(tail.mix.rl*scratchL_[i]+tail.mix.rr*scratchR_[i]);
+      }
+      tail.elapsed+=count;tail.remaining-=count;start+=count;
+    }
   }
   StudioMacroBlock::Bindings& focusedMacros() noexcept {return tracks_[focus_].macros;}
   StudioMacroBlock::Values& focusedMacroValues() noexcept {return tracks_[focus_].macroValues;}
@@ -472,6 +510,7 @@ class StudioPlayback {
        !acceptsTempo(bpm)||!localClock_.configure(beat,bpm,playing,loop,first,last,end))return false;
     countInFrames_=std::llround(countInBeats*rate_*60/bpm);countInElapsed_=0;
     clickEnabled_=metronome;clickVolume_=static_cast<float>(clickVolume);clickAge_=-1;
+    for(auto& tail:tails_)tail.remaining=0;
     localSampleFrame_=0;localEnabled_=true;return true;
   }
   bool beginTakeWhilePlaying(double bpm,bool loop,double first,double last,double end,
@@ -536,6 +575,7 @@ class StudioPlayback {
       const PatternCapture recording{capture,generation,take,localClock_.cycle(),armedMask,replace,localSampleFrame_+static_cast<uint64_t>(start)};
       render(left+start,right+start,n,localClock_.beat(),localClock_.bpm(),localClock_.playing(),
              live?live+begin:nullptr,cursor-begin,reset||(resetLive&&start==0),start,reset,&recording,automation);
+      mixRetiringEffects(left+start,right+start,n);
       if(audio&&take&&localClock_.playing())audio->push(take,left+start,right+start,n);
       if(reset)clickAge_=-1;
       if(localClock_.playing()&&clickEnabled_)renderClick(left+start,right+start,n,localClock_.beat(),true);
@@ -605,6 +645,12 @@ class StudioPlayback {
       ll=next(ll,t.ll);lr=next(lr,t.lr);rl=next(rl,t.rl);rr=next(rr,t.rr);
     }
   };
+  struct RetiredEffects {
+    std::unique_ptr<Engine> engine;
+    MixMatrix mix;
+    int elapsed=0,remaining=0;
+  };
+  std::array<RetiredEffects,maxLiveTracks> tails_{};
   double rate_,master_=1,anchor_=0,bpm_=0;
   const size_t liveBudget_;
   StudioClock localClock_;

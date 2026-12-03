@@ -12,4 +12,5 @@ bin=$(mktemp -d);trap 'rm -rf "$bin"' EXIT
 bash native/web/build.sh "$output"
 node native/web/smoke.mjs "$output/studio.wasm" "$fixture"
 node native/web/freeze-wasm-smoke.mjs "$output/studio.wasm" "$fixture"
-node native/web/browser-smoke.mjs "$output" "$fixture"
+SY1_ISOLATED=0 node native/web/browser-smoke.mjs "$output" "$fixture"
+SY1_ISOLATED=1 node native/web/browser-smoke.mjs "$output" "$fixture"

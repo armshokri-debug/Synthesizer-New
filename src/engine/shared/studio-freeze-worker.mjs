@@ -83,6 +83,17 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
   let oscillatorTables;
   self.onmessage=async({data:m})=>{
     try {
+      if (m.type==='graph') {
+        const memory=new WebAssembly.Memory({initial:4096,maximum:4096,shared:true});
+        const owner=new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+        const engine=createStudioWasm(m.initializer,m.rate,m.project,undefined,undefined,m.budget,memory);
+        for(const page of m.initialPages)if(!engine.publishPages(page))throw Error('Invalid shared graph startup page');
+        // Ownership ends here. No Wasm function is called by the Worker after
+        // publication, including destruction. The attachment owns this arena.
+        Atomics.store(owner,0,1);
+        self.postMessage({type:'graph',id:m.id,memory,owner});
+        return;
+      }
       oscillatorTables??=buildStudioTables(m.module);
       if (m.type==='tables') {
         const tables=oscillatorTables.slice(0);

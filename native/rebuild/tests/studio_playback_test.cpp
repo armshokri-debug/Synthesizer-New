@@ -58,6 +58,31 @@ static Audio continuousGraph(double rate,int block,int cut,bool replace){
  }
  return a;
 }
+static void removedTrackTail(double rate,int block){
+ auto original=std::make_unique<StudioPlayback>(rate);
+ auto next=std::make_unique<StudioPlayback>(rate);
+ const auto project=std::make_shared<const std::string>("session-tail");
+ original->setContinuityProject(project);next->setContinuityProject(project);
+ auto lead=track(rate,0,60,0);
+ lead.engine->setProductNumber("revMix",.8);
+ lead.events={{0,{0x90,60,100}},{96,{0x80,60,0}}};
+ auto silent=track(rate,1,71,0,0);silent.events.clear();
+ assert(original->addTrack(std::move(lead))&&next->addTrack(std::move(silent)));
+ assert(original->configureLocal(0,120,true,false,0,0,8));
+ assert(next->configureLocal(0,120,true,false,0,0,8));
+ std::array<float,256> left{},right{};
+ for(int i=0;i<12000;i+=block){
+  rendering=true;original->renderLocal(left.data(),right.data(),std::min(block,12000-i));rendering=false;
+ }
+ rendering=true;assert(next->continueLocalFrom(*original));rendering=false;
+ float peak=0;
+ // Ignore the dry transition. The removed track's delay/reverb still sounds.
+ for(int i=0;i<8192;i+=block){
+  rendering=true;next->renderLocal(left.data(),right.data(),block);rendering=false;
+  if(i>=1024)for(int j=0;j<block;++j)peak=std::max(peak,std::abs(left[j])+std::abs(right[j]));
+ }
+ assert(peak>1e-5f);
+}
 static Audio liveMix(double rate,int block,bool edit) {
  auto s=std::make_unique<StudioPlayback>(rate);
  auto t=track(rate,0,60,0);t.events={{0,{0x90,60,100}},{1000,{0x80,60,0}}};assert(s->addTrack(std::move(t)));
@@ -194,6 +219,8 @@ static Audio wavCaptureRun(double rate,int block,bool capture,bool click,bool lo
  return a;
 }
 int main(){
+ for(double rate:{44100.,48000.})for(int block:{32,64,128,256})removedTrackTail(rate,block);
+ std::puts("PASS: removed Native track drains its effect tail without callback allocation");
  for(double rate:{44100.,48000.})for(int block:{32,64,128,256})for(int cut:{997,11357}){
   const auto reference=continuousGraph(rate,block,cut,false);
   assert(std::any_of(reference.first.begin()+11357,reference.first.end(),[](float x){return std::abs(x)>1e-5f;}));

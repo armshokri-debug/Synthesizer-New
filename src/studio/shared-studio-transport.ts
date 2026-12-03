@@ -97,7 +97,8 @@ export class SharedStudioTransport {
 
   async start(tick: number, delaySeconds: number): Promise<void> {
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
-      allowRunning: true, measureCapacity: true
+      allowRunning: true, measureCapacity: true,
+      sharedPreparation: import.meta.env.VITE_MOWJ_SHARED_PREPARATION === "1"
     });
     if (this.disposed) { session.dispose(); return; }
     this.session = session;

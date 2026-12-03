@@ -10,10 +10,16 @@ import { once } from 'node:events';
 import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
 const distinctStems=process.env.SY1_DISTINCT_STEMS==='1';
+const isolated=process.env.SY1_ISOLATED==='1';
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
 const files=new Map([['/', ['text/html',Buffer.from('<!doctype html><title>SY-1 validation</title>')]],['/project.json',['application/json',readFileSync(fixture)]]]);
 for(const name of ['studio.wasm','studio-worklet.mjs','studio-output.mjs','studio-wasm.mjs','studio-offline.mjs','studio-node.mjs','studio-pager.mjs','studio-freeze-plan.mjs','studio-freeze-worker.mjs'])files.set('/'+name,[name.endsWith('.wasm')?'application/wasm':'text/javascript',readFileSync(join(assets,name))]);
-const server=createServer((req,res)=>{const f=files.get(req.url);if(!f){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':f[0],'Cache-Control':'no-store'}).end(f[1]);});
+if(isolated)for(const mode of ['prepare','attach']){
+ const name='studio-shared-'+mode+'.wasm';
+ files.set('/'+name,['application/wasm',readFileSync(join(assets,name))]);
+}
+const isolationHeaders=isolated?{'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'}:{};
+const server=createServer((req,res)=>{const f=files.get(req.url);if(!f){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':f[0],'Cache-Control':'no-store',...isolationHeaders}).end(f[1]);});
 server.listen(0,'127.0.0.1');await once(server,'listening');
 const dir=mkdtempSync(join(tmpdir(),'sy1-shared-browser-')),port=Number(process.env.SY1_CDP_PORT??19284);
 const origin = 'http://127.0.0.1:' + server.address().port;
@@ -73,11 +79,12 @@ try{
       else if(data.type==='rendered')resolve();
       else if(data.type==='ready')markReady();
       else if(data.type==='clock')markQueued();
-      else if(data.type==='midiApplied'||data.type==='transportApplied'||data.type==='mixerApplied')applied.set(data.id,data);
+      else if(data.type==='midiApplied'||data.type==='transportApplied'||data.type==='mixerApplied'||data.type==='parameterApplied')applied.set(data.id,data);
     };
   });
   const start=1027,note=start+23,stop=start+2191,bpm=120,endBeat=(stop-start)*bpm/(60*rate);
   const mixFrame=note+129;
+  const parameterFrame=mixFrame+11;
   node.connect(context.destination);
   const paused=context.suspend(256/rate);
   const renderedCommands=Promise.all([context.startRendering(),completion]);
@@ -90,6 +97,7 @@ try{
     format:'sy1-native-studio-mixer',version:1,projectId:commandProject.editableProject.id,
     tracks:commandProject.tracks.map(t=>({...t,volume:t.volume*.8})),masterTrimDb:commandProject.masterTrimDb
   }});
+  node.port.postMessage({type:'parameter',id:6,frame:parameterFrame,track:target,key:'volume',value:.2});
   node.port.postMessage({type:'clock'});
   await Promise.race([queued,renderedCommands]);
   await context.resume();
@@ -110,9 +118,11 @@ try{
   const channel=commandAudio.getChannelData(0);
   if(applied.get(5)?.type!=='mixerApplied'||applied.get(5).frame!==mixFrame)
     throw Error('Mixer automation missed the requested sample: '+JSON.stringify(applied.get(5)));
+  if(applied.get(6)?.type!=='parameterApplied'||applied.get(6).frame!==parameterFrame)
+    throw Error('Instrument automation missed the requested sample: '+JSON.stringify(applied.get(6)));
   if(channel.subarray(0,note).some(x=>x!==0)||!channel.subarray(note,stop).some(x=>Math.abs(x)>1e-5))
     throw Error('Targeted MIDI did not render in the scheduled window');
-  results.push({rate,length,peak,maxError,transportFrame:start,midiFrame:note,mixerFrame:mixFrame,endBeat});
+  results.push({rate,length,peak,maxError,transportFrame:start,midiFrame:note,mixerFrame:mixFrame,parameterFrame,endBeat});
  }
  return results;
  })()`),unexpectedExit,new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('Offline browser test timeout')),60000);})]);
@@ -120,6 +130,7 @@ try{
  clearTimeout(watchdog);
  const streaming=await Promise.race([client.evaluate(`(async()=>{
    const {createScalableStudioSession}=await import('/studio-node.mjs');
+   if(crossOriginIsolated!==${isolated})throw Error('Incorrect browser isolation mode');
    const fixture=await (await fetch('/project.json')).json();
    const reports=[];
    for (const rate of [44100,48000]) {
@@ -138,12 +149,15 @@ try{
      let session, graph, failure;
      try {
        await context.resume();
-       session=await createScalableStudioSession(context,'/',{allowRunning:true});
+       session=await createScalableStudioSession(context,'/',{allowRunning:true,sharedPreparation:crossOriginIsolated});
        const initial={beat:0,bpm,playing:false,endBeat:20};
-       graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true});
+       graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true,profileStartup:true});
        graph.onError(error=>failure=error);
        graph.node.connect(context.destination);
-       await graph.ready;
+       const setup=await graph.ready;
+       if(setup.some(item=>item.label==='sharedGraphAttached')!==crossOriginIsolated||
+           crossOriginIsolated&&setup.some(item=>item.label==='nativeInit'))
+         throw Error('Incorrect renderer ownership path');
        if (graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024||
            graph.report.rendered!== (${distinctStems}?96:1))
          throw Error('Fixture did not require a disk freeze');

@@ -104,6 +104,16 @@ int sy1_web_page_publish(int track,int slot,int page){
 }
 int sy1_web_page_missed(){return state&&state->pageMiss;}
 int sy1_web_select_page_bank(int bank){return state&&state->ready&&state->playback.selectPageBank(bank);}
+int sy1_web_parameter_id(int track,const char* key){
+ if(!state||!state->ready||track<0||!validText(key)||!state->playback.supportsNumericParameter(size_t(track),key))return -1;
+ for(size_t i=0;i<std::size(studioMacroCatalog);++i)
+  if(studioMacroCatalog[i].key==key)return int(i);
+ return -1;
+}
+int sy1_web_set_parameter(int track,int parameter,double value){
+ return state&&state->ready&&track>=0&&parameter>=0&&size_t(parameter)<std::size(studioMacroCatalog)&&
+  state->playback.setNumericParameter(size_t(track),studioMacroCatalog[parameter].key,value);
+}
 int sy1_web_clock_frame(){return state?int(std::llround(state->clock.beat()*state->rate*60/state->clock.bpm())):0;}
 float* sy1_web_frozen_left(){return state&&state->pendingFrozen&&!state->pendingFrozen->duration?state->pendingFrozen->left.data():nullptr;}
 float* sy1_web_frozen_right(){return state&&state->pendingFrozen&&!state->pendingFrozen->duration?state->pendingFrozen->right.data():nullptr;}

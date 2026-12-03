@@ -2,11 +2,15 @@ import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,MAX_WEB_LIVE} from './studio-freeze
 const PAGE_BANKS = 2;
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
-function instantiateStudio(module, mark) {
+function instantiateStudio(module, mark, sharedMemory, attach=false) {
   const imports = {};
   // A standalone module may import WASI process/error functions. Never fake a
   // successful syscall or allow unknown imports to silently return zero.
   for (const {module: namespace, name, kind} of WebAssembly.Module.imports(module)) {
+    if(kind==='memory'&&namespace==='env'&&name==='memory'&&sharedMemory){
+      (imports.env??={}).memory=sharedMemory;
+      continue;
+    }
     if (kind !== 'function') throw Error(`Unsupported WASM import ${namespace}.${name}`);
     const allowed = (namespace === 'wasi_snapshot_preview1' && ['proc_exit','fd_write','fd_close','fd_seek'].includes(name)) ||
       (namespace === 'env' && name === 'emscripten_notify_memory_growth');
@@ -17,7 +21,7 @@ function instantiateStudio(module, mark) {
   const e = new WebAssembly.Instance(module, imports).exports;
   mark?.('afterInstance');
   if (typeof e._initialize !== 'function') throw Error('Expected standalone reactor WASM');
-  e._initialize();
+  if(!attach)e._initialize();
   return e;
 }
 
@@ -28,8 +32,16 @@ export function buildStudioTables(module) {
   return e.memory.buffer.slice(address, address + e.sy1_web_hq_table_bytes());
 }
 
-export function createStudioWasm(module, rate, project, mark, tables, liveBudget=4) {
-  const e = instantiateStudio(module, mark);
+export function createStudioWasm(module, rate, project, mark, tables, liveBudget=4, sharedMemory, attach=false) {
+  const e = instantiateStudio(module, mark, sharedMemory, attach);
+  const memory = e.memory.buffer;
+  if(attach){
+    if(!e.sy1_web_left()||!e.sy1_web_right())throw Error('Studio shared renderer was not prepared');
+    const views=project.tracks.map((t,index)=>t.frozen?.paged&&t.frozen.backing===undefined
+      ?getPageChannels(e,memory,index):undefined);
+    mark?.('sharedGraphAttached');
+    return createRenderer(e,memory,project,views);
+  }
   if (tables !== undefined) {
     const size = e.sy1_web_hq_table_bytes();
     if (!(tables instanceof ArrayBuffer) || tables.byteLength !== size) throw Error('Invalid Studio oscillator tables');
@@ -41,7 +53,6 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
   const check = (ok, name) => { if (!ok) throw Error(`Native Studio rejected ${name}`); };
   check(Number.isInteger(liveBudget)&&liveBudget>=1&&liveBudget<=MAX_WEB_LIVE&&e.sy1_web_init_budget(rate,liveBudget), 'sample rate and live budget');
   mark?.('nativeInit');
-  const memory = e.memory.buffer;
   const bytes = new Uint8Array(memory);
   function text(i, value) {
     if (typeof value !== 'string' || value.includes('\0')) throw Error('Invalid native string');
@@ -102,10 +113,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
         }
         check(e.sy1_web_paged_begin(f.frames,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'paged allocation');
         check(e.sy1_web_frozen_commit(),'paged track commit');
-        pageChannels[index]=Array.from({length:FREEZE_PAGE_SLOTS*PAGE_BANKS},(_,slot)=>[
-          new Float32Array(memory,e.sy1_web_page_channel(index,slot,0),FREEZE_PAGE_FRAMES),
-          new Float32Array(memory,e.sy1_web_page_channel(index,slot,1),FREEZE_PAGE_FRAMES)
-        ]);
+        pageChannels[index]=getPageChannels(e,memory,index);
         continue;
       }
       check(e.sy1_web_frozen_begin(f.left.length,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'freeze allocation');
@@ -149,6 +157,22 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
   check(e.sy1_web_ready(project.focusedTrackIndex,project.masterTrimDb),'focus/trim');
   if(e.memory.buffer!==memory)throw Error('Unexpected WASM memory growth');
   mark?.('readyNative');
+  return createRenderer(e,memory,project,pageChannels);
+}
+
+function getPageChannels(e,memory,index) {
+  return Array.from({length:FREEZE_PAGE_SLOTS*PAGE_BANKS},(_,slot)=>[
+    new Float32Array(memory,e.sy1_web_page_channel(index,slot,0),FREEZE_PAGE_FRAMES),
+    new Float32Array(memory,e.sy1_web_page_channel(index,slot,1),FREEZE_PAGE_FRAMES)
+  ]);
+}
+
+function createRenderer(e,memory,project,pageChannels) {
+  const num = (v,lo,hi) => typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
+  const integer = (v,lo,hi) => num(v,lo,hi) && Number.isInteger(v);
+  const mixValid=t=>t && num(t.volume,0,1)&&num(t.pan,-1,1)&&
+    typeof t.mute==='boolean'&&typeof t.solo==='boolean';
+  const ids=project.tracks.map(t=>t.trackId);
   const l=new Float32Array(memory,e.sy1_web_left(),256), r=new Float32Array(memory,e.sy1_web_right(),256);
   let focus=project.focusedTrackIndex;
   const liveChannels=new Uint8Array(17),liveTracks=new Uint8Array(ids.length);
@@ -188,6 +212,17 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
       for(let i=0;i<ids.length;i++){const t=m.tracks[i];if(!e.sy1_web_mixer(i,t.volume,t.pan,+t.mute,+t.solo))return false;}
       if(!e.sy1_web_apply_mixer(m.masterTrimDb,m.focus))return false;focus=m.focus;return true;
     },
+    prepareParameter(track,key,value) {
+      if(!integer(track,0,ids.length-1)||!liveTracks[track]||!Number.isFinite(value)||
+          typeof key!=='string'||!/^[A-Za-z0-9_]{1,63}$/.test(key))return false;
+      const address=e.sy1_web_text(0);
+      const bytes=new Uint8Array(memory,address,key.length+1);
+      for(let i=0;i<key.length;i++)bytes[i]=key.charCodeAt(i);
+      bytes[key.length]=0;
+      const parameter=e.sy1_web_parameter_id(track,address);
+      return parameter>=0?{track,parameter,value}:false;
+    },
+    applyParameter(p){return !!e.sy1_web_set_parameter(p.track,p.parameter,p.value);},
     live(offset,status,a,b,ui,track=-1){return !!e.sy1_web_live_track(offset,status,a,b,+ui,track);},
     beatAt(offset=0){return e.sy1_web_beat_at(offset);},
     cycleAt(offset=0){return e.sy1_web_cycle_at(offset);},

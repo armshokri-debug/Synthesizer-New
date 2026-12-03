@@ -13,4 +13,5 @@ case "${SY1_WASM_SIMD:-1}" in
   *) echo 'SY1_WASM_SIMD must be 0 or 1' >&2; exit 2;;
 esac
 em++ "${simd[@]}" native/web/studio_abi.cpp -std=c++17 -O3 -ffp-contract=off --no-entry -sSTANDALONE_WASM=1 -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=268435456 -sSTACK_SIZE=1048576 -sEXPORTED_FUNCTIONS="$exports" -o "$output/studio.wasm"
+python3 native/web/isolated-memory.py "$output/studio.wasm"
 cp src/engine/shared/*.mjs "$output/"

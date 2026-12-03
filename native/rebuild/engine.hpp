@@ -105,6 +105,27 @@ class Engine {
   }
 
   void enableStudioFxEco() noexcept {effects_.enableStudioEco();}
+  // Retiring voice output fades at the effect input, while the existing delay
+  // and reverb keep their history. No timeline or arpeggiator events enter.
+  void renderRetiring(float* left,float* right,int frames,int fadeAt,int fadeLength) noexcept {
+    const int dry=std::min(frames,std::max(0,fadeLength-fadeAt));
+    std::array<float,256> sendL{},sendR{},drumL{},drumR{};
+    if(dry){
+      renderSynthSpan(left,right,dry);
+      if(drumMode_){
+        drums_.render(drumL.data(),drumR.data(),sendL.data(),sendR.data(),dry);
+        drumGlue_.process(drumL.data(),drumR.data(),dry);
+      }
+      for(int i=0;i<dry;++i){
+        const auto gain=float(fadeLength-fadeAt-i)/float(fadeLength);
+        left[i]=(left[i]+drumL[i])*gain;right[i]=(right[i]+drumR[i])*gain;
+        sendL[i]*=gain;sendR[i]*=gain;
+      }
+    }
+    std::fill_n(left+dry,frames-dry,0.f);std::fill_n(right+dry,frames-dry,0.f);
+    if(drumMode_)effects_.process(left,right,frames,sendL.data(),sendR.data());
+    else effects_.process(left,right,frames);
+  }
   void hostTempo(double bpm, double ppq, bool playing) noexcept {
     arp_.tempo(bpm); arp_.hostPosition(ppq, playing, clock_.frame);
   }
