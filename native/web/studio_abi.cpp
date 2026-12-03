@@ -18,7 +18,7 @@ struct State {
   StudioMixerState mixer;
   std::array<StudioLiveEvent,liveCapacity> live{};
   size_t liveCount=0;
-  bool ready=false, overflow=false;
+  bool ready=false, overflow=false, pageMiss=false;
   std::array<float,capacity> left{}, right{};
 };
 std::unique_ptr<State> state;
@@ -54,6 +54,36 @@ int sy1_web_frozen_begin(int frames,double bpm,double volume,double pan,int mute
  auto f=std::make_unique<StudioFrozenAudio>();f->rate=state->rate;f->bpm=bpm;f->left.resize(frames);f->right.resize(frames);
  state->pending.volume=volume;state->pending.pan=pan;state->pending.mute=bool(mute);state->pending.solo=bool(solo);state->pendingFrozen=std::move(f);return 1;
 }
+int sy1_web_paged_begin(int frames,double bpm,double volume,double pan,int mute,int solo){
+ if(frames<1||!sy1_web_frozen_begin(StudioFrozenAudio::slots*StudioFrozenAudio::pageFrames,bpm,volume,pan,mute,solo))return 0;
+ state->pendingFrozen->duration=frames;return 1;
+}
+int sy1_web_paged_alias(int source,double volume,double pan,int mute,int solo){
+ if(!state||state->ready||state->pending.engine||state->pendingFrozen||source<0||
+    !finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo))return 0;
+ StudioPlaybackTrack track;
+ track.frozen=state->playback.pageBacking(size_t(source));
+ if(!track.frozen)return 0;
+ track.volume=volume;track.pan=pan;track.mute=bool(mute);track.solo=bool(solo);
+ const auto index=state->playback.trackCount();
+ if(!state->playback.addTrack(std::move(track)))return 0;
+ state->mixer.tracks[index]={volume,pan,bool(mute),bool(solo)};
+ state->mixer.count=state->playback.trackCount();
+ return 1;
+}
+float* sy1_web_page_channel(int track,int slot,int right){
+ if(!state||track<0||slot<0||slot>=StudioFrozenAudio::slots||!boolean(right))return nullptr;
+ auto* f=state->playback.frozenTrack(size_t(track));if(!f||!f->duration)return nullptr;
+ return (right?f->right:f->left).data()+slot*f->pageFrames;
+}
+int sy1_web_page_publish(int track,int slot,int page){
+ if(!sy1_web_page_channel(track,slot,0)||page<0)return 0;
+ auto* f=state->playback.frozenTrack(size_t(track));
+ if(page>(f->duration-1)/f->pageFrames)return 0;
+ f->pages[slot]=page;return 1;
+}
+int sy1_web_page_missed(){return state&&state->pageMiss;}
+int sy1_web_clock_frame(){return state?int(std::llround(state->clock.beat()*state->rate*60/state->clock.bpm())):0;}
 float* sy1_web_frozen_left(){return state&&state->pendingFrozen?state->pendingFrozen->left.data():nullptr;}
 float* sy1_web_frozen_right(){return state&&state->pendingFrozen?state->pendingFrozen->right.data():nullptr;}
 int sy1_web_frozen_commit(){
@@ -65,12 +95,28 @@ int sy1_web_frozen_commit(){
 int sy1_web_ready(int focus,double trim){if(!state||state->ready||state->pending.engine||state->pendingFrozen||!finiteRange(trim,-24,0)||focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;state->playback.setMasterTrim(trim);state->mixer.masterGain=std::pow(10.,trim/20.);state->ready=true;return 1;}
 int sy1_web_mixer(int i,double volume,double pan,int mute,int solo){if(!state||!state->ready||i<0||size_t(i)>=state->mixer.count||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo))return 0;state->mixer.tracks[i]={volume,pan,bool(mute),bool(solo)};return 1;}
 int sy1_web_apply_mixer(double trim,int focus){if(!state||!state->ready||!finiteRange(trim,-24,0)||focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;state->mixer.masterGain=std::pow(10.,trim/20.);return state->playback.applyMixer(state->mixer);}
-int sy1_web_live(int offset,int s,int a,int b,int ui){if(!state||!state->ready||offset<0||offset>=capacity||!midi(s,a,b)||!boolean(ui))return 0;if(state->liveCount==liveCapacity||(state->liveCount&&offset<state->live[state->liveCount-1].offset)){state->overflow=true;return 0;}StudioLiveEvent e{offset,{uint8_t(s),uint8_t(a),uint8_t(b)},ui?MidiOrigin::keyboard:MidiOrigin::host};if(!state->playback.acceptsLive(e))return 0;state->live[state->liveCount++]=e;return 1;}
-int sy1_web_render(int frames,double position,double bpm,int playing,int panic){if(!state||!state->ready||frames<1||frames>capacity)return 0;auto& s=*state;const bool invalid=!finiteRange(position,0,2049)||!finiteRange(bpm,20,400)||(playing&&!s.playback.acceptsTempo(bpm))||!boolean(playing)||!boolean(panic)||(s.liveCount&&s.live[s.liveCount-1].offset>=frames)||s.overflow;if(invalid){s.playback.panic();s.left.fill(0);s.right.fill(0);}else s.playback.render(s.left.data(),s.right.data(),frames,position,bpm,playing,s.live.data(),s.liveCount,panic);s.liveCount=0;s.overflow=false;return !invalid;}
-int sy1_web_transport(double beat,double bpm,int playing,int loop,double first,double last){
- if(!state||!state->ready||!boolean(playing)||!boolean(loop)||(playing&&!state->playback.acceptsTempo(bpm)))return 0;
- return state->clock.configure(beat,bpm,bool(playing),bool(loop),first,last);
+int sy1_web_live(int offset,int s,int a,int b,int ui){
+ return sy1_web_live_track(offset,s,a,b,ui,-1);
 }
+int sy1_web_live_track(int offset,int s,int a,int b,int ui,int track){if(!state||!state->ready||offset<0||offset>=capacity||!midi(s,a,b)||!boolean(ui))return 0;if(state->liveCount==liveCapacity||(state->liveCount&&offset<state->live[state->liveCount-1].offset)){state->overflow=true;return 0;}StudioLiveEvent e{offset,{uint8_t(s),uint8_t(a),uint8_t(b)},ui?MidiOrigin::keyboard:MidiOrigin::host,track};if(!state->playback.acceptsLive(e))return 0;state->live[state->liveCount++]=e;return 1;}
+int sy1_web_render(int frames,double position,double bpm,int playing,int panic){if(!state||!state->ready||frames<1||frames>capacity)return 0;auto& s=*state;const bool invalid=!finiteRange(position,0,2049)||!finiteRange(bpm,20,400)||(playing&&!s.playback.acceptsTempo(bpm))||!boolean(playing)||!boolean(panic)||(s.liveCount&&s.live[s.liveCount-1].offset>=frames)||s.overflow;if(invalid){s.playback.panic();s.left.fill(0);s.right.fill(0);}else s.playback.render(s.left.data(),s.right.data(),frames,position,bpm,playing,s.live.data(),s.liveCount,panic);s.liveCount=0;s.overflow=false;s.pageMiss=s.playback.takePageMiss();return !invalid&&!s.pageMiss;}
+int sy1_web_transport(double beat,double bpm,int playing,int loop,double first,double last){
+ return sy1_web_transport_end(beat,bpm,playing,loop,first,last,2049.);
+}
+int sy1_web_transport_end(double beat,double bpm,int playing,int loop,double first,double last,double end){
+ if(!state||!state->ready||!boolean(playing)||!boolean(loop)||(playing&&!state->playback.acceptsTempo(bpm)))return 0;
+ return state->clock.configure(beat,bpm,bool(playing),bool(loop),first,last,end);
+}
+// Inspect a copy so clock queries cannot consume a loop reset or advance playback.
+static StudioClock clockAt(int offset){
+ auto clock=state->clock;
+ while(offset>0){const int n=clock.span(offset);clock.advance(n);offset-=n;}
+ clock.span(0);
+ return clock;
+}
+double sy1_web_beat_at(int offset){return state&&offset>=0&&offset<=capacity?clockAt(offset).beat():-1.;}
+double sy1_web_cycle_at(int offset){return state&&offset>=0&&offset<=capacity?double(clockAt(offset).cycle()):-1.;}
+int sy1_web_playing(){return state&&clockAt(0).playing();}
 int sy1_web_render_clocked(int frames,int panic){
  if(!state||!state->ready||frames<1||frames>capacity||!boolean(panic))return 0;
  auto& s=*state;
@@ -87,7 +133,7 @@ int sy1_web_render_clocked(int frames,int panic){
    s.playback.render(s.left.data()+start,s.right.data()+start,n,s.clock.beat(),s.clock.bpm(),s.clock.playing(),s.spanLive.data(),count,reset||(panic&&start==0));
    s.clock.advance(n);start+=n;
  }
- s.liveCount=0;return 1;
+ s.liveCount=0;s.pageMiss=s.playback.takePageMiss();return !s.pageMiss;
 }
 const float* sy1_web_left(){return state?state->left.data():nullptr;}
 const float* sy1_web_right(){return state?state->right.data():nullptr;}

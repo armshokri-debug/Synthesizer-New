@@ -22,4 +22,11 @@ assert.throws(()=>planStudioFreeze({...project,tracks:[...project.tracks,track(1
 const bad=new StudioFreezeCoordinator();await assert.rejects(()=>bad.prepare(project,rate,bpm,frames,async()=>({rate,bpm,left:new Float32Array(frames).fill(NaN),right:new Float32Array(frames)})),/PCM/);
 let resolve;const slow=new StudioFreezeCoordinator();const job=slow.prepare(project,rate,bpm,frames,()=>new Promise(r=>resolve=r));await assert.rejects(()=>slow.prepare(project,rate,bpm,frames,render),/progress/);slow.cancel();resolve(await render({rate,bpm,frames}));await assert.rejects(job,/cancelled/);
 const snap=new StudioFreezeCoordinator();let first=true;result=await snap.prepare(project,rate,bpm,frames,async req=>{if(first){first=false;project.tracks[3].nativePatch.patch.cutoff=999;}return render(req);});assert.equal(result.project.tracks[3].nativePatch.patch.cutoff,200);
+const frozen=await c.prepare(project,rate,bpm,frames,render,{freezeIds:['t2']});
+assert(frozen.project.tracks[2].frozen);
+assert.deepEqual(frozen.project.tracks[2].events,project.tracks[2].events);
+const thawed=await c.prepare(project,rate,bpm,frames,render,{liveIds:['t2']});
+assert(!thawed.project.tracks[2].frozen);
+assert.deepEqual(thawed.project.tracks[2].events,project.tracks[2].events);
+assert.throws(()=>planStudioFreeze(project,rate,bpm,frames,{freezeIds:['t98']}),/routing or recording/);
 console.log('PASS 100-track freeze planning, mandatory live routes, 96 renders, mixer reuse, MIDI/patch/rate/tempo invalidation, focus thaw planning, budget/PCM rejection, cancellation, concurrent rejection and immutable snapshot (control-only sentinel PCM)');

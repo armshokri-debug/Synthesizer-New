@@ -1,61 +1,174 @@
+import { StudioOutputMonitor } from './studio-output.mjs';
 import { createStudioWasm } from './studio-wasm.mjs';
-// Isolated, opt-in experimental node. Construct only when context is suspended
-// and the node is disconnected. Never rebuild a graph while audio is running.
+
+const queueSize = 1024;
+const midiStatus = new Set([128, 144, 176, 224]);
+const midiByte = value => Number.isInteger(value) && value >= 0 && value <= 127;
+
 class SharedStudioProcessor extends AudioWorkletProcessor {
-  constructor(options){
-    super();const {module,project,initialTransport}=options.processorOptions;
-    this.engine=createStudioWasm(module,sampleRate,project);
-    this.renderFrames=options.processorOptions.renderFrames??0;
-    this.remaining=this.renderFrames;
-    this.panic=false;
-    if(initialTransport){const {beat,bpm,playing,loop=false,loopStart=0,loopEnd=0}=initialTransport;if(!this.engine.transport(beat,bpm,playing,loop,loopStart,loopEnd))throw Error('Invalid initial transport');}
-    this.frames=new Float64Array(1024);this.data=new Uint8Array(4096);this.head=0;this.tail=0;this.last=-1;this.failed=false;
-    this.port.onmessage=({data:m})=>{
-      if(m?.type==='transport'&&typeof m.playing==='boolean'&&Number.isFinite(m.beat)&&m.beat>=0&&m.beat<=2049&&Number.isFinite(m.bpm)&&m.bpm>=20&&m.bpm<=400){
-        const loop=m.loop??false;
-        if(typeof loop!=='boolean'||(loop&&(!Number.isFinite(m.loopStart)||!Number.isFinite(m.loopEnd)))||!this.engine.transport(m.beat,m.bpm,m.playing,loop,m.loopStart??0,m.loopEnd??0)){this.port.postMessage({type:'error',reason:'invalid transport'});return;}
-        this.head=this.tail=0;this.last=-1;this.panic=true;
-      }else if(m?.type==='mixer'){
-        if(!this.engine.mixer(m.payload))this.port.postMessage({type:'error',reason:'invalid mixer'});
-      }else if(m?.type==='midi'){
-        const {frame,status,a,b,ui}=m;const next=(this.tail+1)%1024;
-        if(!Number.isSafeInteger(frame)||frame<currentFrame||frame<this.last||next===this.head||!Number.isInteger(status)||status<0||status>255||![128,144,176,224].includes(status&240)||!Number.isInteger(a)||a<0||a>127||!Number.isInteger(b)||b<0||b>127||typeof ui!=='boolean'){
-          this.head=this.tail=0;this.last=-1;this.panic=true;this.port.postMessage({type:'error',reason:'invalid, late or overflowing MIDI'});return;
-        }
-        // A frozen track must be thawed before live input. Reject on the
-        // control message path rather than poisoning the active audio block.
-        if(!this.engine.canRouteLive(status,ui)){this.port.postMessage({type:'error',reason:'thaw frozen track before live MIDI'});return;}
-        const i=this.tail;this.frames[i]=frame;this.data[i*4]=status;this.data[i*4+1]=a;this.data[i*4+2]=b;this.data[i*4+3]=+ui;this.tail=next;this.last=frame;
-      }
-    };
+  constructor({processorOptions: options}) {
+    super();
+    this.engine = createStudioWasm(options.module, sampleRate, options.project);
+    this.monitor = options.monitor ? new StudioOutputMonitor(sampleRate) : null;
+    this.renderFrames = options.renderFrames ?? 0;
+    this.remaining = this.renderFrames;
+    this.frames = new Float64Array(queueSize);
+    this.ids = new Float64Array(queueSize).fill(-1);
+    this.beats = new Float64Array(queueSize);
+    this.cycles = new Float64Array(queueSize);
+    this.midi = new Uint8Array(queueSize * 4);
+    this.targets = new Int16Array(queueSize);
+    this.head = this.tail = 0;
+    this.transportQueue = new Array(64);
+    this.transportHead = this.transportTail = 0;
+    this.panic = this.failed = false;
+    this.pageEpoch = options.pageEpoch ?? -1;
+    this.lastPage = -1;
+    if (options.freezePages && !this.publishInitialPages(options.freezePages, this.pageEpoch))
+      throw Error('Invalid initial freeze pages');
+    if (options.initialTransport && !this.applyTransport(options.initialTransport)) throw Error('Invalid initial transport');
+    this.port.onmessage = ({data}) => this.receive(data);
     this.port.postMessage({type:'ready'});
   }
-  process(_inputs,outputs){
-    const out=outputs[0];if(!out||out.length!==2)return true;
-    const l=out[0],r=out[1];
-    if(this.failed){l.fill(0);r.fill(0);return true;}
-    const count=this.renderFrames?Math.min(l.length,this.remaining):l.length;
-    for(let start=0;start<count;start+=256){
-      const n=Math.min(256,count-start),first=currentFrame+start,end=first+n;
-      while(this.head!==this.tail&&this.frames[this.head]<end){
-        const i=this.head,offset=this.frames[i]-first;this.head=(i+1)%1024;
-        if(!this.engine.canRouteLive(this.data[i*4],!!this.data[i*4+3])){this.port.postMessage({type:'error',reason:'queued MIDI target is frozen'});continue;}
-        if(offset<0||!this.engine.live(offset,this.data[i*4],this.data[i*4+1],this.data[i*4+2],this.data[i*4+3])){this.panic=true;this.failed=true;break;}
+
+  publishInitialPages(pages, epoch) {
+    for (const batch of pages) if (!this.engine.publishPages(batch)) return false;
+    this.pageEpoch = epoch;
+    this.lastPage = -1;
+    return true;
+  }
+
+  applyTransport({beat, bpm, playing, loop = false, loopStart = 0, loopEnd = 0, endBeat = 2049,
+    freezePages, pageEpoch, useCurrentBeat = false}) {
+    if (useCurrentBeat) beat = this.engine.beatAt();
+    if (freezePages && !this.publishInitialPages(freezePages,pageEpoch)) return false;
+    return typeof playing === 'boolean' && typeof loop === 'boolean' &&
+      this.engine.transport(beat, bpm, playing, loop, loopStart, loopEnd, endBeat);
+  }
+
+  error(reason) {
+    this.failed = true;
+    this.port.postMessage({type:'error', reason});
+  }
+
+  receive(message) {
+    if (this.failed) return;
+    if (message?.type === 'clock') {
+      this.port.postMessage({type:'clock', frame:currentFrame, beat:this.engine.beatAt(),
+        playing:this.engine.playing(), cycle:this.engine.cycleAt()});
+    } else if (message?.type === 'diagnostics') {
+      if (this.monitor) this.port.postMessage(this.monitor.snapshot());
+    } else if (message?.type === 'freezePage') {
+      if (message.pageEpoch === this.pageEpoch && !this.engine.publishPages(message))
+        this.error('Invalid freeze prefetch page');
+    } else if (message?.type === 'transport') {
+      const frame = message.frame ?? currentFrame;
+      const next = (this.transportTail + 1) % this.transportQueue.length;
+      const previous = this.transportQueue[(this.transportTail + this.transportQueue.length - 1) % this.transportQueue.length];
+      if (!Number.isSafeInteger(frame) || frame < currentFrame || next === this.transportHead ||
+          (this.transportHead !== this.transportTail && frame < previous.frame)) {
+        this.error('Late, out-of-order or overflowing transport command');
+        return;
       }
-      if(this.failed||!this.engine.renderClocked(l,r,start,n,this.panic)){
-        l.fill(0);r.fill(0);this.failed=true;this.port.postMessage({type:'error',reason:'native render/MIDI failure'});return true;
+      this.transportQueue[this.transportTail] = {message, frame};
+      this.transportTail = next;
+    } else if (message?.type === 'panic') {
+      this.head = this.tail;
+      this.panic = true;
+    } else if (message?.type === 'mixer') {
+      if (!this.engine.mixer(message.payload)) this.error('Invalid mixer');
+    } else if (message?.type === 'midi') {
+      const {id = -1, status, a, b, ui, track = -1} = message;
+      const frame = message.frame ?? currentFrame;
+      const next = (this.tail + 1) % queueSize;
+      const previous = (this.tail + queueSize - 1) % queueSize;
+      if (!Number.isSafeInteger(frame) || frame < currentFrame || next === this.head ||
+          (this.head !== this.tail && frame < this.frames[previous]) ||
+          !Number.isSafeInteger(id) || id < -1 ||
+          !Number.isInteger(status) || status < 0 || status > 255 || !midiStatus.has(status & 240) ||
+          !midiByte(a) || !midiByte(b) || typeof ui !== 'boolean' ||
+          !Number.isInteger(track) || track < -1 || track >= 100 ||
+          !this.engine.canRouteLive(status, ui, track)) {
+        this.error('Invalid, late, overflowing or frozen-target MIDI');
+        return;
       }
-      this.panic=false;
+      const index = this.tail;
+      this.frames[index] = frame;
+      this.ids[index] = id;
+      this.targets[index] = track;
+      this.midi[index * 4] = status;
+      this.midi[index * 4 + 1] = a;
+      this.midi[index * 4 + 2] = b;
+      this.midi[index * 4 + 3] = +ui;
+      this.tail = next;
     }
-    if(this.renderFrames){
-      this.remaining-=count;
-      if(!this.remaining){
-        if(count<l.length){l.fill(0,count);r.fill(0,count);}
-        this.port.postMessage({type:'rendered',frames:this.renderFrames});
+  }
+
+  render(left, right, start, count, firstFrame) {
+    const startEvent = this.head;
+    while (this.head !== this.tail && this.frames[this.head] < firstFrame + count) {
+      const index = this.head, offset = this.frames[index] - firstFrame, i = index * 4;
+      if (offset < 0 || !this.engine.live(offset, this.midi[i], this.midi[i + 1],
+          this.midi[i + 2], !!this.midi[i + 3], this.targets[index])) return false;
+      if (this.ids[index] >= 0) {
+        this.beats[index] = this.engine.beatAt(offset);
+        this.cycles[index] = this.engine.cycleAt(offset);
+      }
+      this.head = (index + 1) % queueSize;
+    }
+    if (!this.engine.renderClocked(left, right, start, count, this.panic, this.monitor)) return false;
+    this.panic = false;
+    for (let i = startEvent; i !== this.head; i = (i + 1) % queueSize) {
+      if (this.ids[i] >= 0) this.port.postMessage({type:'midiApplied', id:this.ids[i],
+        frame:this.frames[i], beat:this.beats[i], cycle:this.cycles[i]});
+    }
+    return true;
+  }
+
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length !== 2) return true;
+    const left = out[0], right = out[1];
+    if (this.failed) { left.fill(0); right.fill(0); return false; }
+    const startTime = this.monitor?.clock();
+    const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
+    for (let start = 0; start < length;) {
+      const frame = currentFrame + start;
+      while (this.transportHead !== this.transportTail && this.transportQueue[this.transportHead].frame <= frame) {
+        const {message: command} = this.transportQueue[this.transportHead];
+        this.transportHead = (this.transportHead + 1) % this.transportQueue.length;
+        if (!this.applyTransport(command)) { this.error('Invalid transport'); break; }
+        if (command.id !== undefined) this.port.postMessage({type:'transportApplied', id:command.id,
+          frame, beat:this.engine.beatAt(), cycle:this.engine.cycleAt(), playing:this.engine.playing()});
+      }
+      if (this.failed) break;
+      let count = Math.min(256, length - start);
+      if (this.transportHead !== this.transportTail) count = Math.min(count, this.transportQueue[this.transportHead].frame - frame);
+      if (!this.render(left, right, start, count, frame)) {
+        this.error(this.engine.pageMissed()?'Frozen stem prefetch underrun':'Studio render or MIDI failed');
+        break;
+      }
+      start += count;
+    }
+    if (this.failed) { left.fill(0); right.fill(0); return false; }
+    this.monitor?.finish(startTime, left.length, currentFrame);
+    if (this.pageEpoch >= 0) {
+      const frame = this.engine.pageBeat();
+      const page = frame >> 14;
+      if (page !== this.lastPage) {
+        this.lastPage = page;
+        this.port.postMessage({type:'pagePosition', frame, pageEpoch:this.pageEpoch});
+      }
+    }
+    if (this.renderFrames) {
+      this.remaining -= length;
+      if (!this.remaining) {
+        left.fill(0, length); right.fill(0, length);
+        this.port.postMessage({type:'rendered', frames:this.renderFrames});
         return false;
       }
     }
     return true;
   }
 }
-registerProcessor('sy1-shared-studio-experimental',SharedStudioProcessor);
+registerProcessor('sy1-shared-studio-experimental', SharedStudioProcessor);

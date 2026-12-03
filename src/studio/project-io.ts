@@ -363,6 +363,8 @@ function validateProjectWithTrackLimit(raw: unknown, maxTracks: number): Project
       solo: Boolean(rt.solo),
       armed: Boolean(rt.armed),
       midiChannel,
+      ...(rt.freezeMode === "live" || (rt.freezeMode === "frozen" && !rt.armed && !midiChannel)
+        ? { freezeMode: rt.freezeMode as "frozen" | "live" } : {}),
       events,
       ...(regions ? { regions } : {})
     });

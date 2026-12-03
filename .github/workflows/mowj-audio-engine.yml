@@ -17,9 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence "$RUNNER_TEMP/base"
-          git archive 70f47d0f0fe108fd1f37c10cbf21e691cec5aa1c native | tar -x -C "$RUNNER_TEMP/base"
-          # Apply the same MIDI enum ABI compatibility fix on both sides, so only the mixer optimization differs.
-          cp native/web/studio_abi.cpp native/web/studio_scale_test.cpp "$RUNNER_TEMP/base/native/web/"
+          git archive c58c1cf8fa9cdc057213a6053da912d003000eef native | tar -x -C "$RUNNER_TEMP/base"
           for kind in before after; do
             root="$PWD"
             if [[ "$kind" == before ]]; then root="$RUNNER_TEMP/base"; fi
@@ -109,14 +107,18 @@ jobs:
           node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/shared-evidence/v12.json"
           bash native/web/validate.sh "$RUNNER_TEMP/shared-evidence/v12.json" "$RUNNER_TEMP/shared-evidence/assets" 2>&1 | tee "$RUNNER_TEMP/shared-evidence/validation.log"
       - name: Build isolated MOWJ Studio candidate with the tested DSP
+        shell: bash
         run: |
+          set -euo pipefail
           cp -R "$RUNNER_TEMP/shared-evidence/assets" public/shared-studio
           npm run build -- --mode candidate
           npm run preview -- --host 127.0.0.1 --port 4178 > "$RUNNER_TEMP/candidate-preview.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
-          SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)" node scripts/mowj-candidate-check.mjs | tee "$RUNNER_TEMP/shared-evidence/candidate.log"
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          node scripts/mowj-candidate-check.mjs | tee "$RUNNER_TEMP/shared-evidence/candidate.log"
+          node scripts/mowj-shared-transport-check.mjs | tee "$RUNNER_TEMP/shared-evidence/transport.log"
       - name: Package locally launchable candidate
         run: |
           cp scripts/Launch-MOWJ.command dist/

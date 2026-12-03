@@ -1,3 +1,4 @@
+import {createStudioPager} from './studio-pager.mjs';
 import {StudioFreezeCoordinator,createFreezeWorkerClient} from './studio-freeze-plan.mjs';
 // Explicit experimental entry point; normal V12 WebAudio is not changed.
 // Resolve relative to the deployed document (including GitHub Pages subpaths).
@@ -11,11 +12,21 @@ async function loadModule(base){
   const response=await fetch(base+'studio.wasm');if(!response.ok)throw Error(`WASM fetch failed: ${response.status}`);
   return WebAssembly.compile(await response.arrayBuffer());
 }
-async function constructNode(context,project,module,base,playbackOptions={}){
-  if(context.state!=='suspended')throw Error('Suspend AudioContext before constructing experimental engine');
+async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false){
+  const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
+  if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');
   await context.audioWorklet.addModule(base+'studio-worklet.mjs');
-  if(context.state!=='suspended')throw Error('Context resumed during preparation');
-  const node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],processorOptions:{...playbackOptions,module,project}});
+  if(!canPrepare())throw Error('AudioContext changed state during preparation');
+  const pager=createStudioPager(project,context.sampleRate);
+  const initialTransport=playbackOptions.initialTransport;
+  const bpm=project.tracks?.find(t=>t.frozen?.paged)?.frozen.bpm;
+  const initialPages=pager?await pager.preparePosition(initialTransport??{beat:0,bpm,playing:false}):null;
+  if(!canPrepare())throw Error('AudioContext changed state during preparation');
+  const node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
+    numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    processorOptions:{...playbackOptions,module,project:pager?.processorProject??project,
+      freezePages:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}
+  });
   // AudioWorklet initialization may require the context to resume; caller
   // must await ready before connecting output or issuing commands.
   let closed=false,settled=false,resolveReady,rejectReady;
@@ -32,16 +43,17 @@ async function constructNode(context,project,module,base,playbackOptions={}){
     if(!settled){settled=true;rejectReady(Error(reason));}
     close();notify(reason);listeners.clear();
   };
-  const close=()=>{if(closed)return;closed=true;node.port.close();node.disconnect();};
+  const close=()=>{if(closed)return;closed=true;pager?.dispose();node.port.close();node.disconnect();};
   node.port.onmessage=({data})=>{
     if(closed)return;
     if(data?.type==='ready'&&!settled){settled=true;resolveReady();}
+    else if(data?.type==='pagePosition')pager?.position(data,(m,buffers)=>node.port.postMessage(m,buffers),fail);
     else if(data?.type==='rendered' && data.frames===playbackOptions.renderFrames)resolveFinished();
     else if(data?.type==='error')fail(data.reason??'Shared Studio error');
   };
   node.port.onmessageerror=()=>fail('Shared Studio message error');
   node.onprocessorerror=()=>fail('Shared Studio processor failed');
-  return {node,ready,finished,onError(listener){listeners.add(listener);return()=>listeners.delete(listener);},dispose(){if(!settled){settled=true;rejectReady(Error('Shared Studio disposed'));}close();listeners.clear();}};
+  return {node,ready,finished,async preparePosition(transport){return pager?pager.preparePosition(transport):transport;},onError(listener){listeners.add(listener);return()=>listeners.delete(listener);},dispose(){if(!settled){settled=true;rejectReady(Error('Shared Studio disposed'));}close();listeners.clear();}};
 }
 export async function prepareSharedStudioNode(context, project, base='./shared-studio/') {
   if(context.state!=='suspended')throw Error('Suspend AudioContext before constructing experimental engine');
@@ -50,25 +62,31 @@ export async function prepareSharedStudioNode(context, project, base='./shared-s
 }
 // Scope cache to a single compiled DSP revision. No graph is auto-connected,
 // and no old node is implicitly replaced. Caller owns transport and disposal.
-export async function createScalableStudioSession(context,base='./shared-studio/'){
+export async function createScalableStudioSession(context,base='./shared-studio/',{allowRunning=false}={}){
+  const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
   const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
-  let closed=false,busy=false;const candidates=new Set();
+  let closed=false,busy=false;
+  const candidates=new Map();
+  const prune=()=>{
+    if(busy||closed)return;
+    worker.prune(new Set([...coordinator.retainedFiles(),...Array.from(candidates.values()).flat()]));
+  };
   return {
     get sampleRate(){return context.sampleRate;},
     async prepare(project,bpm,frames,options,playbackOptions={}){
-      if(closed||busy||context.state!=='suspended')throw Error('Scalable Studio must be suspended and available');
+      if(closed||busy||!canPrepare())throw Error('Scalable Studio must be suspended and available');
       busy=true;
       try{
-        const result=await coordinator.prepare(project,context.sampleRate,bpm,frames,worker.render,options);
-        if(closed||context.state!=='suspended')throw Error('Scalable Studio preparation cancelled');
-        const node=await constructNode(context,result.project,module,base,playbackOptions);
+        const result=await coordinator.prepare(project,context.sampleRate,bpm,frames,worker.render,{paged:true,...options});
+        if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
+        const node=await constructNode(context,result.project,module,base,playbackOptions,allowRunning);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
-        candidates.add(node);
-        return {...node,report:result.report,dispose(){candidates.delete(node);node.dispose();}};
-      }finally{busy=false;}
+        candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
+        return {...node,report:result.report,dispose(){candidates.delete(node);node.dispose();prune();}};
+      }finally{busy=false;prune();}
     },
-    dispose(){closed=true;coordinator.cancel();worker.dispose();for(const node of candidates)node.dispose();candidates.clear();}
+    dispose(){closed=true;coordinator.cancel();worker.dispose();for(const node of candidates.keys())node.dispose();candidates.clear();}
   };
 }

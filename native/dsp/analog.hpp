@@ -132,6 +132,9 @@ struct AnalogEnv {
     cr = 1 - std::exp(-1 / (std::fmax(0.005, r / 4) * sr));
     sus = s;
   }
+  void copyCoefficients(const AnalogEnv& other) {
+    ca = other.ca; cd = other.cd; cr = other.cr; sus = other.sus;
+  }
   void gate(bool on) { if (on) stage = 1; else if (stage != 0) stage = 3; }
   void fastRelease(double tau, double sr) { cr = 1 - std::exp(-1 / (std::fmax(0.001, tau) * sr)); stage = 3; }
   double tick() {
@@ -303,10 +306,22 @@ class AnalogEngine {
     const double envOct = envAmt.cur * 6, kt = keyTrack.cur, driftC = driftAmt.cur, velS = velSens.cur;
     const double maxFc = sr * 0.45, C4 = std::log2(261.6256);
 
+    // ADSR coefficients depend on engine controls, not on voice history.
+    // Compute once per span and preserve each voice's running level and stage.
+    AnalogEnv ampParams, filterParams;
+    bool envReady = false;
     for (auto& v : voices) {
       if (!v.active) continue;
       auto random = [&] { return continuous ? randomValue(v.continuousRng) : rand(); };
-      if ((tick || v.firstCoefficients) && !v.fast) { v.amp.set(aA, aD, aS.cur, aR, sr); v.fenv.set(fA, fD, fS.cur, aR, sr); }
+      if ((tick || v.firstCoefficients) && !v.fast) {
+        if (!envReady) {
+          ampParams.set(aA, aD, aS.cur, aR, sr);
+          filterParams.set(fA, fD, fS.cur, aR, sr);
+          envReady = true;
+        }
+        v.amp.copyCoefficients(ampParams);
+        v.fenv.copyCoefficients(filterParams);
+      }
       const double gainV = PEAK * (1 - velS + velS * v.vel);
       if (tick) for (int k = 0; k < 3; k++) {
         double d = v.drift[k] + random() * 0.06;
@@ -319,7 +334,12 @@ class AnalogEngine {
 
       // Exact memoization of unchanged pitch and filter coefficients.
       double previousPitch=continuous?v.pitchKey:NAN,previousFrequency=continuous?v.pitchValue:0;
+      // Drift and oscillator ratios are constant over this span. Glide,
+      // vibrato and bend still invalidate increments at the exact sample.
+      double incrementPitch = NAN;
+      double dt1 = 0, dt2 = 0, dt3 = 0, dtSub = 0;
       double previousCutoff=continuous&&v.resonanceKey==r?v.cutoffKey:NAN;
+      double previousFilterOctaves = NAN, filterFrequencyRatio = 1;
       for (int i = 0; i < n; i++) {
         if (v.delay > 0) { v.delay--; continue; }
         if (v.relDelay == 0) { release(v, v.relFast); v.relDelay = -1; }
@@ -343,20 +363,27 @@ class AnalogEngine {
         const double mixV = mix.prev + (mix.cur - mix.prev) * fr;
         const double l3 = lvl3.prev + (lvl3.cur - lvl3.prev) * fr;
         double x = 0;
-        double dt = std::min(0.49, f0 * ratio1 * dr1 * invSr);
+        if (f0 != incrementPitch) {
+          dt1 = std::min(0.49, f0 * ratio1 * dr1 * invSr);
+          dt2 = std::min(0.49, f0 * ratio2 * dr2 * invSr);
+          dt3 = std::min(0.49, f0 * ratio3 * dr3 * invSr);
+          dtSub = f0 * ratioSub * dr1 * invSr;
+          incrementPitch = f0;
+        }
+        double dt = dt1;
         x += oscSample(w1, v.ph[0], dt) * (1 - mixV);
         v.ph[0] += dt; if (v.ph[0] >= 1) v.ph[0] -= 1;
-        dt = std::min(0.49, f0 * ratio2 * dr2 * invSr);
+        dt = dt2;
         x += oscSample(w2, v.ph[1], dt) * mixV;
         v.ph[1] += dt; if (v.ph[1] >= 1) v.ph[1] -= 1;
         if (l3 > 0) {
-          dt = std::min(0.49, f0 * ratio3 * dr3 * invSr);
+          dt = dt3;
           x += oscSample(w3, v.ph[2], dt) * l3;
           v.ph[2] += dt; if (v.ph[2] >= 1) v.ph[2] -= 1;
         }
         const double subG = sub.cur * 0.8;
         if (subG > 0) x += std::sin(2 * PI * v.ph[3]) * subG;
-        v.ph[3] += f0 * ratioSub * dr1 * invSr; if (v.ph[3] >= 1) v.ph[3] -= 1;
+        v.ph[3] += dtSub; if (v.ph[3] >= 1) v.ph[3] -= 1;
         const double nz = noise.cur * 0.5;
         if (nz > 0) x += random() * nz;
         x = fastTanh(x * 0.6) * inGain;
@@ -368,7 +395,12 @@ class AnalogEngine {
         if (((i + phase) & 3) == 0 || (continuous && v.firstCoefficients)) {
           v.firstCoefficients = false;
           double fc = cutoff.prev + (cutoff.cur - cutoff.prev) * fr;
-          fc *= std::pow(2, envOct * fe + kt * (lp - C4) + (lfoTarget == 1 ? lfo * depth * 2 : 0));
+          const double filterOctaves = envOct * fe + kt * (lp - C4) + (lfoTarget == 1 ? lfo * depth * 2 : 0);
+          if (filterOctaves != previousFilterOctaves) {
+            filterFrequencyRatio = std::pow(2, filterOctaves);
+            previousFilterOctaves = filterOctaves;
+          }
+          fc *= filterFrequencyRatio;
           if (fc < 20) fc = 20; else if (fc > maxFc) fc = maxFc;
           if (fc != previousCutoff) { lad.setCutoff(fc, fsOs, r); previousCutoff = fc; }
         }

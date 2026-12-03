@@ -23,8 +23,7 @@ import { bindRegionControls, renderRegions } from "./studio-regions";
  * - Resizable Bottom Dock switching between Piano Roll, Mixer, and unchanged Original Synth Instrument View
  */
 
-import {auditionSharedArrangement} from "../engine/shared/studio-audition.mjs";
-import { getOutputDevice, onMasterVolumeChange, masterGainFor, browserLatencyPreference, setBrowserLatencyPreference, getAudioCtxIfAny, getMasterVolume, setMasterVolume } from "../engine/bus";
+import { browserLatencyPreference, setBrowserLatencyPreference, getAudioCtxIfAny, getMasterVolume, setMasterVolume } from "../engine/bus";
 import { DRUM_NOTES, DrumVoice, STEP_EDITS, emptyPattern } from "../engine/drums";
 import { escapeHtml, SYNTH_PARAMS, synthDenorm, synthNorm, parseScalaScl } from "../engine/params";
 import { fmtBpm } from "../engine/tempo";
@@ -186,7 +185,6 @@ let suppressDirtyTracking = false;
 let rafId = 0;
 let initialized = false;
 let exporting = false;
-let sharedAudition: AbortController | null = null;
 let exportingStems = false;
 let statusMessage = "";
 let statusTone: StatusTone = "info";
@@ -981,7 +979,9 @@ export function renderStudioHtml(): string {
                 <label class="st-setting-field">Latency preference <select id="st-latency-mode" title="Applies when the next audio context starts">
                 ${["interactive","balanced","playback"].map(mode=>`<option value="${mode}"${mode===browserLatencyPreference()?" selected":""}>${mode}</option>`).join("")}</select></label>
                 <div class="st-menu-label">${audioContext?audioContext.sampleRate+" Hz":"Audio inactive"} · Base ${latencyMs(audioContext?.baseLatency)} · Output ${latencyMs(audioContext?.outputLatency)}</div>
-                <div class="st-menu-label">Scheduler underruns ${studioEngine.getSchedulerDiagnostics().underruns} · Skipped note-ons ${studioEngine.getSchedulerDiagnostics().skippedNoteOns}</div>`:""}
+                ${import.meta.env?.MODE==="candidate"
+                  ? '<div class="st-menu-label" id="st-shared-diagnostics">Shared engine idle</div>'
+                  : `<div class="st-menu-label">Scheduler underruns ${studioEngine.getSchedulerDiagnostics().underruns} · Skipped note-ons ${studioEngine.getSchedulerDiagnostics().skippedNoteOns}</div>`}`:""}
                 <label class="st-setting-field">Tempo <input id="st-bpm-input" type="number" min="40" max="240" step="1" value="${tr.bpm}" aria-label="Tempo BPM" /><span>BPM</span></label>
                 <button type="button" class="st-menu-item${studioEngine.isFiniteScoreExperimentEnabled()?" is-checked":""}" role="menuitemcheckbox" aria-checked="${studioEngine.isFiniteScoreExperimentEnabled()}" id="st-stable-audio-toggle" data-st-action="toggle-stable-audio"${tr.playing||tr.recording?" disabled":""} title="Experimental audio-clock scheduling for supported tracks; other tracks retain the original scheduler">${studioEngine.isFiniteScoreExperimentEnabled()?"✓ ":""}Audio stability preview</button>
                 <button type="button" class="st-menu-item${recSettings.countIn ? " is-checked" : ""}" id="st-countin-btn" role="menuitemcheckbox" aria-checked="${recSettings.countIn}" data-st-action="count-in">${recSettings.countIn ? "✓ " : ""}1-Bar Count-in</button>
@@ -1017,7 +1017,6 @@ export function renderStudioHtml(): string {
                   <button type="button" class="st-btn st-tiny-btn" data-st-action="paste-region-in-place"${studioEngine.regions.canPaste() && !tr.recording ? "" : " disabled"} title="Paste at original position (Cmd/Ctrl+Shift+V)">Paste in place</button>
                 </div>
                 <div class="st-menu-sep"></div>
-              ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="audition-shared-mix"${tr.playing||tr.recording?" disabled":""}>${sharedAudition?"Stop shared mix":"Audition shared mix"}</button>`:""}
               ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="export-shared-wav"${exporting||exportingStems?" disabled":""}>Export shared-engine WAV</button>`:""}
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-wav" data-st-action="export-wav"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Mix</button>
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-stems" data-st-action="export-stems"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Stems</button>
@@ -1028,6 +1027,7 @@ export function renderStudioHtml(): string {
               <button type="button" class="st-menu-item" role="menuitem" id="st-import-project-btn" data-st-action="trigger-import-project"${tr.recording ? " disabled" : ""}>Import .sy1studio</button>
 
                 <div class="st-menu-sep"></div>
+                ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="toggle-freeze" data-track-id="${escapeHtml(focused.id)}"${tr.recording?" disabled":""}>${studioEngine.getTrackFrozen(focused.id)?"Unfreeze":"Freeze"} ${escapeHtml(focusedMachine.name)}</button>`:""}
                 <button type="button" class="st-menu-item st-menu-destructive" role="menuitem" data-st-action="clear-track" data-track-id="${escapeHtml(focused.id)}"${studioEngine.regions.regions(focused.id).length === 0 ? " disabled" : ""}>Clear ${escapeHtml(focusedMachine.name)} Track…</button>
               </div>
             </div>
@@ -1204,9 +1204,16 @@ export function renderStudioHtml(): string {
 
 function updateMetersDOM(zeroOut = false): void {
   if (cachedMeterEls.length === 0) return;
+  const shared = studioEngine.getSharedAudioDiagnostics();
+  const diagnosticLabel = document.getElementById("st-shared-diagnostics");
+  if (diagnosticLabel) {
+    const load = shared?.renderLoad == null ? "—" : shared.renderLoad.toFixed(1) + "%";
+    const text = shared ? `Render load ${load} · Quantum ${shared.quantum} frames · Clock gaps ${shared.frameGaps} · Over-range frames ${shared.overFrames}` : "Shared engine idle";
+    if (diagnosticLabel.textContent !== text) diagnosticLabel.textContent = text;
+  }
   const clipLabel=document.getElementById('st-master-preclip');
   if(clipLabel){
-    const peak=zeroOut?0:studioEngine.readMasterPreClipPeak();
+    const peak=zeroOut?0:shared?.prePeak??studioEngine.readMasterPreClipPeak();
     const over=peak>=.98;
     clipLabel.textContent=over?'OVER':'Out';
     clipLabel.style.color=over?'#ef6a62':'';
@@ -1217,7 +1224,7 @@ function updateMetersDOM(zeroOut = false): void {
     let level = 0;
     if (!zeroOut) {
       if (m.id === "master") {
-        level = studioEngine.readMasterMeterLevel();
+        level = shared?.outputPeak ?? studioEngine.readMasterMeterLevel();
       } else {
         const trk = studioEngine.getTrack(m.id);
         level = trk ? trk.readMeterLevel() : 0;
@@ -1681,7 +1688,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   };
 
   studioEngine.onChange(() => {
-    sharedAudition?.abort();
     const isRec = studioEngine.getTransportSnapshot().recording;
 
     if (studioEngine.isActive()) {
@@ -1946,6 +1952,16 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         case "toggle-solo": {
           const t = studioEngine.getTrack(trackId);
           if (t) studioEngine.setTrackSolo(trackId, !t.solo);
+          break;
+        }
+        case "toggle-freeze": {
+          try {
+            studioEngine.setTrackFrozen(trackId, !studioEngine.getTrackFrozen(trackId));
+            exportMenuOpen = false;
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : String(error), "error");
+          }
+          renderStudioPanel();
           break;
         }
         case "clear-track": {
@@ -2627,28 +2643,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           downloadBlob(blob, `sy1-studio-${bpm}bpm.mid`);
           setStatus("Exported SMF-1 MIDI", "ok");
           renderStudioPanel();
-          break;
-        }
-        case "audition-shared-mix": {
-          if(sharedAudition){sharedAudition.abort();break;}
-          const state=studioEngine.getTransportSnapshot();
-          if(state.playing||state.recording)break;
-          const controller=new AbortController();
-          sharedAudition=controller;
-          try {
-            const project=studioEngine.exportNativePlayback();
-            setStatus("Preparing shared mix…","info");
-            renderStudioPanel();
-            void auditionSharedArrangement(project,{
-              signal:controller.signal,latencyHint:browserLatencyPreference(),sinkId:getOutputDevice(),
-              volume:()=>masterGainFor(getMasterVolume()),
-              onVolume:(update:(gain:number)=>void)=>onMasterVolumeChange(v=>update(masterGainFor(v))),
-              onReady:({live,frozen}:{live:number;frozen:number})=>{setStatus(`Playing shared mix · ${live} live · ${frozen} frozen`,"info");const label=container.querySelector("#st-status");if(label)label.textContent=statusMessage;}
-            }).then(()=>setStatus("Shared mix finished","ok")).catch(error=>{
-              if(controller.signal.aborted)setStatus("Shared mix stopped","info");
-              else setStatus(error instanceof Error?error.message:String(error),"error");
-            }).finally(()=>{sharedAudition=null;renderStudioPanel();});
-          } catch(error){sharedAudition=null;setStatus(String(error),"error");renderStudioPanel();}
           break;
         }
         case "export-shared-wav":

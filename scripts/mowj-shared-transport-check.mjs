@@ -1,0 +1,98 @@
+// Built candidate smoke on Chromium's rendering clock. Run a candidate preview first.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CdpClient, sleep, waitForCdp } from './studio-cdp.mjs';
+
+const directory = await mkdtemp(join(tmpdir(), 'mowj-transport-'));
+const port = Number(process.env.SY1_CDP_PORT ?? 19287);
+const chrome = spawn(process.env.SY1_CHROME_BIN ?? 'chromium', [
+  '--headless', '--no-sandbox', '--disable-dev-shm-usage',
+  '--autoplay-policy=no-user-gesture-required', '--user-data-dir=' + directory,
+  '--remote-debugging-port=' + port, 'about:blank'
+], { stdio: 'ignore' });
+const exited = once(chrome, 'exit');
+let cdp, watchdog;
+try {
+  cdp = new CdpClient(await waitForCdp(port));
+  await cdp.connect();
+  await cdp.send('Page.enable');
+  await cdp.send('Page.navigate', { url: process.argv[2] ?? 'http://127.0.0.1:4178/' });
+  for (let i = 0; i < 120 && !await cdp.evaluate('!!window.SY1_STUDIO'); i++) await sleep(50);
+  const evidence = await Promise.race([
+    cdp.evaluate(`(async () => {
+      const faults = [];
+      window.addEventListener('sy1-studio-take-error', event => faults.push(event.detail));
+      const check = (ok, message) => { if (!ok) throw Error(message + ' ' + JSON.stringify(faults)); };
+      const wait = async (condition, name) => {
+        for (let i = 0; i < 250; i++) {
+          check(!faults.length, name);
+          if (condition()) return;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        check(false, 'Timed out: ' + name);
+      };
+      await SY1_STUDIO.ready;
+      SY1_STUDIO.open();
+      const engine = SY1_STUDIO.engine;
+      const snapshot = () => engine.getTransportSnapshot();
+      const click = action => document.querySelector('[data-st-action="' + action + '"]').click();
+      engine.setBars(2);
+      engine.setLoopRange(1, 2);
+      engine.setLoopEnabled(true);
+      engine.setBpm(240);
+      const track = engine.getTracks()[0];
+      track.setEvents([{type: 'noteOn', tick: 0, midi: 60, velocity: .6},
+        {type: 'noteOff', tick: 960, midi: 60}]);
+      click('play');
+      await wait(() => snapshot().playing && snapshot().currentTick > 0, 'Studio Play');
+      await wait(() => engine.getSharedAudioDiagnostics()?.outputPeak > 0, 'worklet PCM');
+      const playingPeak = engine.getSharedAudioDiagnostics().outputPeak;
+      engine.seekToTick(3100);
+      await wait(() => snapshot().currentTick >= 3100, 'seek');
+      await wait(() => snapshot().currentTick < 1600, 'loop wrap');
+      engine.setTrackVolume(track.id, .001);
+      await wait(() => engine.getSharedAudioDiagnostics()?.outputPeak < .005, 'mixer update');
+      engine.setTrackVolume(track.id, .7);
+      await engine.stop();
+      check(!snapshot().playing && !snapshot().currentTick, 'Stop');
+      engine.setRecordingSettings({ countIn: false, mode: 'overdub' });
+      await engine.record({ midiOnly: true });
+      await wait(() => snapshot().recording && snapshot().currentTick > 50, 'record clock');
+      engine.liveNoteOn(72, .8);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      engine.liveNoteOff(72);
+      await wait(() => track.events.some(e => e.type === 'noteOff' && e.midi === 72), 'worklet MIDI receipt');
+      await engine.pause();
+      const notes = engine.exportProject().tracks[0].events.filter(e => e.midi === 72);
+      check(notes.length === 2 && notes[0].type === 'noteOn' && notes[1].type === 'noteOff' &&
+        notes[0].tick > 0 && notes[1].tick > notes[0].tick, 'recorded note pair');
+      check(!snapshot().playing && !snapshot().recording && snapshot().currentTick >= notes[1].tick, 'Pause');
+      const pausedTick = snapshot().currentTick;
+      await engine.stop();
+      engine.setRecordingSettings({ countIn: true, mode: 'overdub' });
+      await engine.record({ midiOnly: false });
+      await wait(() => engine.getCountInBeat() > 0, 'count-in');
+      await wait(() => snapshot().currentTick > 300, 'post-count-in capture');
+      await engine.pause();
+      const take = engine.getLastLiveTake();
+      check(take?.sampleRate > 0 && take.wav?.size > 44 && take.durationSec > 0, 'WAV capture');
+      return { playingPeak, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, faults };
+    })()`),
+    new Promise((_, reject) => { watchdog = setTimeout(() => reject(Error('Studio transport check timed out')), 45000); })
+  ]);
+  assert.equal(evidence.faults.length, 0);
+  console.log('PASS candidate Studio transport and MIDI receipt', JSON.stringify(evidence));
+} finally {
+  clearTimeout(watchdog);
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    await Promise.race([cdp?.send('Browser.close').catch(() => {}), exited, sleep(1500)]);
+    if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();
+  }
+  await exited;
+  cdp?.close();
+  await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}

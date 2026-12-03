@@ -166,6 +166,7 @@ export class SY1TrackEngine {
   solo = false;
   audible = true;
   armed = false;
+  freezeMode: import("./types").StudioTrackFreezeMode | undefined;
   midiChannel: number; // 0 = All, 1..16
   events: StudioMidiEvent[] = [];
   private regions: MidiRegion[] | null = null;

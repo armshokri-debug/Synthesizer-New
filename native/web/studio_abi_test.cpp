@@ -73,4 +73,50 @@ static Audio clocked(double rate,int block){
  assert(sy1_web_transport(.05,bpm,0,0,0,0));assert(sy1_web_render_clocked(32,0));
  sy1_web_destroy();return a;
 }
-int main(){for(double r:{44100.,48000.}){auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, four tracks, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+static Audio renderFrozenPages(bool paged,double rate){
+ constexpr int page=StudioFrozenAudio::pageFrames,frames=page+128;
+ constexpr double bpm=123;
+ auto sample=[](int frame,bool right){return float((frame*(right?9:5))%17-8)/100.f;};
+ assert(sy1_web_init(rate));
+ for(int i=0;i<2;++i){
+  const double volume=i?.3:.5,pan=i?.6:-.24;
+  if(paged&&i){assert(sy1_web_paged_alias(0,volume,pan,0,0));continue;}
+  if(paged){
+   assert(sy1_web_paged_begin(frames,bpm,volume,pan,0,0));
+  }else{
+   assert(sy1_web_frozen_begin(frames,bpm,volume,pan,0,0));
+   for(int f=0;f<frames;++f){
+    sy1_web_frozen_left()[f]=sample(f,false);
+    sy1_web_frozen_right()[f]=sample(f,true);
+   }
+  }
+  assert(sy1_web_frozen_commit());
+ }
+ assert(sy1_web_ready(0,-3));
+ if(paged){
+  for(int slot=0;slot<2;++slot){
+   assert(sy1_web_page_channel(0,slot,0)==sy1_web_page_channel(1,slot,0));
+   for(int channel=0;channel<2;++channel){
+    auto* out=sy1_web_page_channel(0,slot,channel);
+    const int first=slot*page,count=std::min(page,frames-first);
+    for(int j=0;j<count;++j)out[j]=sample(first+j,bool(channel));
+   }
+   assert(sy1_web_page_publish(0,slot,slot));
+  }
+ }
+ assert(sy1_web_transport((page-64)*bpm/(rate*60),bpm,1,0,0,0));
+ Audio result{std::vector<float>(128),std::vector<float>(128)};
+ rt=true;
+ assert(sy1_web_render_clocked(128,0));
+ std::copy_n(sy1_web_left(),128,result[0].data());
+ std::copy_n(sy1_web_right(),128,result[1].data());
+ rt=false;
+ if(paged){
+  assert(sy1_web_page_publish(0,1,0)); // Evict the second page.
+  assert(!sy1_web_render_clocked(32,0));
+  assert(sy1_web_page_missed());
+ }
+ sy1_web_destroy();
+ return result;
+}
+int main(){for(double r:{44100.,48000.}){assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, four tracks, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing across page seams and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}

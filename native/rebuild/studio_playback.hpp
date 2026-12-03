@@ -20,11 +20,24 @@ struct StudioEvent {
 struct StudioFrozenAudio {
   double rate=0, bpm=0;
   std::vector<float> left, right;
+  // Four resident pages are independent of arrangement duration. The web
+  // worklet publishes a page only after both channels have been copied.
+  static constexpr int pageFrames = 16384, slots = 4;
+  int duration = 0;
+  std::array<int,slots> pages{{-1,-1,-1,-1}};
+  size_t frames() const noexcept { return duration ? size_t(duration) : left.size(); }
+  int offset(int frame) const noexcept {
+    if (!duration) return frame;
+    const int page=frame/pageFrames;
+    for(int slot=0;slot<slots;++slot) if(pages[slot]==page)
+      return slot*pageFrames + frame%pageFrames;
+    return -1;
+  }
 };
 struct StudioPlaybackTrack {
   std::unique_ptr<Engine> engine;
   std::vector<StudioEvent> events;
-  std::unique_ptr<const StudioFrozenAudio> frozen;
+  std::shared_ptr<StudioFrozenAudio> frozen;
   double volume = 1, pan = 0;
   bool mute = false, solo = false;
   unsigned midiChannel = 0; // 0 = focused fallback, 1..16 = explicit DAW channel
@@ -40,6 +53,7 @@ struct StudioLiveEvent {
   int offset=0;
   std::array<uint8_t,3> midi{};
   MidiOrigin origin=MidiOrigin::host;
+  int targetTrack=-1;
   bool fromUi() const noexcept { return origin==MidiOrigin::keyboard||origin==MidiOrigin::drumPad; }
 };
 struct StudioMixerState {
@@ -126,12 +140,17 @@ class StudioPlayback {
       const auto& f=*track.frozen;
       if(track.midiChannel!=0 || !track.events.empty() || f.rate!=rate_ ||
          !std::isfinite(f.bpm)||f.bpm<20||f.bpm>400||f.left.empty()||f.left.size()!=f.right.size()||
-         f.left.capacity()>maxFrozenSamples-frozenSamples_ ||
-         f.right.capacity()>maxFrozenSamples-frozenSamples_-f.left.capacity() ||
          (frozenCount_&&f.bpm!=frozenBpm_)) return false;
-      for(size_t i=0;i<f.left.size();++i)
-        if(!std::isfinite(f.left[i])||!std::isfinite(f.right[i])||std::abs(f.left[i])>1||std::abs(f.right[i])>1)return false;
-      frozenSamples_+=f.left.capacity()+f.right.capacity();frozenBpm_=f.bpm;++frozenCount_;
+      const bool alreadyResident=std::any_of(tracks_.begin(),tracks_.begin()+count_,
+        [&](const auto& existing){return existing.frozen.get()==&f;});
+      if(!alreadyResident){
+        if(f.left.capacity()>maxFrozenSamples-frozenSamples_ ||
+           f.right.capacity()>maxFrozenSamples-frozenSamples_-f.left.capacity())return false;
+        for(size_t i=0;i<f.left.size();++i)
+          if(!std::isfinite(f.left[i])||!std::isfinite(f.right[i])||std::abs(f.left[i])>1||std::abs(f.right[i])>1)return false;
+        frozenSamples_+=f.left.capacity()+f.right.capacity();
+      }
+      frozenBpm_=f.bpm;++frozenCount_;
     } else if(liveCount_>=maxLiveTracks) return false;
     for (auto& event : track.events)
       if (event.tick < 0 || event.tick > 512*4*ppq || event.midi[1]>=128 || event.midi[2]>=128 ||
@@ -154,6 +173,11 @@ class StudioPlayback {
   }
   size_t trackCount() const noexcept { return count_; }
   size_t liveTrackCount() const noexcept { return liveCount_; }
+  StudioFrozenAudio* frozenTrack(size_t i) noexcept { return i<count_?tracks_[i].frozen.get():nullptr; }
+  std::shared_ptr<StudioFrozenAudio> pageBacking(size_t i) const {
+    return i<count_&&tracks_[i].frozen&&tracks_[i].frozen->duration?tracks_[i].frozen:nullptr;
+  }
+  bool takePageMiss() noexcept { const auto miss=pageMiss_;pageMiss_=false;return miss; }
   size_t frozenSamples() const noexcept { return frozenSamples_; }
   bool acceptsTempo(double bpm) const noexcept {return !frozenCount_||bpm==frozenBpm_;}
   bool acceptsLive(const StudioLiveEvent& event) const noexcept {
@@ -255,20 +279,28 @@ class StudioPlayback {
         const auto& f=*track.frozen;
         const auto first=frozenFirst;
         if(playing&&current==target&&first>=0){
-          if(uint64_t(first)>=f.left.size())continue;
-          const int n=int(std::min<size_t>(frames,f.left.size()-size_t(first)));
-          const float* l=f.left.data()+first;const float* r=f.right.data()+first;
-          if(pan<0)for(int j=0;j<n;++j){left[j]+=gain*(l[j]+r[j]*c);right[j]+=gain*(r[j]*s);}
-          else if(pan>0)for(int j=0;j<n;++j){left[j]+=gain*(l[j]*c);right[j]+=gain*(r[j]+l[j]*s);}
-          else for(int j=0;j<n;++j){left[j]+=gain*l[j];right[j]+=gain*r[j];}
+          if(uint64_t(first)>=f.frames())continue;
+          const int length=int(std::min<size_t>(frames,f.frames()-size_t(first)));
+          for(int start=0;start<length;){
+          const int frame=int(first)+start, offset=f.offset(frame);
+          if(offset<0){pageMiss_=true;break;}
+          const int n=f.duration?std::min(length-start,f.pageFrames-frame%f.pageFrames):length;
+          auto* outL=left+start;auto* outR=right+start;
+          const float* l=f.left.data()+offset;const float* r=f.right.data()+offset;
+          if(pan<0)for(int j=0;j<n;++j){outL[j]+=gain*(l[j]+r[j]*c);outR[j]+=gain*(r[j]*s);}
+          else if(pan>0)for(int j=0;j<n;++j){outL[j]+=gain*(l[j]*c);outR[j]+=gain*(r[j]+l[j]*s);}
+          else for(int j=0;j<n;++j){outL[j]+=gain*l[j];outR[j]+=gain*r[j];}
+          start+=n;
+          }
           continue;
         }
         for(int j=0;j<frames;++j){
           const auto at=first+j;
           const bool steady=current==target;
           if(!steady)current.approach(target,smooth_);
-          if(!playing||at<0||uint64_t(at)>=f.left.size())continue;
-          const float l=f.left[at],r=f.right[at];
+          if(!playing||at<0||uint64_t(at)>=f.frames())continue;
+          const auto offset=f.offset(int(at));if(offset<0){pageMiss_=true;break;}
+          const float l=f.left[offset],r=f.right[offset];
           if(steady){
             left[j]+=gain*(pan<0?l+r*c:pan>0?l*c:l);
             right[j]+=gain*(pan<0?r*s:pan>0?r+l*s:r);
@@ -482,6 +514,7 @@ class StudioPlayback {
     const auto type=e.midi[0]&0xf0;
     if(e.midi[1]>=128||e.midi[2]>=128||(type!=0x80&&type!=0x90&&type!=0xb0&&type!=0xe0))return false;
     if(!tracks_[index].engine)return false;
+    if(e.targetTrack>=0)return index==size_t(e.targetTrack);
     const unsigned channel=(e.midi[0]&0xf)+1;
     if (recordingMask) {
       if (index >= 32 || !(recordingMask & (uint32_t(1) << index))) return false;
@@ -531,6 +564,7 @@ class StudioPlayback {
   int64_t elapsed_=0;
   bool playing_=false;
   size_t count_=0,focus_=0,liveCount_=0,frozenCount_=0,frozenSamples_=0;
+  bool pageMiss_=false;
   double frozenBpm_=0;
   std::array<StudioPlaybackTrack,maxTracks> tracks_{};
   std::array<size_t,maxTracks> cursors_{};

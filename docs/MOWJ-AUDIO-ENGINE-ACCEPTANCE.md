@@ -1,0 +1,29 @@
+# MOWJ Studio audio engine verification
+
+**Status: release blocked.** Integration started from `c58c1cf8fa9cdc057213a6053da912d003000eef` on `dev/mowj-audio-engine`.
+
+## Performance
+
+The dense native probe uses four live tracks. Profiling its baseline attributed approximately 46.7% of sampled self time to Analog, 19.6% to HQ, 16.5% to FM and 9.3% to reverb. Studio mixing was approximately 0.5%. The Analog changes reuse coefficients, pitch increments and filter calculations while their inputs are stable. The Analog reference fixture matched 1,179,648 float samples bit for bit. Offline WASM process CPU for four dense Tabriz instruments improved approximately 2.1% at 44.1 kHz and 2.7% at 48 kHz in paired 10-second renders. The historical 93/254 miss counts came from a deadline probe. Local profiling identifies the dominant processing costs, while the exact cause of those historical outliers remains undetermined.
+
+The candidate still exceeded the callback budget in the four-live-track offline native probe. All eight PCM comparisons matched the baseline. The candidate had zero clipped samples. The counts below are from one 20-second simulated run per configuration. OS wall deadlines and thread CPU deadlines are tested independently.
+
+| Frames | CPU misses at 44.1 kHz | CPU misses at 48 kHz |
+| ---: | ---: | ---: |
+| 32 | 37 | 69 |
+| 64 | 19 | 8 |
+| 128 | 5 | 7 |
+| 256 | 3 | 0 |
+
+## Studio and browser evidence
+
+- The candidate build uses the shared engine for Studio Play. Main and live deployment use their existing entry points. The existing AudioContext supplies the browser rate and latency preferences. Render load, quantum size, frame discontinuities and PCM peaks are available in Studio settings. The browser does not expose a portable hardware underrun counter.
+- The headless browser exercised project round trips, WAV output and Studio Play at 1, 4, 8, 16, 32, 64 and 100 editable tracks. Separate headless runs covered actual 44.1 kHz and 48 kHz Studio contexts with 128-frame quanta. The live-instrument budget is four. Other tracks use frozen PCM, with the editable source retained.
+- Chromium OfflineAudioContext matched its real WASM PCM reference with zero error at both rates. The command fixture also verified non-quantum-aligned transport, targeted MIDI and the finite end position. The native ABI fixture reported zero scoped C++ allocations and frees.
+- The OPFS streaming fixture exercised 100 tracks, multiple pages, seeks and loops at both rates, addressing 169,344,000 stereo PCM bytes at 44.1 kHz and 184,320,000 bytes at 48 kHz. The fixture shares one rendered stem among duplicate tracks. After introducing shared preallocated page storage for identical stems, the rerun reported two startup FIFO underflows per rate and zero FIFO overflows. The streaming capability passed its functional checks and the zero-underrun gate remains open.
+- A 30-minute headless run was started. Chromium logged nine virtual output FIFO underflows in its startup window, so the strict run failed the zero-underrun criterion. A constant-signal AudioWorklet control also logged a startup FIFO underflow in each browser latency mode. This establishes that the virtual audio environment can report underflows even without Studio DSP.
+- No physical audio device is available in this environment. Browser measurements and offline throughput leave hardware latency, native device buffer control and real-device deadline qualification open.
+
+## Release gates still open
+
+Zero missed deadlines under dense load, continuous playback across the full rate and buffer matrix, hardware MIDI and audio output, and continuity through every kind of automation, drum overdub, effect edit, graph replacement and project recovery require further qualification.

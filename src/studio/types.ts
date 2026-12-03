@@ -100,6 +100,8 @@ export interface StudioStemTake extends StudioTake {
   filename: string;
 }
 
+export type StudioTrackFreezeMode = "frozen" | "live";
+
 export interface StudioProjectTrackData {
   id: string;
   name: string;
@@ -113,6 +115,7 @@ export interface StudioProjectTrackData {
   solo: boolean;
   armed: boolean;
   midiChannel: number;
+  freezeMode?: StudioTrackFreezeMode;
   events: StudioMidiEvent[];
   regions?: MidiRegion[];
 }

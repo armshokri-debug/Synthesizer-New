@@ -24,6 +24,7 @@ import { encodeWav, ensureRecorderWorklet, RECORDER_MAX_SECONDS } from "../engin
 import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
+import { SharedStudioTransport } from "./shared-studio-transport";
 import type { NativeStudioSession } from "./native-studio-session";
 import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
 import { preparedPlayback, preparedTrack, type PreparedMacroBinding } from "./prepared-playback";
@@ -197,6 +198,7 @@ interface LiveRecorderSession {
   ctx: AudioContext;
   node: AudioWorkletNode;
   sink: GainNode;
+  source: AudioNode;
   chunks: Float32Array[][];
   frames: number;
   bpm: number;
@@ -300,6 +302,114 @@ export class SY1StudioEngine {
   getFiniteDrumDiagnostics(){return {...this.finiteDrumStats};}
   getFiniteDrumTrackIds():string[]{return [...this.finiteDrumCursors.keys()];}
   private nativeSession: NativeStudioSession | null = null;
+  private sharedTransport: SharedStudioTransport | null = null;
+  private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
+  private sharedPreparing = false;
+  private sharedStopping: Promise<void> | null = null;
+  private sharedRecordingCycle = 0;
+  private sharedTransportActive(): boolean {
+    return import.meta.env?.MODE === "candidate" && !this.nativeSession && !this.clockNowOverride && typeof window !== "undefined";
+  }
+  getSharedAudioDiagnostics() { return this.sharedTransport?.diagnostics ?? null; }
+  isRecording(): boolean { return this.recording; }
+  private sharedError(reason: unknown): void {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail: message }));
+    this.sharedTransport?.dispose();
+    void this.stop(true);
+  }
+
+  private async playShared(countInSeconds: number): Promise<void> {
+    if (this.playing || this.finalizingRecord || this.sharedPreparing || this.sharedStopping) return;
+    this.stopDrumPreview();
+    this.allNotesOff();
+    this.sharedPreparing = true;
+    unlockAudio();
+    const context = getAudioCtx();
+    if (!context) { this.sharedPreparing = false; this.sharedError("AudioContext unavailable"); return; }
+    let started = false;
+    const transport = new SharedStudioTransport(this, context, position => {
+      if (this.sharedTransport !== transport || this.sharedPreparing) return;
+      this.playheadTick = position.beat * STUDIO_PPQ;
+      if (position.playing) {
+        started = true;
+        this.finishSharedRecordingCycle(position.cycle);
+        const at = position.frame / context.sampleRate;
+        this.dispatchRecordingStart(at);
+        this.metronome.schedule(context, context.currentTime, at, position.beat, this.bpm, this.clickEnabled, null, null);
+      } else if (started || this.playheadTick >= this.getTotalTicks()) void this.stop(true);
+      else if (this.countInEnd !== null && this.countInStart !== null) {
+        this.metronome.schedule(context, context.currentTime, this.countInEnd, position.beat,
+          this.bpm, this.clickEnabled, this.countInStart, this.countInEnd);
+      }
+    }, reason => {
+      if (this.sharedTransport === transport) this.sharedError(reason);
+    });
+    this.sharedTransport = transport;
+    const epoch = this.transportEpoch;
+    const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
+    this.sharedRecordingCycle = 0;
+    try {
+      await context.resume();
+      if (epoch !== this.transportEpoch) return;
+      if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output)) {
+        throw Error("Shared Studio WAV capture unavailable");
+      }
+      await transport.start(tick, countInSeconds);
+      if (epoch !== this.transportEpoch) return;
+      const startAt = transport.startFrame / context.sampleRate;
+      this.playing = true;
+      this.playheadTick = transport.position.beat * STUDIO_PPQ;
+      this.anchorAudioTime = startAt;
+      if (countInSeconds) {
+        this.countInStart = startAt - countInSeconds;
+        this.countInEnd = startAt;
+        this.metronome.schedule(context, context.currentTime, startAt, this.playheadTick / STUDIO_PPQ,
+          this.bpm, this.clickEnabled, startAt - countInSeconds, startAt);
+      }
+      if (this.recording) {
+        this.recordingStartAt = startAt;
+        if (this.recorder) this.recorder.startAt = startAt;
+      }
+    } catch (reason) {
+      if (this.sharedTransport === transport) this.sharedError(reason);
+    } finally {
+      if (epoch === this.transportEpoch) this.sharedPreparing = false;
+      this.notify();
+    }
+  }
+
+  private sharedCaptureMix = false;
+  private finishSharedRecordingCycle(cycle: number): void {
+    if (!this.recording || cycle <= this.sharedRecordingCycle) return;
+    this.sharedRecordingCycle = cycle;
+    this.closeLiveRecordedNotes(this.getLoopEndTick(), this.getLoopStartTick());
+  }
+
+  private sharedMidi(track: SY1TrackEngine, status: number, a: number, b: number): void {
+    const preview = this.sharedDrumPreview;
+    if (preview) {
+      if (preview.id === track.id) preview.transport.midi(0, status, a, b);
+      return;
+    }
+    const transport = this.sharedTransport;
+    if (!transport) return;
+    if (track.freezeMode === "frozen") {
+      window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail: "Unfreeze the track before playing live MIDI" }));
+      return;
+    }
+    const rate = transport.output.context.sampleRate;
+    transport.midi(this.tracks.indexOf(track), status, a, b, this.recording && track.armed ? position => {
+      const at = position.frame / rate;
+      if (transport !== this.sharedTransport || !this.canCapturePerformanceAt(at)) return;
+      this.finishSharedRecordingCycle(position.cycle);
+      const tick = Math.round(position.beat * STUDIO_PPQ);
+      if (status === 0x90) this.recordNoteOn(track, a, b / 127, tick, at);
+      else if (status === 0x80) this.recordNoteOff(track, a, tick, at);
+      else if (status === 0xe0) this.addRecordedEvent(track, { type: "pitchBend", tick, value: ((b << 7 | a) - 8192) / 8192 }, at);
+      else this.addRecordedEvent(track, { type: "cc", tick, cc: a, value: b }, at);
+    } : undefined);
+  }
   setNativeSession(session:NativeStudioSession):void { if(this.active||this.playing)throw Error("Studio must be closed");this.nativeSession=session; }
   isNativeSession():boolean{return this.nativeSession!==null;}
   saveNativeProject():void{this.nativeSession?.save();}
@@ -483,6 +593,7 @@ export class SY1StudioEngine {
   }
 
   private notify(): void {
+    this.sharedTransport?.requestSync();
     this.stateListeners.forEach((cb) => cb());
   }
 
@@ -629,6 +740,7 @@ export class SY1StudioEngine {
   /** Lazily attach StudioMasterBus and all tracks to the single shared AudioContext. */
   async ensureAudio(): Promise<AudioContext | null> {
     if(this.nativeSession)return null;
+    if(this.sharedTransport || this.sharedDrumPreview)return getAudioCtxIfAny();
     if (typeof window === "undefined") return null;
     unlockAudio();
     const ctx = getAudioCtx();
@@ -652,6 +764,7 @@ export class SY1StudioEngine {
   /** Synchronous kick for immediate audio unlock + bus attachment inside a user gesture. */
   prepareAudioSync(): AudioContext | null {
     if(this.nativeSession)return null;
+    if(this.sharedTransport || this.sharedDrumPreview)return getAudioCtxIfAny();
     if (typeof window === "undefined") return null;
     unlockAudio();
     const ctx = getAudioCtx();
@@ -697,6 +810,7 @@ export class SY1StudioEngine {
   }
   /** Recent stereo sample-peak snapshot before the safety clipper, not true peak. */
   readMasterPreClipPeak():number{
+    if (this.sharedTransport?.diagnostics) return this.sharedTransport.diagnostics.prePeak;
     let peak=0;
     for(const a of this.masterBus?.preClipAnalysers??[]){
       a.getFloatTimeDomainData(this.preClipMeterBuf as any);
@@ -705,6 +819,7 @@ export class SY1StudioEngine {
     return peak;
   }
   readMasterMeterLevel(): number {
+    if (this.sharedTransport?.diagnostics) return this.sharedTransport.diagnostics.outputPeak;
     if (!this.masterBus) return 0;
     const an = this.masterBus.analyser;
     if (!an || typeof an.getFloatTimeDomainData !== "function") return 0;
@@ -750,7 +865,7 @@ export class SY1StudioEngine {
   }
 
   getCurrentTick(atAudioTime = this.nowAudioTime()): number {
-    if(this.nativeSession)return this.playheadTick;
+    if(this.nativeSession || this.sharedTransport)return this.playheadTick;
     if (!this.playing) return this.playheadTick;
     const wrap = this.pendingLoopWrap;
     if (wrap && atAudioTime < wrap.at) {
@@ -787,7 +902,7 @@ export class SY1StudioEngine {
     if (!this.tracks.some((t) => t.id === id)) return;
     if (this.focusedTrackId === id) return;
     this.focusedTrackId = id;
-    if (this.drumPreview?.track.id !== id && !this.nativeSession?.previewing(id)) this.stopDrumPreview();
+    if (this.drumPreview?.track.id !== id && this.sharedDrumPreview?.id !== id && !this.nativeSession?.previewing(id)) this.stopDrumPreview();
     this.notify();
     this.notifyKeys();
   }
@@ -831,10 +946,30 @@ export class SY1StudioEngine {
     this.notify();
   }
 
+  getTrackFrozen(id: string): boolean {
+    return this.getTrack(id)?.freezeMode === "frozen";
+  }
+
+  setTrackFrozen(id: string, frozen: boolean): void {
+    const track = this.getTrack(id);
+    if (!track) throw Error("Track unavailable");
+    if (this.recording || this.preparingRecord) throw Error("Stop recording before changing Freeze.");
+    if (frozen && (track.armed || track.midiChannel)) throw Error("Disarm the track and clear its MIDI route before freezing.");
+    if (!frozen) {
+      const focus = this.getFocusedTrack();
+      const others = this.tracks.filter(t => t !== track &&
+        (t.armed || t.midiChannel || t.freezeMode === "live" || (t === focus && t.freezeMode !== "frozen")));
+      if (others.length >= 4) throw Error("Live instrument capacity reached. Freeze another track first.");
+    }
+    track.freezeMode = frozen ? "frozen" : "live";
+    this.notify();
+  }
+
   setTrackArmed(id: string, armed: boolean): void {
     const t = this.getTrack(id);
     if (!t) return;
     t.armed = !!armed;
+    if (t.armed && t.freezeMode === "frozen") t.freezeMode = "live";
     if(this.recording&&t.armed)this.fallbackRecordingScores();
     this.notify();
   }
@@ -855,6 +990,7 @@ export class SY1StudioEngine {
     const t = this.getTrack(id);
     if (!t) return;
     t.midiChannel = Math.max(0, Math.min(16, Math.round(channel)));
+    if (t.midiChannel && t.freezeMode === "frozen") t.freezeMode = "live";
     this.notify();
   }
 
@@ -1071,6 +1207,12 @@ export class SY1StudioEngine {
   }
 
   seekToTick(tick: number): void {
+    if(this.sharedTransport){
+      if (!this.recording && !this.sharedPreparing) void this.sharedTransport.seek(Math.max(0, Math.min(this.getTotalTicks() - 1, Math.round(tick))))
+        .then(next => { if (next !== null) { this.playheadTick = next; this.notify(); } })
+        .catch(reason => this.sharedError(reason));
+      return;
+    }
     if(this.nativeSession){try{this.nativeSession.seek(tick);}catch(e){this.nativeSession.error(e);}return;}
     if (this.recording) return;
     for(const id of this.finiteScoreTracks)this.getTrack(id)?.cancelFiniteScore();
@@ -1104,6 +1246,7 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
+    if (this.sharedTransportActive()) return this.playShared(countInSeconds);
     if(this.nativeSession){try{if(countInSeconds)throw Error("Native count-in unavailable");this.nativeSession.play();}catch(e){this.nativeSession.error(e);}return;}
     if (this.playing || this.finalizingRecord || this.preparingFiniteScores) return;
     this.stopDrumPreview();
@@ -1194,17 +1337,20 @@ export class SY1StudioEngine {
     // Keep already scheduled live hits so punch-in captures those that sound
     // after the recording boundary, not just hits scheduled after Record.
     this.preparingRecord = true;
+    const shared = this.sharedTransportActive();
+    this.sharedCaptureMix = shared && !options.midiOnly;
     const patternTrackId = options.patternTrackId ?? this.drumPreview?.track.id;
     this.stopDrumPreview();
     const epoch = this.transportEpoch;
     try {
-      if (!this.clockNowOverride) {
+      if (!shared && !this.clockNowOverride) {
         await this.ensureAudio();
       }
       if (epoch !== this.transportEpoch) return;
       // Prepare the PCM recorder before establishing the MIDI capture boundary.
-      if (!this.clockNowOverride && !options.midiOnly) {
-        await this.startLiveMixRecorder();
+      if (!this.clockNowOverride && !options.midiOnly && (!shared || this.sharedTransport)) {
+        const source = this.sharedTransport?.output;
+        await this.startLiveMixRecorder(source?.context as AudioContext | undefined, source);
         if(epoch!==this.transportEpoch){await this.stopLiveMixRecorder();return;}
       }
       // Ensure at least one track is armed; if none armed, arm the focused track
@@ -1255,8 +1401,21 @@ export class SY1StudioEngine {
   async pause(): Promise<void> { await this.stop(true); }
 
   async stop(preservePosition = false): Promise<void> {
+    const shared = this.sharedTransport;
+    if (!shared) return this.finishStop(preservePosition);
+    if (!this.sharedStopping) {
+      this.sharedStopping = this.finishStop(preservePosition, shared).finally(() => { this.sharedStopping = null; });
+    }
+    return this.sharedStopping;
+  }
+
+  private async finishStop(preservePosition: boolean, shared?: SharedStudioTransport): Promise<void> {
     if(this.nativeSession){try{this.nativeSession.stop(preservePosition);if(!preservePosition&&!this.recording){this.liveDrums.clear();this.notify();}}catch(e){this.nativeSession.error(e);}return;}
-    const stopAt=this.nowAudioTime();
+    this.transportEpoch++;
+    const position = shared && !this.sharedPreparing ? await shared.pause() : null;
+    const stopAt = position ? position.frame / shared!.output.context.sampleRate : this.nowAudioTime();
+    this.sharedPreparing = false;
+    if (shared) this.playheadTick = Math.round((position ?? shared.position).beat * STUDIO_PPQ);
     this.stopDrumPreview();
     this.flushDrumCapture(this.nowAudioTime(), true);
     this.cancelTransportDrums();
@@ -1267,7 +1426,6 @@ export class SY1StudioEngine {
     this.patternCapturedEvents = new WeakSet();
     this.stopLiveArpTimer();
     for (const track of this.tracks) track.liveArpeggiator.stop();
-    this.transportEpoch++;
     this.pendingRecordingStart = null;
     this.recordingStartAt = null;
     this.performanceCaptureTimes = new WeakMap();
@@ -1298,6 +1456,8 @@ export class SY1StudioEngine {
     }
 
     this.playing = false;
+    shared?.dispose();
+    this.sharedTransport = null;
     this.pendingLoopWrap = null;
     this.playheadTick = preservePosition ? stopTick : 0;
     this.anchorTick = this.playheadTick;
@@ -1316,6 +1476,8 @@ export class SY1StudioEngine {
   }
 
   allNotesOff(): void {
+    const shared = this.sharedTransport ?? this.sharedDrumPreview?.transport;
+    if(shared){shared.panic();this.liveHeldTracksByMidi.clear();this.notifyKeys();return;}
     if(this.nativeSession){try{this.nativeSession.panic();}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
     this.finiteScoreTracks.clear();
     this.finiteDrumCursors.clear();
@@ -1345,7 +1507,7 @@ export class SY1StudioEngine {
    * Public so deterministic tests can step exact clock timelines without timers.
    */
   stepScheduler(nowAudioTime: number): void {
-    if(this.nativeSession)return;
+    if(this.nativeSession || this.sharedTransport)return;
     if (!this.playing) { this.stepDrumPreview(nowAudioTime); return; }
     // A direct patch change, panic or engine swap may invalidate the opt-in path.
     const invalid=[...this.finiteScoreTracks].filter(id=>{const t=this.getTrack(id);return !t?.isFiniteScoreArmed()||!t.canUseFiniteScore()||(this.recording&&t.armed);});
@@ -1454,7 +1616,7 @@ export class SY1StudioEngine {
   }
 
   isDrumPreviewEnabled(id: string): boolean {
-    return this.nativeSession?.previewing(id) ?? (this.drumPreview?.track.id === id);
+    return this.nativeSession?.previewing(id) ?? (this.drumPreview?.track.id === id || this.sharedDrumPreview?.id === id);
   }
 
   /** Preview has its own disposable voice graph, with no arrangement or recording dispatch. */
@@ -1464,6 +1626,34 @@ export class SY1StudioEngine {
     const track = this.getTrack(id);
     if (!track?.isDrumTrack()) throw new Error("Choose a drum track.");
     this.stopDrumPreview();
+    if (this.sharedTransportActive()) {
+      this.allNotesOff();
+      unlockAudio();
+      const context = getAudioCtx();
+      if (!context) throw Error("AudioContext unavailable");
+      const project = this.exportNativeDrumPreview(id);
+      // Preview has its own transient one-track arrangement. It never writes
+      // its synthesized pattern to the editable instrument's regions.
+      const transport = new SharedStudioTransport(this, context, () => {}, reason => {
+        if (this.sharedDrumPreview?.transport !== transport) return;
+        this.stopDrumPreview();
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error", {
+          detail: reason instanceof Error ? reason.message : String(reason)
+        }));
+      }, project);
+      const unsubscribe = track.onChange(() => {
+        if (this.sharedDrumPreview?.transport === transport) this.startDrumPreview(id);
+      });
+      this.sharedDrumPreview = { id, transport, unsubscribe };
+      void context.resume().then(() => transport.start(0, 0)).catch(reason => {
+        if (this.sharedDrumPreview?.transport === transport) {
+          this.stopDrumPreview();
+          this.sharedError(reason);
+        }
+      });
+      this.notify();
+      return;
+    }
     const context = this.clockNowOverride ? null : this.prepareAudioSync();
     if (!this.clockNowOverride && (!context || !this.masterBus)) throw new Error("Audio is unavailable.");
     const voice = new SY1TrackEngine({ id: "drum-preview", name: "Drum Preview", machineId: track.machineId,
@@ -1491,6 +1681,13 @@ export class SY1StudioEngine {
 
   stopDrumPreview(): void {
     if(this.nativeSession){if(this.nativeSession.stopPreview())this.notify();return;}
+    if (this.sharedDrumPreview) {
+      const preview = this.sharedDrumPreview;
+      this.sharedDrumPreview = null;
+      preview.unsubscribe();
+      preview.transport.dispose();
+      this.notify();
+    }
     const preview = this.drumPreview;
     if (!preview) return;
     this.drumPreview = null;
@@ -1873,7 +2070,7 @@ export class SY1StudioEngine {
 
   liveNoteOn(midi: number, velocity = 0.85, midiChannel = 0): void {
     if(this.nativeSession){try{this.nativeSession.noteOn(midi,velocity);}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
-    if (!this.clockNowOverride) this.prepareAudioSync();
+    if (!this.sharedTransport && !this.clockNowOverride) this.prepareAudioSync();
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const vel = Math.max(1 / 127, Math.min(1, Number(velocity) || 0.85));
     const targets = this.resolveLiveTargets(midiChannel);
@@ -1895,6 +2092,7 @@ export class SY1StudioEngine {
 
     for (const track of targets) {
       heldSet.add(track.id);
+      if (this.sharedTransport || this.sharedDrumPreview) { this.sharedMidi(track, 0x90, m, Math.round(vel * 127)); continue; }
       if (!track.isDrumTrack() && track.patch.arpOn === "on") {
         track.liveArpeggiator.noteOn(m, vel, track.patch, this.liveArpStart(track, now));
         if (!this.clockNowOverride && this.liveArpTimer === null) {
@@ -1926,6 +2124,7 @@ export class SY1StudioEngine {
 
     for (const track of targets) {
       heldSet?.delete(track.id);
+      if (this.sharedTransport || this.sharedDrumPreview) { this.sharedMidi(track, 0x80, m, 0); continue; }
       if (track.liveArpeggiator.noteOff(m, track.patch)) continue;
       track.noteOff(m, 0);
 
@@ -1945,6 +2144,11 @@ export class SY1StudioEngine {
     this.finishRecordingLoopBoundary(now);
     const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
     for (const track of targets) {
+      if (this.sharedTransport || this.sharedDrumPreview) {
+        const raw = Math.min(16383, Math.round(8192 + v * 8192));
+        this.sharedMidi(track, 0xe0, raw & 127, raw >> 7);
+        continue;
+      }
       track.setPitchBend(v);
       if (this.canCapturePerformanceAt(now) && track.armed) {
         track.addEvent({ type: "pitchBend", tick, value: v });
@@ -1960,6 +2164,10 @@ export class SY1StudioEngine {
     const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
     const val7 = Math.max(0, Math.min(127, Math.round(value)));
     for (const track of targets) {
+      if (this.sharedTransport || this.sharedDrumPreview) {
+        if (cc === 1 || cc === 64) this.sharedMidi(track, 0xb0, cc, val7);
+        continue;
+      }
       if (cc === 64) {
         track.setSustainPedal(val7 >= 64, 0);
         if (this.canCapturePerformanceAt(now) && track.armed) {
@@ -1981,14 +2189,13 @@ export class SY1StudioEngine {
 
   isFocusedNoteSounding(midi: number): boolean {
     if(this.nativeSession)return this.nativeSession.held(midi);
+    if (this.sharedTransport || this.sharedDrumPreview) return this.liveHeldTracksByMidi.get(midi)?.has(this.getFocusedTrack().id) ?? false;
     return this.getFocusedTrack().isNoteSounding(midi);
   }
 
   // ------------------------------------------------------- live WAV recorder ---
-  private async startLiveMixRecorder(): Promise<boolean> {
-    if (this.recorder || !this.masterBus) return false;
-    const ctx = getAudioCtxIfAny();
-    if (!ctx || this.masterBus.ctx !== ctx) return false;
+  private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap): Promise<boolean> {
+    if (this.recorder || !ctx || !source || source.context !== ctx) return false;
     const ok = await ensureRecorderWorklet(ctx);
     if (!ok) return false;
 
@@ -2007,6 +2214,7 @@ export class SY1StudioEngine {
       ctx,
       node,
       sink,
+      source,
       chunks: [[], []],
       frames: 0,
       bpm: this.bpm,
@@ -2045,7 +2253,7 @@ export class SY1StudioEngine {
       }
     };
 
-    this.masterBus.tap.connect(node);
+    source.connect(node);
     node.connect(sink);
     sink.connect(ctx.destination);
     this.recorder = rec;
@@ -2063,7 +2271,7 @@ export class SY1StudioEngine {
         if (finished) return;
         finished = true;
         try { rec.node.port.onmessage = null; } catch (e) {}
-        try { this.masterBus?.tap.disconnect(rec.node); } catch (e) {}
+        try { rec.source.disconnect(rec.node); } catch (e) {}
         try { rec.node.disconnect(); rec.sink.disconnect(); } catch (e) {}
         const rate=rec.ctx.sampleRate;
         const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
@@ -2156,6 +2364,7 @@ export class SY1StudioEngine {
           solo: t.solo,
           armed: t.armed,
           midiChannel: t.midiChannel,
+          ...(t.freezeMode ? { freezeMode: t.freezeMode } : {}),
           events: regions.length ? flattenRegions(regions) : [],
           regions: regions.map(cloneRegion)
         };
@@ -2196,6 +2405,37 @@ export class SY1StudioEngine {
     }, STUDIO_MAX_TRACKS);
   }
 
+  exportSharedPlayback() {
+    const editable = this.exportProject();
+    const project = preparedPlayback(editable, data => {
+      const track = this.getTrack(data.id);
+      if (!track) throw Error("Shared Studio track disappeared");
+      return preparedTrack(data, track, editable.bpm);
+    }, STUDIO_MAX_TRACKS);
+    const limit = this.getTotalTicks();
+    return { ...project, tracks: project.tracks.map(prepared => {
+      if (!this.isLiveDrumEnabled(prepared.trackId)) return prepared;
+      const track = this.getTrack(prepared.trackId)!;
+      const bank = track.getTrackDrumBank();
+      // Compile active step patterns to the same MIDI timeline as Piano Roll notes.
+      const events: StudioMidiEvent[] = [...prepared.events];
+      let seed = 0x32efa553;
+      const random = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+      for (let cursor = 0; cursor < limit;) {
+        const pattern = drumPatternMidi(bank.patterns[bank.selected], track.patch, project.editableProject.bpm, random);
+        for (const event of pattern.events) {
+          const tick = event.tick + cursor;
+          if (tick < limit) events.push({ ...event, tick });
+        }
+        cursor += pattern.length;
+      }
+      return { ...prepared, events };
+    }) };
+  }
+
   /** Isolated prepared drum preview. The editable arrangement is never changed.
    * A 12-step pattern repeats four times across three 4/4 bars (exact seam).
    * Probability is baked for this preview snapshot, as for inserted MIDI. */
@@ -2206,7 +2446,7 @@ export class SY1StudioEngine {
     const bars=pattern.length===3*STUDIO_PPQ?3:1;
     const events=Array.from({length:bars*4*STUDIO_PPQ/pattern.length},(_,i)=>pattern.events.map(e=>({...e,tick:e.tick+i*pattern.length}))).flat();
     const preview={...project,bars,loopEnabled:true,loopStartBar:1,loopEndBar:bars,focusedTrackId:id,
-      tracks:[{...data,events,regions:[],armed:false,mute:false,solo:false}]};
+      tracks:[{...data,events,regions:[],armed:false,midiChannel:0,freezeMode:undefined,mute:false,solo:false}]};
     const payload=preparedPlayback(preview,t=>preparedTrack(t,track,preview.bpm),STUDIO_MAX_TRACKS);
     return {...payload,transport:{format:"sy1-native-studio-transport",version:1,projectId:preview.id,beat:0,bpm:preview.bpm,playing:true,loopEnabled:true,loopStartBar:1,loopEndBar:bars}};
   }
@@ -2378,6 +2618,7 @@ export class SY1StudioEngine {
       track.mute = td.mute;
       track.solo = td.solo;
       track.armed = td.armed;
+      track.freezeMode = td.freezeMode;
       if (td.regions) track.setRegions(td.regions, td.events);
       else track.setEvents(td.events);
       track.syncTempo(proj.bpm);
@@ -2601,7 +2842,7 @@ export class SY1StudioEngine {
    * isolated SY-1 AudioWorklet tracks and identical FX + StudioMasterBus.
    */
   async bounceSharedArrangementWav() {
-    const project=this.exportNativePlayback();
+    const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;
     const rate=getAudioCtxIfAny()?.sampleRate??48000;
     const frames=Math.ceil(project.editableProject.bars*4*60*rate/bpm);
