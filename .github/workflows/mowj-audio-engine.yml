@@ -12,6 +12,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Verify generated factory text vocabulary
+        run: |
+          c++ -std=c++17 -O2 native/web/factory_text_probe.cpp -o "$RUNNER_TEMP/factory-text"
+          "$RUNNER_TEMP/factory-text"
       - name: Exact FM envelope and HQ unison cache regression
         shell: bash
         run: |

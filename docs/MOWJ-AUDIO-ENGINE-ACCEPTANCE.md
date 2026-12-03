@@ -37,3 +37,9 @@ The isolated native capacity diagnostic lifts the four-live-track ceiling ONLY i
 ## Independent virtual-output startup comparison
 
 An isolated Chromium process/profile per sample rate, graph type and startup order compares a constant-signal AudioWorklet with the real 100-track OPFS fixture, using the same interactive latency hint and virtual sink. Early-resume and suspended preparation are compared. Logs preserve Chromium FIFO warnings separately from worklet frame gaps, processor failures, clipping and frozen-page errors. The experiment is diagnostic; virtual-device warning counts do not certify hardware or close the zero-underrun release gate. No production transport policy is changed before results are available.
+
+## Capacity and startup results (runs 47071183860 and 47071970560)
+
+The completed capacity sweep confirmed 20-second passing counts for dense mixed live tracks: at 44.1 kHz, 9/7/7/9 tracks for 32/64/128/256 frames; at 48 kHz, 10/8/8/13. These are isolated native observations, not browser or hardware capacity guarantees. The current runtime cap is unchanged.
+
+The completed WASM job of run 47071970560 reported zero virtual FIFO underflows in all four constant-signal controls and four warning lines in each of the four Studio scenarios, no FIFO overflows, no worklet frame gaps, no clipping and successful paged playback. Startup order alone did not remove the warnings. The factory string lookup setup previously walked 62,440 patch entries containing 8,960 text occurrences but only 49 unique values for each new Engine. A generated vocabulary now builds exactly the same per-instance string map from unique entries. This removes redundant setup work without altering preset values or render arithmetic. The effect on startup warnings still requires the paired browser experiment. The release gate remains open.

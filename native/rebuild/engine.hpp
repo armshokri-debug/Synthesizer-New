@@ -7,6 +7,7 @@
 #include "../dsp/strings.hpp"
 #include "../dsp/vector.hpp"
 #include "factory_presets.hpp"
+#include "factory_patch_texts.hpp"
 #include "arpeggiator.hpp"
 #include "drum_analog.hpp"
 #include "drum_styles.hpp"
@@ -53,11 +54,9 @@ class Engine {
  public:
   explicit Engine(double rate) : clock_{rate}, tehran_(rate), tabriz_(rate), kashan_(&clock_), shiraz_(&clock_), nishapur_(&clock_), effects_(rate), arp_(rate), drums_(rate), drumSeq_(rate), drumGlue_(rate) {
     for (std::size_t i = 0; i < keys_.size(); ++i) keys_[i] = patchKeys[i];
-    for (std::size_t i = 0; i < std::size(patchValues); ++i) {
-      if (!patchValues[i].text) continue;
-      auto result = texts_.try_emplace(patchValues[i].text);
-      if (result.second) result.first->second = patchValues[i].text;
-    }
+    // Generated unique strings preserve the complete factory vocabulary without
+    // repeatedly walking all preset entries during worklet construction.
+    for (const auto* value : factoryPatchTexts) texts_.try_emplace(value, value);
     selectProgram(0);
   }
 
