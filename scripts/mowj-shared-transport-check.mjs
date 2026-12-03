@@ -116,7 +116,12 @@ try {
         events:[{type:'noteOn',tick:0,midi:48+i*5,velocity:.45},{type:'noteOff',tick:240,midi:48+i*5}]}));
       await engine.loadProject({...mixed,tracks:four,focusedTrackId:four[0].id});
       engine.setRecordingSettings({countIn:false,mode:'overdub'});
-      engine.setLoopEnabled(true);
+      // A 2-bar loop at 240 BPM is only 2 seconds. The 32-note take is
+      // longer, so same-pitch overdubs may legitimately merge, and a held
+      // note crossing the seam is split. Count physical inputs on a
+      // non-wrapping arrangement; exercise the loop seam separately below.
+      engine.setBars(16);
+      engine.setLoopEnabled(false);
       engine.liveNoteOn(60,.5);
       await new Promise(resolve=>setTimeout(resolve,80));
       engine.liveNoteOff(60);
@@ -141,15 +146,39 @@ try {
           if(Number.isFinite(diag?.renderLoad))peakLoad=Math.max(peakLoad,diag.renderLoad);
           check(!faults.length&&snapshot().recording,'recording remains active');
         }
+        await wait(()=>shared.receipts.size===0,'all four-track MIDI receipts');
+        const raw=engine.getTracks()[0].events.filter(e=>e.midi===midi);
+        check(raw.filter(e=>e.type==='noteOn').length===32&&raw.filter(e=>e.type==='noteOff').length===32,
+          'all raw MIDI pairs retained '+JSON.stringify({trial,raw,position:shared.position}));
+        check(shared.position.cycle===0,'no loop seam in exact-count trial');
         await engine.pause();
         const audio=engine.getLastLiveTake();
         const recorded=engine.exportProject().tracks[0].events.filter(e=>e.midi===midi);
-        check(recorded.filter(e=>e.type==='noteOn').length===32&&recorded.filter(e=>e.type==='noteOff').length===32,'all MIDI pairs retained');
+        check(recorded.filter(e=>e.type==='noteOn').length===32&&recorded.filter(e=>e.type==='noteOff').length===32,
+          'all exported MIDI pairs retained '+JSON.stringify({trial,recorded,raw}));
         check(audio?.wav?.size>44&&audio.durationSec>1,'four-track live PCM captured');
         trials.push({startupMs,live:report.live,frozen:report.frozen,peakLoad,wavBytes:audio.wav.size,notes:recorded.length});
         await engine.stop();
       }
-      return { playingPeak, cutover, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, trials, faults };
+      // Verify a held note is intentionally split across the recording loop
+      // boundary, rather than misclassifying the two segments as extra input.
+      engine.setBars(2);
+      engine.setLoopRange(1,2);
+      engine.setLoopEnabled(true);
+      await engine.record({midiOnly:true});
+      await wait(()=>snapshot().recording&&snapshot().currentTick>3300&&snapshot().currentTick<3650,'approach loop seam');
+      const loopTransport=engine.sharedTransport;
+      const cycle=loopTransport.position.cycle;
+      engine.liveNoteOn(81,.6);
+      await wait(()=>engine.getTracks()[0].events.some(e=>e.midi===81&&e.type==='noteOn'&&e.tick>3300),'held note before seam');
+      await wait(()=>loopTransport.position.cycle>cycle,'recording loop wrap');
+      engine.liveNoteOff(81);
+      await wait(()=>loopTransport.receipts.size===0,'loop release receipt');
+      await engine.pause();
+      const seam=engine.exportProject().tracks[0].events.filter(e=>e.midi===81);
+      check(seam.length===4&&seam.some(e=>e.type==='noteOn'&&e.tick===0)&&
+        seam.some(e=>e.type==='noteOff'&&e.tick===3840),'held note split at loop boundary '+JSON.stringify(seam));
+      return { playingPeak, cutover, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, trials, seam, faults };
     })()`),
     new Promise((_, reject) => { watchdog = setTimeout(() => reject(Error('Studio transport check timed out')), 90000); })
   ]);
