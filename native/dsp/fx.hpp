@@ -111,13 +111,22 @@ struct StereoDelayLine {
   }
   void read(double d, double& l, double& r) const noexcept {
     double pos = w - d;
-    while (pos < 0) pos += N;
+    // Reference reverb callers clamp d to [1, N-2]. One wrap suffices.
+    if (pos < 0) pos += N;
     const int i = static_cast<int>(pos);
     const double f = pos - i;
     const int ai=i&(N-1),bi=(i+1)&(N-1);
-    const auto a = ai<valid?buf[ai]:Frame{}, b = bi<valid?buf[bi]:Frame{};
-    l = a.l * (1 - f) + b.l * f;
-    r = a.r * (1 - f) + b.r * f;
+    // Once the ring is full (normal steady state), both taps are valid.
+    // Preserve the original interpolation and lazy-discard semantics.
+    if (valid == N) {
+      const auto a = buf[ai], b = buf[bi];
+      l = a.l * (1 - f) + b.l * f;
+      r = a.r * (1 - f) + b.r * f;
+    } else {
+      const auto a = ai<valid?buf[ai]:Frame{}, b = bi<valid?buf[bi]:Frame{};
+      l = a.l * (1 - f) + b.l * f;
+      r = a.r * (1 - f) + b.r * f;
+    }
   }
 };
 

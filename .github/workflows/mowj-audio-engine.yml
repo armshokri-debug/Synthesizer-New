@@ -64,6 +64,36 @@ jobs:
           c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/studio_playback_test.cpp -pthread -o "$RUNNER_TEMP/playback"
           "$RUNNER_TEMP/playback"
           test "$after" -eq 0 && test "$da" -eq 0
+      - name: Exact reverb PCM and full native buffer deadline matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/matrix-base"
+          git archive 35a93c3a26e1a3f6dbee5808450910121cc25414 native | tar -x -C "$RUNNER_TEMP/matrix-base"
+          cp native/web/reverb_pcm_probe.cpp "$RUNNER_TEMP/matrix-base/native/web/"
+          for kind in before after; do
+            root="$PWD"
+            if [[ "$kind" == before ]]; then root="$RUNNER_TEMP/matrix-base"; fi
+            c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/reverb_pcm_probe.cpp" -o "$RUNNER_TEMP/reverb-$kind"
+            "$RUNNER_TEMP/reverb-$kind" "$RUNNER_TEMP/reverb-$kind.f64"
+            c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/studio_abi.cpp" "$root/native/web/studio_deadline_probe.cpp" -o "$RUNNER_TEMP/matrix-$kind"
+          done
+          cmp "$RUNNER_TEMP/reverb-before.f64" "$RUNNER_TEMP/reverb-after.f64"
+          echo 'PASS exact reference reverb PCM: three rates, modulated delay wraps, decay automation and lazy history reset' | tee evidence/reverb-parity.log
+          failed=0
+          for block in 32 64 128 256; do
+            for kind in before after; do
+              status=0
+              "$RUNNER_TEMP/matrix-$kind" 20 --block "$block" --require-deadlines > "evidence/matrix-$block-$kind.log" 2>&1 || status=$?
+              cat "evidence/matrix-$block-$kind.log"
+              echo "Matrix buffer=$block $kind exit=$status" | tee -a evidence/matrix-status.log
+              if [[ "$status" -gt 1 || ( "$kind" == after && "$status" -ne 0 ) ]]; then failed=1; fi
+              grep '^PCM hash=' "evidence/matrix-$block-$kind.log" > "evidence/matrix-$block-$kind.pcm" || failed=1
+              if [[ "$(wc -l < "evidence/matrix-$block-$kind.pcm")" -ne 2 ]]; then failed=1; fi
+            done
+            cmp "evidence/matrix-$block-before.pcm" "evidence/matrix-$block-after.pcm" || failed=1
+          done
+          test "$failed" -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
