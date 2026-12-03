@@ -1,5 +1,5 @@
 // Isolated native capacity characterization, NOT browser or hardware acceptance.
-// Only the copied diagnostic build lifts the normal four-live-track ceiling.
+// The diagnostic supplies its own budget independently of the host policy.
 #include "studio_abi.h"
 #include "../rebuild/engine.hpp"
 #include <algorithm>
@@ -40,7 +40,7 @@ int main(int argc,char**argv){const int seconds=argc>1?std::atoi(argv[1]):10;req
  for(double rate:{44100.,48000.}){
   if(selectedRate&&rate!=selectedRate)continue;
   constexpr double bpm=120,beats=4;const int length=int(rate*seconds);
-  require(sy1_web_init(rate));
+  require(sy1_web_init_budget(rate,tracks));
   const double gainScale=4.0/std::max(4,tracks);
   for(int t=0;t<tracks;++t){
    const int kind=t%4;

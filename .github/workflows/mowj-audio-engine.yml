@@ -1,7 +1,7 @@
 name: MOWJ audio engine isolated gates
 on:
   push:
-    branches: [dev/mowj-audio-engine]
+    branches: [dev/mowj-audio-engine, dev/mowj-audio-engine-rt-lifecycle]
 permissions:
   contents: read
 jobs:
@@ -118,17 +118,12 @@ jobs:
         block: [32, 64, 128, 256]
     steps:
       - uses: actions/checkout@v4
-      - name: Measure live capacity in a disposable native source copy
+      - name: Measure live capacity with an explicit diagnostic budget
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p evidence "$RUNNER_TEMP/capacity"
-          cp -a native "$RUNNER_TEMP/capacity/"
-          root="$RUNNER_TEMP/capacity/native"
-          # Diagnostic ONLY: normal native and WASM builds retain the existing cap.
-          grep -Fq 'maxLiveTracks = 4,' "$root/rebuild/studio_playback.hpp"
-          sed -i 's/maxLiveTracks = 4,/maxLiveTracks = maxTracks,/' "$root/rebuild/studio_playback.hpp"
-          c++ -std=c++17 -O3 -ffp-contract=off "$root/web/studio_abi.cpp" "$root/web/studio_capacity_probe.cpp" -o "$RUNNER_TEMP/capacity-probe"
+          mkdir -p evidence
+          c++ -std=c++17 -O3 -ffp-contract=off native/web/studio_abi.cpp native/web/studio_capacity_probe.cpp -o "$RUNNER_TEMP/capacity-probe"
           rate=${{ matrix.rate }}
           block=${{ matrix.block }}
           best=0

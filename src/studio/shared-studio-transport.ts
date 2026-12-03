@@ -14,6 +14,10 @@ export class SharedStudioTransport {
   private disposed = false;
   private running = false;
   private graph: Graph | null = null;
+  private graphGain: GainNode | null = null;
+  private previousCommand: ReturnType<SharedStudioTransport["command"]> | null = null;
+  private cutoverFrame = 0;
+  private readonly retired = new Map<Graph, { gain: GainNode; timer: ReturnType<typeof setTimeout> }>();
   private session: Session | null = null;
   private currentKey = "";
   private mixerKey = "";
@@ -37,7 +41,8 @@ export class SharedStudioTransport {
     private readonly context: AudioContext,
     private readonly onClock: (position: RenderPosition) => void,
     private readonly onError: (reason: unknown) => void,
-    private readonly preview?: PlaybackProject
+    private readonly preview?: PlaybackProject,
+    private readonly onPreparationError = onError
   ) {
     this.output = context.createGain();
     this.output.gain.value = masterGainFor(getMasterVolume());
@@ -60,14 +65,21 @@ export class SharedStudioTransport {
     if (!graph) throw Error("Shared Studio is preparing");
     const revision = ++this.transportRevision;
     const command = this.command(tick / STUDIO_PPQ, playing);
-    const prepared = await graph.preparePosition(command);
+    let prepared;
+    try { prepared = await graph.preparePosition(command); }
+    catch (error) {
+      if (this.disposed || graph !== this.graph || revision !== this.transportRevision) return null;
+      throw error;
+    }
     if (this.disposed || this.isPausing || graph !== this.graph || revision !== this.transportRevision) return null;
     this.running = playing;
     this.transportKey = this.controlKey();
+    this.previousCommand = command;
     this.position = { ...this.position, beat: command.beat, cycle: 0, playing };
     const nowFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
     if (delaySeconds > 0) this.startFrame = nowFrame + Math.ceil(delaySeconds * this.context.sampleRate);
-    graph.node.port.postMessage(this.startFrame > nowFrame ? { ...prepared, frame: this.startFrame } : prepared);
+    const earliest = Math.max(this.startFrame, this.cutoverFrame);
+    graph.node.port.postMessage(earliest > nowFrame ? { ...prepared, frame: earliest } : prepared);
     return command.beat * STUDIO_PPQ;
   }
 
@@ -78,13 +90,15 @@ export class SharedStudioTransport {
 
   private projectKey(project: PlaybackProject): string {
     return JSON.stringify([project.editableProject.id, project.editableProject.bpm, project.editableProject.bars,
-      project.tracks.length > 4 ? project.focusedTrackIndex : 0,
+      project.focusedTrackIndex,
       project.tracks.map(({ trackId, nativePatch, midiChannel, events }) => [trackId, nativePatch, midiChannel, events]),
       project.editableProject.tracks.map(track => [track.armed, track.freezeMode])]);
   }
 
   async start(tick: number, delaySeconds: number): Promise<void> {
-    const session = await createScalableStudioSession(this.context, "./shared-studio/", { allowRunning: true });
+    const session = await createScalableStudioSession(this.context, "./shared-studio/", {
+      allowRunning: true, measureCapacity: true
+    });
     if (this.disposed) { session.dispose(); return; }
     this.session = session;
     await this.replace(this.preview ?? this.engine.exportSharedPlayback(), tick);
@@ -96,13 +110,43 @@ export class SharedStudioTransport {
     this.poll = setInterval(() => {
       this.graph?.node.port.postMessage({ type: "clock" });
       if (++polls % 5 === 0) this.graph?.node.port.postMessage({ type: "diagnostics" });
+      if (this.changed && this.graph && !this.engine.hasSharedLiveNotes(this.graph.liveIndices)) this.requestSync();
     }, 40);
     this.requestSync();
   }
 
-  private async replace(project: PlaybackProject, tick: number) {
+  private beatAtFrame(frame: number): number {
+    const command = this.previousCommand;
+    const {beat, frame: anchor, playing} = this.position;
+    if (!command || !playing || frame <= anchor) return beat;
+    const samplesPerBeat = this.context.sampleRate * 60 / command.bpm;
+    const end = command.loop ? command.loopEnd : command.endBeat;
+    const remaining = Math.max(0, Math.round((end - beat) * samplesPerBeat));
+    const elapsed = frame - anchor;
+    if (elapsed < remaining) return beat + elapsed / samplesPerBeat;
+    if (!command.loop) return end;
+    const length = Math.max(1, Math.round((end - command.loopStart) * samplesPerBeat));
+    return command.loopStart + ((elapsed - remaining) % length) / samplesPerBeat;
+  }
+
+  private retire(graph: Graph, gain: GainNode, end: number): void {
+    const check = () => {
+      if (this.context.state !== "closed" && this.context.currentTime < end) {
+        this.retired.get(graph)!.timer = setTimeout(check, 20);
+        return;
+      }
+      this.retired.delete(graph);
+      graph.dispose();
+      gain.disconnect();
+    };
+    this.retired.set(graph, { gain, timer: setTimeout(check, 20) });
+  }
+
+  private async replace(project: PlaybackProject, tick: number): Promise<boolean> {
     const session = this.session;
-    if (!session) return;
+    if (!session) return false;
+    const revision = this.transportRevision;
+    const controlKey = this.controlKey();
     const command = this.command(tick / STUDIO_PPQ, false);
     const frames = Math.ceil(command.endBeat * 60 * this.context.sampleRate / command.bpm);
     const tracks = project.editableProject.tracks;
@@ -112,17 +156,33 @@ export class SharedStudioTransport {
       { initialTransport: command, monitor: true });
     try {
       await next.ready;
-      if (this.disposed || this.isPausing) return;
+      if (this.disposed || this.isPausing) return false;
       const previous = this.graph;
+      const previousGain = this.graphGain;
+      let cutover = 0;
       if (previous) {
-        const resume = this.command(this.position.beat, this.running);
+        if (this.engine.hasSharedLiveNotes(previous.liveIndices) || this.engine.isRecording() ||
+            revision !== this.transportRevision || this.controlKey() !== controlKey ||
+            (this.running && !this.position.playing)) return false;
+        const rate = this.context.sampleRate;
+        cutover = Math.ceil((this.context.currentTime + 0.1) * rate);
+        const beat = this.beatAtFrame(cutover);
+        if (this.running && !command.loop && beat >= command.endBeat) return false;
+        const resume = this.command(beat, this.running);
         const prepared = await next.preparePosition(resume);
-        if (this.disposed || this.isPausing) return;
-        next.node.port.postMessage(prepared);
+        if (this.disposed || this.isPausing || this.engine.hasSharedLiveNotes(previous.liveIndices) ||
+            this.engine.isRecording() || revision !== this.transportRevision ||
+            this.controlKey() !== controlKey || this.context.currentTime * rate + 512 >= cutover) return false;
+        next.node.port.postMessage({ ...prepared, frame: cutover });
+        this.previousCommand = resume;
+        this.transportKey = controlKey;
       }
+      const gain = this.context.createGain();
+      gain.gain.value = previous ? 0 : 1;
       next.node.port.addEventListener("message", ({ data }) => {
         if (this.graph !== next) return;
         if (data?.type === "clock") {
+          if (data.frame < cutover) return;
           this.position = data;
           if (!this.isPausing) this.onClock(data);
         } else if (data?.type === "transportApplied" && data.id === 0) {
@@ -137,12 +197,24 @@ export class SharedStudioTransport {
         }
       });
       next.onError((reason: string) => { if (this.graph === next) this.onError(Error(reason)); });
-      previous?.dispose();
       this.receipts.clear();
       this.graph = next;
-      next.node.connect(this.output);
+      this.graphGain = gain;
+      this.cutoverFrame = cutover;
+      next.node.connect(gain);
+      gain.connect(this.output);
+      if (previous && previousGain) {
+        const rate = this.context.sampleRate;
+        const start = cutover / rate, end = (cutover + Math.ceil(rate * 0.008)) / rate;
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(1, end);
+        previousGain.gain.setValueAtTime(1, start);
+        previousGain.gain.linearRampToValueAtTime(0, end);
+        this.retire(previous, previousGain, end);
+      }
       this.currentKey = this.projectKey(project);
       this.mixerKey = "";
+      return true;
     } finally {
       if (next !== this.graph) next.dispose();
     }
@@ -164,7 +236,20 @@ export class SharedStudioTransport {
         if (!this.engine.isRecording()) {
           const project = this.engine.exportSharedPlayback();
           if (this.projectKey(project) !== this.currentKey) {
-            await this.replace(project, this.position.beat * STUDIO_PPQ);
+            if (this.engine.hasSharedLiveNotes(this.graph.liveIndices) ||
+                this.context.currentTime * this.context.sampleRate < this.cutoverFrame) {
+              this.changed = true;
+              break;
+            }
+            try {
+              if (!await this.replace(project, this.position.beat * STUDIO_PPQ)) {
+                this.changed = true;
+                break;
+              }
+            } catch (reason) {
+              if (!this.disposed) this.onPreparationError(reason);
+              break;
+            }
           }
           if (this.controlKey() !== this.transportKey) {
             await this.seek(this.position.beat * STUDIO_PPQ);
@@ -182,14 +267,19 @@ export class SharedStudioTransport {
     finally { this.syncing = false; }
   }
 
-  midi(track: number, status: number, a: number, b: number, receipt?: (p: MidiReceipt) => void): void {
+  midi(trackId: string, status: number, a: number, b: number, receipt?: (p: MidiReceipt) => void): void {
+    const graph = this.graph;
+    if (!graph || this.disposed || this.isPausing) return;
+    // A project edit can reorder tracks before its graph reaches publication.
+    const track = graph.liveIndices.get(trackId);
+    if (track === undefined) return;
     const id = receipt ? ++this.midiId : undefined;
-    if (!this.graph || this.disposed || this.isPausing) return;
     if (id !== undefined) {
       if (this.receipts.size >= 1024) { this.onError(Error("Shared Studio MIDI acknowledgments overflow")); return; }
       this.receipts.set(id, receipt!);
     }
-    this.graph.node.port.postMessage({ type: "midi", track, status, a, b, ui: true, id });
+    const frame = this.context.currentTime * this.context.sampleRate < this.cutoverFrame ? this.cutoverFrame : undefined;
+    graph.node.port.postMessage({ type: "midi", track, status, a, b, ui: true, id, frame });
   }
 
   async pause(): Promise<RenderPosition | null> {
@@ -207,7 +297,8 @@ export class SharedStudioTransport {
       const timer = setTimeout(() => finish(null), 300);
       this.pauseReceipt = finish;
       // Leave at least one render block for queued live MIDI before the pause boundary.
-      graph.node.port.postMessage({ ...command, id: 0, useCurrentBeat: true, frame: Math.ceil(now) + 512 });
+      graph.node.port.postMessage({ ...command, id: 0, useCurrentBeat: true,
+        frame: Math.max(this.cutoverFrame, Math.ceil(now)) + 512 });
     });
   }
 
@@ -221,6 +312,13 @@ export class SharedStudioTransport {
     this.pauseReceipt?.(null);
     this.session?.dispose();
     this.graph = null;
+    this.graphGain?.disconnect();
+    this.graphGain = null;
+    for (const { gain, timer } of this.retired.values()) {
+      clearTimeout(timer);
+      gain.disconnect();
+    }
+    this.retired.clear();
     this.unsubscribeVolume();
     this.output.disconnect();
   }

@@ -25,6 +25,7 @@ import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport } from "./shared-studio-transport";
+import { MAX_WEB_LIVE } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
 import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
 import { preparedPlayback, preparedTrack, type PreparedMacroBinding } from "./prepared-playback";
@@ -312,6 +313,12 @@ export class SY1StudioEngine {
   }
   getSharedAudioDiagnostics() { return this.sharedTransport?.diagnostics ?? null; }
   isRecording(): boolean { return this.recording; }
+  hasSharedLiveNotes(indices: ReadonlyMap<string, number>): boolean {
+    for (const tracks of this.liveHeldTracksByMidi.values()) {
+      for (const id of tracks) if (indices.has(id)) return true;
+    }
+    return false;
+  }
   private sharedError(reason: unknown): void {
     const message = reason instanceof Error ? reason.message : String(reason);
     window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail: message }));
@@ -344,6 +351,11 @@ export class SY1StudioEngine {
       }
     }, reason => {
       if (this.sharedTransport === transport) this.sharedError(reason);
+    }, undefined, reason => {
+      if (this.sharedTransport === transport) {
+        const detail = reason instanceof Error ? reason.message : String(reason);
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail }));
+      }
     });
     this.sharedTransport = transport;
     const epoch = this.transportEpoch;
@@ -389,7 +401,7 @@ export class SY1StudioEngine {
   private sharedMidi(track: SY1TrackEngine, status: number, a: number, b: number): void {
     const preview = this.sharedDrumPreview;
     if (preview) {
-      if (preview.id === track.id) preview.transport.midi(0, status, a, b);
+      if (preview.id === track.id) preview.transport.midi(track.id, status, a, b);
       return;
     }
     const transport = this.sharedTransport;
@@ -399,7 +411,7 @@ export class SY1StudioEngine {
       return;
     }
     const rate = transport.output.context.sampleRate;
-    transport.midi(this.tracks.indexOf(track), status, a, b, this.recording && track.armed ? position => {
+    transport.midi(track.id, status, a, b, this.recording && track.armed ? position => {
       const at = position.frame / rate;
       if (transport !== this.sharedTransport || !this.canCapturePerformanceAt(at)) return;
       this.finishSharedRecordingCycle(position.cycle);
@@ -959,7 +971,8 @@ export class SY1StudioEngine {
       const focus = this.getFocusedTrack();
       const others = this.tracks.filter(t => t !== track &&
         (t.armed || t.midiChannel || t.freezeMode === "live" || (t === focus && t.freezeMode !== "frozen")));
-      if (others.length >= 4) throw Error("Live instrument capacity reached. Freeze another track first.");
+      const limit = this.sharedTransportActive() ? MAX_WEB_LIVE : 4;
+      if (others.length >= limit) throw Error("Live instrument capacity reached. Freeze another track first.");
     }
     track.freezeMode = frozen ? "frozen" : "live";
     this.notify();

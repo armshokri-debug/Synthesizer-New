@@ -51,6 +51,18 @@ try {
       await wait(() => snapshot().playing && snapshot().currentTick > 0, 'Studio Play');
       await wait(() => engine.getSharedAudioDiagnostics()?.outputPeak > 0, 'worklet PCM');
       const playingPeak = engine.getSharedAudioDiagnostics().outputPeak;
+      const transport = engine.sharedTransport;
+      const originalGraph = transport.graph;
+      engine.liveNoteOn(67, .5);
+      check(engine.addTrack(), 'add track while playing');
+      await new Promise(resolve => setTimeout(resolve, 150));
+      check(transport.graph === originalGraph, 'a held live note must keep its graph');
+      engine.liveNoteOff(67);
+      await wait(() => transport.graph !== originalGraph, 'publish replacement graph');
+      const cutover = transport.cutoverFrame;
+      check(Number.isSafeInteger(cutover) && cutover > 0, 'sample-addressed graph cutover');
+      await wait(() => transport.position.frame >= cutover && transport.retired.size === 0, 'finish graph crossfade');
+      check(snapshot().playing, 'transport stays running across replacement');
       engine.seekToTick(3100);
       await wait(() => snapshot().currentTick >= 3100, 'seek');
       await wait(() => snapshot().currentTick < 1600, 'loop wrap');
@@ -80,7 +92,7 @@ try {
       await engine.pause();
       const take = engine.getLastLiveTake();
       check(take?.sampleRate > 0 && take.wav?.size > 44 && take.durationSec > 0, 'WAV capture');
-      return { playingPeak, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, faults };
+      return { playingPeak, cutover, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, faults };
     })()`),
     new Promise((_, reject) => { watchdog = setTimeout(() => reject(Error('Studio transport check timed out')), 45000); })
   ]);

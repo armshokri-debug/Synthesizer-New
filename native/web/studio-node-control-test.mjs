@@ -18,7 +18,7 @@ candidate=await prepareSharedStudioNode(ctx,{});candidate.dispose();await assert
 ctx.state='running';await assert.rejects(prepareSharedStudioNode(ctx,{}),/Suspend/);ctx.state='suspended';
 // Session shutdown also disposes any prepared graph, even when ready is pending.
 globalThis.Worker=class{terminate(){this.terminated=true;}};
-const session=await createScalableStudioSession(ctx);
+const session=await createScalableStudioSession(ctx,'./shared-studio/',{prepareTables:false});
 const project={format:'sy1-native-studio-playback',version:1,focusedTrackIndex:0,tracks:[{trackId:'a',nativePatch:{},events:[],midiChannel:0}]};
 candidate=await session.prepare(project,120,128);session.dispose();await assert.rejects(candidate.ready,/disposed/);assert.equal(candidate.node.closed,1);await assert.rejects(session.prepare(project,120,128),/available/);
 console.log('PASS: relative deployment paths, initialization and runtime failure cleanup, idempotent disposal, suspended-context guard, session shutdown; control only');

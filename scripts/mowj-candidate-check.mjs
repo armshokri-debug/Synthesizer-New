@@ -91,6 +91,8 @@ try {
       click('play');
       await waitFor(()=>engine.getSharedAudioDiagnostics()?.outputPeak>0,count+'-track Studio Play PCM');
       const started=performance.now();
+      const {live, frozen}=engine.sharedTransport.graph.report;
+      if(live+frozen!==count)throw Error('Live and frozen track accounting mismatch');
       const duration=count===${soakTracks}?Math.max(1,${soakSeconds}):1;
       if(${requestedRate}&&window.mowjTestSampleRate!==${requestedRate})throw Error('Browser AudioContext sample rate mismatch');
       const before=engine.getPlayheadPosition().currentTick;
@@ -119,7 +121,7 @@ try {
       }while(performance.now()-started<duration*1000);
       click('stop');
       await waitFor(()=>!engine.isPlaying()&&engine.getPlayheadPosition().currentTick===0,'Studio Stop');
-      rows.push({tracks:count,wavRate:sampleRate,liveRate:window.mowjTestSampleRate??null,bytes:bytes.length,headlessSeconds:duration,
+      rows.push({tracks:count,live,frozen,wavRate:sampleRate,liveRate:window.mowjTestSampleRate??null,bytes:bytes.length,headlessSeconds:duration,
         peak:maxPeak,maxRenderLoad,quantum:diagnostics.quantum,frameGaps:diagnostics.frameGaps,overFrames:diagnostics.overFrames});
     }
     return rows;

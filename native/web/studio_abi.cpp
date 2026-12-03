@@ -6,7 +6,7 @@ using namespace sy1::rebuild;
 namespace {
 constexpr int capacity=256, liveCapacity=1024, textCapacity=256;
 struct State {
-  explicit State(double r):rate(r), playback(r), clock(r) {}
+  State(double r,size_t liveBudget):rate(r), playback(r,liveBudget), clock(r) {}
   double rate;
   StudioPlayback playback;
   StudioClock clock;
@@ -30,7 +30,17 @@ bool midi(int s,int a,int b){return s>=0&&s<=255&&a>=0&&a<128&&b>=0&&b<128&&((s&
 bool pending(){return state&&!state->ready&&state->pending.engine;}
 }
 extern "C" {
-int sy1_web_init(double rate){if(!finiteRange(rate,8000,192000)||state)return 0;state=std::make_unique<State>(rate);return 1;}
+#if defined(__EMSCRIPTEN__)
+static_assert(std::is_trivially_copyable_v<sy1::hq::Tables>);
+int sy1_web_hq_table_bytes(){return sizeof(sy1::hq::Tables);}
+const void* sy1_web_build_hq_tables(){return state?nullptr:&sy1::hq::tables();}
+void* sy1_web_reserve_hq_tables(){return state?nullptr:sy1::hq::reservePreparedTables();}
+#endif
+int sy1_web_init_budget(double rate,int liveBudget){
+ if(!finiteRange(rate,8000,192000)||state||liveBudget<1||size_t(liveBudget)>StudioPlayback::maxTracks)return 0;
+ state=std::make_unique<State>(rate,size_t(liveBudget));return 1;
+}
+int sy1_web_init(double rate){return sy1_web_init_budget(rate,StudioPlayback::maxLiveTracks);}
 void sy1_web_destroy(){state.reset();}
 char* sy1_web_text(int i){return i>=0&&i<3?texts[i]:nullptr;}
 int sy1_web_program(const char* machine,const char* preset,const char* drum){
@@ -39,7 +49,7 @@ int sy1_web_program(const char* machine,const char* preset,const char* drum){
  int fallback=-1;for(int i=0;i<programCount;++i){const auto& p=factoryPrograms[i];if(std::strcmp(machine,p.machineId))continue;if(fallback<0)fallback=i;if(!std::strcmp(preset,p.presetId))return i;}return fallback;
 }
 int sy1_web_track(int program,double volume,double pan,int mute,int solo,int channel){
- if(!state||state->ready||state->pending.engine||state->pendingFrozen||state->playback.trackCount()>=StudioPlayback::maxTracks||state->playback.liveTrackCount()>=StudioPlayback::maxLiveTracks||program<0||program>=Engine::developmentProgramCount||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo)||channel<0||channel>16)return 0;
+ if(!state||state->ready||state->pending.engine||state->pendingFrozen||state->playback.trackCount()>=StudioPlayback::maxTracks||state->playback.liveTrackCount()>=state->playback.liveBudget()||program<0||program>=Engine::developmentProgramCount||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo)||channel<0||channel>16)return 0;
  auto& t=state->pending;t.engine=std::make_unique<Engine>(state->rate);t.engine->reloadProgram(program);t.volume=volume;t.pan=pan;t.mute=mute;t.solo=solo;t.midiChannel=channel;state->tuning={};state->vector.clear();return 1;
 }
 int sy1_web_number(const char* key,double value){if(!pending()||!validText(key)||!std::isfinite(value))return 0;state->pending.engine->setProductNumber(key,value);return 1;}

@@ -11,7 +11,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     const setup = options.profileStartup ? [] : null;
     const mark = setup ? label=>setup.push({label,epochMs:Date.now(),frame:currentFrame}) : undefined;
     mark?.('constructor');
-    this.engine = createStudioWasm(options.module, sampleRate, options.project, mark);
+    this.engine = createStudioWasm(options.module, sampleRate, options.project, mark, options.tables, options.liveBudget);
     this.monitor = options.monitor ? new StudioOutputMonitor(sampleRate) : null;
     this.renderFrames = options.renderFrames ?? 0;
     this.remaining = this.renderFrames;
@@ -22,6 +22,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.midi = new Uint8Array(queueSize * 4);
     this.targets = new Int16Array(queueSize);
     this.head = this.tail = 0;
+    this.renderedEnd = null;
     this.transportQueue = new Array(64);
     this.transportHead = this.transportTail = 0;
     this.panic = this.failed = false;
@@ -59,7 +60,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   receive(message) {
     if (this.failed) return;
     if (message?.type === 'clock') {
-      this.port.postMessage({type:'clock', frame:currentFrame, beat:this.engine.beatAt(),
+      this.port.postMessage({type:'clock', frame:this.renderedEnd??currentFrame, beat:this.engine.beatAt(),
         playing:this.engine.playing(), cycle:this.engine.cycleAt()});
     } else if (message?.type === 'diagnostics') {
       if (this.monitor) this.port.postMessage(this.monitor.snapshot());
@@ -156,6 +157,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       start += count;
     }
     if (this.failed) { left.fill(0); right.fill(0); return false; }
+    this.renderedEnd = currentFrame + length;
     this.monitor?.finish(startTime, left.length, currentFrame);
     if (this.pageEpoch >= 0) {
       const frame = this.engine.pageBeat();

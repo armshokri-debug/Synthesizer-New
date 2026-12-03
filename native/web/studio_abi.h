@@ -5,7 +5,13 @@ extern "C" {
 #endif
 // v1: one renderer per isolated module instance. Setup and destruction must
 // never run in a connected real-time callback. All output storage is fixed.
+#if defined(__EMSCRIPTEN__)
+int sy1_web_hq_table_bytes(void);
+const void* sy1_web_build_hq_tables(void);
+void* sy1_web_reserve_hq_tables(void);
+#endif
 int sy1_web_init(double rate);
+int sy1_web_init_budget(double rate, int live_budget);
 void sy1_web_destroy(void);
 int sy1_web_program(const char* machine, const char* preset, const char* drum);
 int sy1_web_track(int program, double volume, double pan, int mute, int solo, int channel);

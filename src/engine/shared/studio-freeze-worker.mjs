@@ -2,11 +2,11 @@
 // The caller retains the original editable project and must invalidate/rebuild
 // the asset when its notes, patch, automation, tempo or sample rate changes.
 import {FREEZE_PAGE_FRAMES} from './studio-freeze-plan.mjs';
-import {createStudioWasm} from './studio-wasm.mjs';
-function renderTrack(module, rate, bpm, frames, track, consume) {
+import {buildStudioTables,createStudioWasm} from './studio-wasm.mjs';
+function renderTrack(module, rate, bpm, frames, track, consume, tables) {
   if(!Number.isInteger(frames)||frames<1||!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||frames>Math.floor(2049*60*rate/bpm)||track?.frozen)throw Error('Invalid freeze request');
   const source={...track,volume:1,pan:0,mute:false,solo:false,midiChannel:0};
-  const engine=createStudioWasm(module,rate,{format:'sy1-native-studio-playback',version:1,tracks:[source],focusedTrackIndex:0,masterTrimDb:0});
+  const engine=createStudioWasm(module,rate,{format:'sy1-native-studio-playback',version:1,tracks:[source],focusedTrackIndex:0,masterTrimDb:0},undefined,tables);
   try {
     const capacity=Math.min(FREEZE_PAGE_FRAMES,frames);
     const left=new Float32Array(capacity),right=new Float32Array(capacity);
@@ -19,13 +19,44 @@ function renderTrack(module, rate, bpm, frames, track, consume) {
     }
   } finally {engine.dispose();}
 }
-export function renderFrozenTrack(module,rate,bpm,frames,track){
+export function renderFrozenTrack(module,rate,bpm,frames,track,tables){
   if(!Number.isInteger(frames)||frames<1||frames>128*1024*1024/8)throw Error('Invalid in-memory freeze duration');
   const left=new Float32Array(frames),right=new Float32Array(frames);
-  renderTrack(module,rate,bpm,frames,track,(at,l,r)=>{left.set(l,at);right.set(r,at);});
+  renderTrack(module,rate,bpm,frames,track,(at,l,r)=>{left.set(l,at);right.set(r,at);},tables);
   return {rate,bpm,left,right};
 }
-async function renderFile(m){
+function qualifyLiveTracks(module,rate,project,minimum,tables){
+  const block=128, blocks=32, allowedMs=1000*block*blocks/rate*.40;
+  const left=new Float32Array(block),right=new Float32Array(block);
+  const notes=[43,48,55,60,64,69,72,76];
+  function passes(count){
+    const engine=createStudioWasm(module,rate,{
+      ...project,tracks:project.tracks.slice(0,count)
+    },undefined,tables,count);
+    try {
+      function window(){
+        const start=performance.now();
+        for(let i=0;i<blocks;i++){
+          if(i===0||i===blocks/2){
+            for(let track=0;track<count;track++)for(const note of notes){
+              const status=i===0?144:128;
+              if(!engine.live(0,status,note,100,true,track))throw Error('Studio capacity probe MIDI failed');
+            }
+          }
+          if(!engine.renderClocked(left,right,0,block,false))throw Error('Studio capacity probe render failed');
+        }
+        return performance.now()-start;
+      }
+      for(let warmup=0;warmup<4;warmup++)window();
+      for(let measured=0;measured<4;measured++)if(window()>allowedMs)return false;
+      return true;
+    } finally {engine.dispose();}
+  }
+  // Keep the highest verified prefix. No running playback state enters this probe.
+  for(let n=project.tracks.length;n>=minimum;n--)if(passes(n))return n;
+  return 0;
+}
+async function renderFile(m,tables){
   const name='stem-'+m.id;
   const entry=await m.directory.getFileHandle(name,{create:true});
   try {
@@ -39,7 +70,7 @@ async function renderFile(m){
         if(handle.write(left,{at:offset})!==left.byteLength||
             handle.write(right,{at:offset+left.byteLength})!==right.byteLength)
           throw Error('Incomplete freeze page write');
-      });
+      },tables);
       handle.flush();
     } finally {handle.close();}
     const file=await entry.getFile();
@@ -48,9 +79,22 @@ async function renderFile(m){
   }catch(error){await m.directory.removeEntry(name);throw error;}
 }
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
+  // This Worker belongs to a session that pins one compiled module revision.
+  let oscillatorTables;
   self.onmessage=async({data:m})=>{
     try {
-      const frozen=m.directory?await renderFile(m):renderFrozenTrack(m.module,m.rate,m.bpm,m.frames,m.track);
+      oscillatorTables??=buildStudioTables(m.module);
+      if (m.type==='tables') {
+        const tables=oscillatorTables.slice(0);
+        self.postMessage({type:'tables',id:m.id,tables},[tables]);
+        return;
+      }
+      if (m.type==='qualify') {
+        const budget=qualifyLiveTracks(m.module,m.rate,m.project,m.budget,oscillatorTables);
+        self.postMessage({type:'qualified',id:m.id,budget});
+        return;
+      }
+      const frozen=m.directory?await renderFile(m,oscillatorTables):renderFrozenTrack(m.module,m.rate,m.bpm,m.frames,m.track,oscillatorTables);
       self.postMessage({type:'frozen',id:m.id,frozen},m.directory?[]:[frozen.left.buffer,frozen.right.buffer]);
     }catch(error){self.postMessage({type:'error',id:m?.id,reason:String(error)});}
   };

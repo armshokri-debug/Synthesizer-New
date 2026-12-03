@@ -129,7 +129,9 @@ class StudioPlayback {
   // paged/disk-backed playback; never silently truncate a prepared clip.
   static constexpr size_t maxFrozenSamples = 128ull*1024*1024/sizeof(float);
   static constexpr int ppq = 480, scratchFrames = 256;
-  explicit StudioPlayback(double rate) : rate_(rate), localClock_(rate), smooth_(static_cast<float>(1-std::exp(-1/(rate*.012)))) {}
+  explicit StudioPlayback(double rate, size_t liveBudget=maxLiveTracks)
+      : rate_(rate), liveBudget_(std::clamp(liveBudget, size_t(1), maxTracks)), localClock_(rate),
+        smooth_(static_cast<float>(1-std::exp(-1/(rate*.012)))) {}
   bool addTrack(StudioPlaybackTrack track) {
     if (count_ >= maxTracks || bool(track.engine)==bool(track.frozen) || track.events.size()>maxEventsPerTrack ||
         !std::isfinite(track.volume) || !std::isfinite(track.pan) ||
@@ -151,7 +153,7 @@ class StudioPlayback {
         frozenSamples_+=f.left.capacity()+f.right.capacity();
       }
       frozenBpm_=f.bpm;++frozenCount_;
-    } else if(liveCount_>=maxLiveTracks) return false;
+    } else if(liveCount_>=liveBudget_) return false;
     for (auto& event : track.events)
       if (event.tick < 0 || event.tick > 512*4*ppq || event.midi[1]>=128 || event.midi[2]>=128 ||
           (event.midi[0]!=0x80 && event.midi[0]!=0x90 && event.midi[0]!=0xb0 && event.midi[0]!=0xe0)) return false;
@@ -173,6 +175,7 @@ class StudioPlayback {
   }
   size_t trackCount() const noexcept { return count_; }
   size_t liveTrackCount() const noexcept { return liveCount_; }
+  size_t liveBudget() const noexcept { return liveBudget_; }
   StudioFrozenAudio* frozenTrack(size_t i) noexcept { return i<count_?tracks_[i].frozen.get():nullptr; }
   std::shared_ptr<StudioFrozenAudio> pageBacking(size_t i) const {
     return i<count_&&tracks_[i].frozen&&tracks_[i].frozen->duration?tracks_[i].frozen:nullptr;
@@ -551,6 +554,7 @@ class StudioPlayback {
     }
   };
   double rate_,master_=1,anchor_=0,bpm_=0;
+  const size_t liveBudget_;
   StudioClock localClock_;
   uint64_t localSampleFrame_=0;
   bool localEnabled_=false,clickEnabled_=false,clickAccent_=false;

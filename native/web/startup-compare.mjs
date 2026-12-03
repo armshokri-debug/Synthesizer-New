@@ -72,7 +72,7 @@ try{
       const paged=kind==='studio', count=paged?100:kind==='live1'?1:4;
       const tracks=Array.from({length:count},(_,i)=>({...template,trackId:'startup-'+i,midiChannel:0,volume:paged?(i<4?0:.006):.15,events:paged&&i<4?[]:events}));
       const project={...fixture,editableProject:{...fixture.editableProject,bars:5,bpm,tracks:[]},focusedTrackIndex:0,tracks};
-      session=await createScalableStudioSession(context,'/',{allowRunning:order==='early',warmStartup:mode==='warm'});
+      session=await createScalableStudioSession(context,'/',{allowRunning:order==='early',prepareTables:mode==='warm'});
       const initial={beat:0,bpm,playing:false,endBeat:20};
       phase('sessionLoaded');
       graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true,profileStartup:true});
@@ -87,6 +87,7 @@ try{
       setup=await graph.ready;
       phase('nodeReady');
       if(!Array.isArray(setup)||setup.at(-1)?.label!=='ready')throw Error('Missing setup phase evidence');
+      if(setup.some(x=>x.label==='tablesInstalled')!==(mode==='warm'))throw Error('Wrong oscillator table preparation path');
       if(paged?(graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024):graph.report.frozen!==0)throw Error('Not the expected fixture');
       phase('studioBeforeConnect');
       graph.node.connect(context.destination);

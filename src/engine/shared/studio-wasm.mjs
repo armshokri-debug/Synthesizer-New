@@ -1,7 +1,7 @@
-import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS} from './studio-freeze-plan.mjs';
+import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,MAX_WEB_LIVE} from './studio-freeze-plan.mjs';
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
-export function createStudioWasm(module, rate, project, mark) {
+function instantiateStudio(module, mark) {
   const imports = {};
   // A standalone module may import WASI process/error functions. Never fake a
   // successful syscall or allow unknown imports to silently return zero.
@@ -17,8 +17,28 @@ export function createStudioWasm(module, rate, project, mark) {
   mark?.('afterInstance');
   if (typeof e._initialize !== 'function') throw Error('Expected standalone reactor WASM');
   e._initialize();
+  return e;
+}
+
+export function buildStudioTables(module) {
+  const e = instantiateStudio(module);
+  const address = e.sy1_web_build_hq_tables();
+  if (!address) throw Error('Could not build Studio oscillator tables');
+  return e.memory.buffer.slice(address, address + e.sy1_web_hq_table_bytes());
+}
+
+export function createStudioWasm(module, rate, project, mark, tables, liveBudget=4) {
+  const e = instantiateStudio(module, mark);
+  if (tables !== undefined) {
+    const size = e.sy1_web_hq_table_bytes();
+    if (!(tables instanceof ArrayBuffer) || tables.byteLength !== size) throw Error('Invalid Studio oscillator tables');
+    const address = e.sy1_web_reserve_hq_tables();
+    if (!address) throw Error('Could not reserve Studio oscillator tables');
+    new Uint8Array(e.memory.buffer, address, size).set(new Uint8Array(tables));
+    mark?.('tablesInstalled');
+  }
   const check = (ok, name) => { if (!ok) throw Error(`Native Studio rejected ${name}`); };
-  check(e.sy1_web_init(rate), 'sample rate');
+  check(Number.isInteger(liveBudget)&&liveBudget>=1&&liveBudget<=MAX_WEB_LIVE&&e.sy1_web_init_budget(rate,liveBudget), 'sample rate and live budget');
   mark?.('nativeInit');
   const memory = e.memory.buffer;
   const bytes = new Uint8Array(memory);
@@ -55,7 +75,7 @@ export function createStudioWasm(module, rate, project, mark) {
   const pageChannels = new Array(ids.length);
   for(const [index,t] of project.tracks.entries()){
     const f=t.frozen;
-    if(!f){if(++liveCount>4)throw Error('At most four live DSP tracks; prepare a freeze cache first');continue;}
+    if(!f){if(++liveCount>liveBudget)throw Error('Live DSP exceeds the prepared budget');continue;}
     if(!mixValid(t)||t.midiChannel!==0||f.rate!==rate||!num(f.bpm,20,400)||
       (f.paged?!integer(f.frames,1,Math.floor(2049*60*rate/f.bpm)):
         !(f.left instanceof Float32Array)||!(f.right instanceof Float32Array)||!f.left.length||f.left.length!==f.right.length)||

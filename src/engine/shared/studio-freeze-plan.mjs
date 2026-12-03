@@ -3,10 +3,12 @@
 export const FREEZE_PAGE_FRAMES = 16384;
 export const FREEZE_PAGE_SLOTS = 4;
 export const FREEZE_BYTES = 128 * 1024 * 1024;
+// Resource ceiling for the fixed 256 MiB WASM arena, independent of CPU policy.
+export const MAX_WEB_LIVE = 16;
 const fail = reason => { throw Error(reason); };
 export function planStudioFreeze(project, rate, bpm, frames, {liveIds=[], freezeIds=[], maxLive=4, maxBytes=FREEZE_BYTES,paged=false}={}) {
   if(project?.format!=='sy1-native-studio-playback'||project.version!==1||!Array.isArray(project.tracks)||project.tracks.length<1||project.tracks.length>100||!Number.isInteger(project.focusedTrackIndex)||!project.tracks[project.focusedTrackIndex])fail('Invalid Studio project');
-  if(!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||!Number.isSafeInteger(frames)||frames<1||frames>Math.floor(2049*60*rate/bpm)||!Number.isInteger(maxLive)||maxLive<1||maxLive>4||!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>FREEZE_BYTES||!Array.isArray(liveIds)||!Array.isArray(freezeIds))fail('Invalid freeze budget');
+  if(!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||!Number.isSafeInteger(frames)||frames<1||frames>Math.floor(2049*60*rate/bpm)||!Number.isInteger(maxLive)||maxLive<1||maxLive>MAX_WEB_LIVE||!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>FREEZE_BYTES||!Array.isArray(liveIds)||!Array.isArray(freezeIds))fail('Invalid freeze budget');
   // Copy before asynchronous work so edits cannot race the renderer.
   const snapshot=structuredClone(project), tracks=snapshot.tracks;
   const ids=new Set(tracks.map(t=>t.trackId));
@@ -20,6 +22,7 @@ export function planStudioFreeze(project, rate, bpm, frames, {liveIds=[], freeze
   if(!frozen.has(focus))live.add(focus);
   for(const id of live)if(frozen.has(id))fail('Unfreeze the track before routing or recording MIDI');
   if(live.size>maxLive)fail('Live/armed MIDI tracks exceed the live DSP budget');
+  const requiredLive=live.size;
   for(const t of tracks)if(live.size<maxLive&&!frozen.has(t.trackId))live.add(t.trackId);
   const bytes=(tracks.length-live.size)*frames*8;
   if(!Number.isSafeInteger(bytes)||(!paged&&bytes>maxBytes))fail('Project exceeds in-memory freeze budget; paged cache required');
@@ -30,7 +33,7 @@ export function planStudioFreeze(project, rate, bpm, frames, {liveIds=[], freeze
   const bars=snapshot.editableProject?.bars;
   if(jobs.length&&bars!==undefined&&(!Number.isInteger(bars)||bars<1||bars>512||frames<Math.ceil(bars*4*60*rate/bpm)))fail('Freeze duration must cover the full arrangement');
   for(const {track} of jobs)for(const e of track.events)if(!Number.isInteger(e.tick)||e.tick<0||Math.round(e.tick*rate*60/(480*bpm))>=frames)fail('Freeze duration must cover every timeline event');
-  return {snapshot,live,jobs,bytes,rate,bpm,frames,paged:paged&&bytes>maxBytes};
+  return {snapshot,live,requiredLive,jobs,bytes,rate,bpm,frames,paged:paged&&bytes>maxBytes};
 }
 function validClip(clip,plan){
   if(plan.paged){
@@ -87,20 +90,31 @@ export function createFreezeWorkerClient(module,workerURL){
     if(m.type==='frozen'){
       if(m.frozen.name)files.add(m.frozen.name);
       p.resolve(m.frozen);
-    }else p.reject(Error(m.reason??'Freeze Worker failure'));
+    }else if(m.type==='tables')p.resolve(m.tables);
+    else if(m.type==='qualified')p.resolve(m.budget);
+    else p.reject(Error(m.reason??'Freeze Worker failure'));
   };
   worker.onerror=e=>{closed=true;worker.terminate();reject(e.message||'Freeze Worker error');};
   worker.onmessageerror=()=>{closed=true;worker.terminate();reject('Freeze Worker message error');};
+  const request = message => new Promise((resolve,reject)=>{
+    pending={id:++id,resolve,reject};
+    try{worker.postMessage({...message,id,module});}
+    catch(error){pending=null;reject(error);}
+  });
   return {
-    async render(request){
+    tables(){
       if(closed||pending)throw Error('Freeze Worker unavailable');
-      const folder=request.paged?(await getDirectory()).folder:undefined;
+      return request({type:'tables'});
+    },
+    qualify(project,rate,budget){
       if(closed||pending)throw Error('Freeze Worker unavailable');
-      return new Promise((resolve,reject)=>{
-        pending={id:++id,resolve,reject};
-        try{worker.postMessage({...request,id,module,directory:folder});}
-        catch(error){pending=null;reject(error);}
-      });
+      return request({type:'qualify',project,rate,budget});
+    },
+    async render(renderRequest){
+      if(closed||pending)throw Error('Freeze Worker unavailable');
+      const folder=renderRequest.paged?(await getDirectory()).folder:undefined;
+      if(closed||pending)throw Error('Freeze Worker unavailable');
+      return request({...renderRequest,directory:folder});
     },
     prune(retained){
       if(!directory||closed)return;

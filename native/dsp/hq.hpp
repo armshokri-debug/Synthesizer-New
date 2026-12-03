@@ -51,6 +51,11 @@ struct Tables {
   float wave[3][TBL_COUNT][TBL_N + 1];  // saw, square, triangle; ~1 MB
   int tblH[TBL_COUNT];
 
+#if defined(__EMSCRIPTEN__)
+  struct Prepared {};
+  explicit Tables(Prepared) noexcept {}
+#endif
+
   Tables() {
     for (int i = 0; i <= SINE_N; i++) sine[i] = static_cast<float>(std::sin((2 * PI * i) / SINE_N));
     for (int j = 0; j < TBL_COUNT; j++) {
@@ -101,8 +106,30 @@ struct Tables {
   }
 };
 
+#if defined(__EMSCRIPTEN__)
+// Each standalone WASM instance is single-threaded and has its own memory.
+// The Worker builds the immutable tables with the same WASM math as playback.
+inline const Tables*& tableStorage() noexcept {
+  static const Tables* value = nullptr;
+  return value;
+}
+
+inline Tables* reservePreparedTables() {
+  auto& value = tableStorage();
+  if (value) return nullptr;
+  auto* prepared = new Tables(Tables::Prepared{});
+  value = prepared;
+  return prepared;
+}
+#endif
+
 inline const Tables& tables() {
+#if defined(__EMSCRIPTEN__)
+  auto& t = tableStorage();
+  if (!t) t = new Tables();
+#else
   static const Tables* t = new Tables();  // built once on first engine construction, never freed
+#endif
   return *t;
 }
 

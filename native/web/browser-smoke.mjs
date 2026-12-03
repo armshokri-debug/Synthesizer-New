@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
+const distinctStems=process.env.SY1_DISTINCT_STEMS==='1';
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
 const files=new Map([['/', ['text/html',Buffer.from('<!doctype html><title>SY-1 validation</title>')]],['/project.json',['application/json',readFileSync(fixture)]]]);
 for(const name of ['studio.wasm','studio-worklet.mjs','studio-output.mjs','studio-wasm.mjs','studio-offline.mjs','studio-node.mjs','studio-pager.mjs','studio-freeze-plan.mjs','studio-freeze-worker.mjs'])files.set('/'+name,[name.endsWith('.wasm')?'application/wasm':'text/javascript',readFileSync(join(assets,name))]);
@@ -122,7 +123,8 @@ try{
        {type:'noteOff',tick:beat*480+450,midi:60}
      ]).flat();
      const tracks=Array.from({length:100},(_,i)=>({...template,trackId:'page-test-'+i,midiChannel:0,
-       volume:i<4?0:.006,events:i<4?[]:events}));
+       volume:i<4?0:.006,events:i<4?[]:${distinctStems}
+         ?events.map(e=>e.type==='noteOn'?{...e,velocity:(i+20)/127}:e):events}));
      const project={...fixture,editableProject:{...fixture.editableProject,bars,bpm,tracks:[]},
        focusedTrackIndex:0,tracks};
      const context=new AudioContext({sampleRate:rate,sinkId:{type:'none'}});
@@ -135,7 +137,8 @@ try{
        graph.onError(error=>failure=error);
        graph.node.connect(context.destination);
        await graph.ready;
-       if (graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024)
+       if (graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024||
+           graph.report.rendered!== (${distinctStems}?96:1))
          throw Error('Fixture did not require a disk freeze');
        let clock, diagnostics, pageChanges=0;
        graph.node.port.addEventListener('message', ({data})=>{
@@ -167,7 +170,7 @@ try{
      }
    }
    return reports;
- })()`),unexpectedExit,new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('Paged browser test timeout')),60000);})]);
+ })()`),unexpectedExit,new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('Paged browser test timeout')),distinctStems?300000:60000);})]);
  console.log('PASS: real-clock Chromium AudioWorklet, 100 tracks in OPFS freeze mode, page prefetch, seeks and loop wraps (virtual output)',JSON.stringify(streaming));
 
 }finally{
