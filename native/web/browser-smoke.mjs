@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { waitForCdp,CdpClient } from '../../scripts/studio-cdp.mjs';
+import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
 const files=new Map([['/', ['text/html',Buffer.from('<!doctype html><title>SY-1 validation</title>')]],['/project.json',['application/json',readFileSync(fixture)]]]);
@@ -15,12 +15,20 @@ for(const name of ['studio.wasm','studio-worklet.mjs','studio-output.mjs','studi
 const server=createServer((req,res)=>{const f=files.get(req.url);if(!f){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':f[0],'Cache-Control':'no-store'}).end(f[1]);});
 server.listen(0,'127.0.0.1');await once(server,'listening');
 const dir=mkdtempSync(join(tmpdir(),'sy1-shared-browser-')),port=Number(process.env.SY1_CDP_PORT??19284);
-const proc=spawn(process.env.SY1_CHROME_BIN??'chromium',['--headless','--autoplay-policy=no-user-gesture-required','--no-sandbox','--disable-dev-shm-usage',`--user-data-dir=${dir}`,`--remote-debugging-port=${port}`,`http://127.0.0.1:${server.address().port}/`],{stdio:['ignore','ignore','inherit']});
+const origin = 'http://127.0.0.1:' + server.address().port;
+const proc=spawn(process.env.SY1_CHROME_BIN??'chromium',['--headless','--autoplay-policy=no-user-gesture-required','--no-sandbox','--disable-dev-shm-usage',`--user-data-dir=${dir}`,`--remote-debugging-port=${port}`,'--no-first-run','about:blank'],{stdio:['ignore','ignore','inherit']});
 const stopped=new Promise((resolve,reject)=>{proc.once('close',(code,signal)=>resolve({code,signal}));proc.once('error',reject);});
 const unexpectedExit=stopped.then(status=>{throw Error('Chromium exited: '+JSON.stringify(status));});
 let client;let watchdog;
 try{
  const url=await Promise.race([waitForCdp(port,15000),unexpectedExit]);client=new CdpClient(url);await client.connect();
+ await client.send('Page.enable');
+ const navigation = await client.send('Page.navigate', {url: origin + '/'});
+ if (navigation.errorText) throw Error('Chromium fixture navigation: ' + navigation.errorText);
+ const ready = `location.origin === ${JSON.stringify(origin)} && document.readyState === 'complete'`;
+ for (let attempt = 0; attempt < 100 && !await client.evaluate(ready); attempt++) await sleep(50);
+ if (!await client.evaluate(ready)) throw Error('Chromium fixture page did not load at ' + origin);
+
  const result=await Promise.race([client.evaluate(`(async()=>{
  const {createStudioWasm}=await import('/studio-wasm.mjs');
  const {renderSharedArrangement}=await import('/studio-offline.mjs');
