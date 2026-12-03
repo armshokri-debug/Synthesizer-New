@@ -73,11 +73,16 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       const previous = this.transportQueue[(this.transportTail + this.transportQueue.length - 1) % this.transportQueue.length];
       if (!Number.isSafeInteger(frame) || frame < currentFrame || next === this.transportHead ||
           (this.transportHead !== this.transportTail && frame < previous.frame)) {
+        if (message.confirmQueue) {
+          this.port.postMessage({type:'transportQueued', frame, accepted:false});
+          return;
+        }
         this.error('Late, out-of-order or overflowing transport command');
         return;
       }
       this.transportQueue[this.transportTail] = {message, frame};
       this.transportTail = next;
+      if (message.confirmQueue) this.port.postMessage({type:'transportQueued', frame, accepted:true});
     } else if (message?.type === 'panic') {
       this.head = this.tail;
       this.panic = true;

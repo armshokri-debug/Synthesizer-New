@@ -142,6 +142,24 @@ export class SharedStudioTransport {
     this.retired.set(graph, { gain, timer: setTimeout(check, 20) });
   }
 
+  private queueCutover(graph: Graph, command: object, frame: number): Promise<boolean> {
+    return new Promise(resolve => {
+      const receive = ({ data }: MessageEvent) => {
+        if (data?.type === "transportQueued" && data.frame === frame) finish(data.accepted === true);
+      };
+      const finish = (accepted: boolean) => {
+        clearTimeout(timer);
+        graph.node.port.removeEventListener("message", receive);
+        stopListening();
+        resolve(accepted);
+      };
+      const timer = setTimeout(() => finish(false), 350);
+      const stopListening = graph.onError(() => finish(false));
+      graph.node.port.addEventListener("message", receive);
+      graph.node.port.postMessage({ ...command, frame, confirmQueue: true });
+    });
+  }
+
   private async replace(project: PlaybackProject, tick: number): Promise<boolean> {
     const session = this.session;
     if (!session) return false;
@@ -165,15 +183,15 @@ export class SharedStudioTransport {
             revision !== this.transportRevision || this.controlKey() !== controlKey ||
             (this.running && !this.position.playing)) return false;
         const rate = this.context.sampleRate;
-        cutover = Math.ceil((this.context.currentTime + 0.1) * rate);
+        cutover = Math.ceil((this.context.currentTime + 0.2) * rate);
         const beat = this.beatAtFrame(cutover);
         if (this.running && !command.loop && beat >= command.endBeat) return false;
         const resume = this.command(beat, this.running);
         const prepared = await next.preparePosition(resume);
-        if (this.disposed || this.isPausing || this.engine.hasSharedLiveNotes(previous.liveIndices) ||
+        if (!await this.queueCutover(next, prepared, cutover) || this.disposed || this.isPausing ||
+            this.engine.hasSharedLiveNotes(previous.liveIndices) ||
             this.engine.isRecording() || revision !== this.transportRevision ||
             this.controlKey() !== controlKey || this.context.currentTime * rate + 512 >= cutover) return false;
-        next.node.port.postMessage({ ...prepared, frame: cutover });
         this.previousCommand = resume;
         this.transportKey = controlKey;
       }
