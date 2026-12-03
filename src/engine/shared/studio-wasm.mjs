@@ -25,6 +25,31 @@ function instantiateStudio(module, mark, sharedMemory, attach=false) {
   return e;
 }
 
+const num = (v,lo,hi) => typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
+const integer = (v,lo,hi) => num(v,lo,hi) && Number.isInteger(v);
+export const STUDIO_SCORE_CAPACITY = 1024;
+
+export function encodeStudioEvent(event) {
+  const {tick,type}=event; if(!integer(tick,0,512*4*480))throw Error('Invalid event tick');
+  let s,a,b;
+  if(type==='noteOn'||type==='noteOff'){
+    if(!integer(event.midi,0,127)||(type==='noteOn'&&!num(event.velocity,0,1)))throw Error('Invalid note');
+    s=type==='noteOn'?144:128;a=event.midi;b=type==='noteOn'?Math.max(1,Math.round(event.velocity*127)):0;
+  } else if(type==='cc'){
+    if(!integer(event.cc,0,127)||!num(event.value,0,127))throw Error('Invalid CC');s=176;a=event.cc;b=Math.round(event.value);
+  } else if(type==='pitchBend'){
+    if(!num(event.value,-1,1))throw Error('Invalid bend');const v=Math.min(16383,Math.round(8192+event.value*8192));s=224;a=v&127;b=v>>7;
+  } else throw Error('Unsupported timeline event');
+  return [tick,s,a,b];
+}
+
+export function prepareStudioScore(events) {
+  const tuples=events.map(encodeStudioEvent).sort((a,b)=>a[0]-b[0]);
+  const packed=new Int32Array(tuples.length*4);
+  for(let i=0;i<tuples.length;i++)packed.set(tuples[i],i*4);
+  return packed;
+}
+
 export function buildStudioTables(module) {
   const e = instantiateStudio(module);
   const address = e.sy1_web_build_hq_tables();
@@ -75,8 +100,6 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
     }
     bytes[p+n]=0;return p;
   }
-  const num = (v,lo,hi) => typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
-  const integer = (v,lo,hi) => num(v,lo,hi) && Number.isInteger(v);
   const bool = v => typeof v==='boolean';
   const mixValid=t=>t && num(t.volume,0,1)&&num(t.pan,-1,1)&&bool(t.mute)&&bool(t.solo);
   if (project?.format!=='sy1-native-studio-playback'||project.version!==1||!Array.isArray(project.tracks)||!integer(project.tracks.length,1,100)||!integer(project.focusedTrackIndex,0,project.tracks.length-1)||!num(project.masterTrimDb,-24,0)) throw Error('Invalid prepared Studio project');
@@ -136,19 +159,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
     const path=p.vectorPath??[];
     if(!Array.isArray(path)||path.length%2||path.length>8192) throw Error('Invalid vector path');
     for(let i=0;i<path.length;i+=2) check(e.sy1_web_vector(path[i],path[i+1]),'vector path');
-    for(const event of t.events){
-      const {tick,type}=event; if(!integer(tick,0,512*4*480))throw Error('Invalid event tick');
-      let s,a,b;
-      if(type==='noteOn'||type==='noteOff'){
-        if(!integer(event.midi,0,127)||(type==='noteOn'&&!num(event.velocity,0,1)))throw Error('Invalid note');
-        s=type==='noteOn'?144:128;a=event.midi;b=type==='noteOn'?Math.max(1,Math.round(event.velocity*127)):0;
-      } else if(type==='cc'){
-        if(!integer(event.cc,0,127)||!num(event.value,0,127))throw Error('Invalid CC');s=176;a=event.cc;b=Math.round(event.value);
-      } else if(type==='pitchBend'){
-        if(!num(event.value,-1,1))throw Error('Invalid bend');const v=Math.min(16383,Math.round(8192+event.value*8192));s=224;a=v&127;b=v>>7;
-      } else throw Error('Unsupported timeline event');
-      check(e.sy1_web_event(tick,s,a,b),'timeline event');
-    }
+    for(const event of t.events) check(e.sy1_web_event(...encodeStudioEvent(event)),'timeline event');
     mark?.('beforeLiveCommit:'+index);
     check(e.sy1_web_commit_track(),'commit track');
     mark?.('liveTrack:'+index);
@@ -168,8 +179,6 @@ function getPageChannels(e,memory,index) {
 }
 
 function createRenderer(e,memory,project,pageChannels) {
-  const num = (v,lo,hi) => typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
-  const integer = (v,lo,hi) => num(v,lo,hi) && Number.isInteger(v);
   const mixValid=t=>t && num(t.volume,0,1)&&num(t.pan,-1,1)&&
     typeof t.mute==='boolean'&&typeof t.solo==='boolean';
   const ids=project.tracks.map(t=>t.trackId);
@@ -208,6 +217,20 @@ function createRenderer(e,memory,project,pageChannels) {
       const channel=(status&15)+1;
       if(ui)return !!liveTracks[focus];
       return !!(liveChannels[channel]||liveTracks[focus]);
+    },
+    replaceScore(tracks) {
+      if(!Array.isArray(tracks)||!tracks.length||tracks.length>ids.length)return false;
+      e.sy1_web_score_reset();
+      let count=0;
+      for(const entry of tracks){
+        const {track,events}=entry;
+        if(!integer(track,0,ids.length-1)||!liveTracks[track]||!(events instanceof Int32Array)||
+            events.length%4||(count+=events.length/4)>STUDIO_SCORE_CAPACITY||
+            !e.sy1_web_score_track(track))return false;
+        for(let i=0;i<events.length;i+=4)
+          if(!e.sy1_web_score_event(track,events[i],events[i+1],events[i+2],events[i+3]))return false;
+      }
+      return !!e.sy1_web_score_commit();
     },
     prepareMixer(m) {
       if(m?.format!=='sy1-native-studio-mixer'||m.version!==1||m.projectId!==project.editableProject?.id||!Array.isArray(m.tracks)||m.tracks.length!==ids.length||!num(m.masterTrimDb,-24,0)||!m.tracks.every((t,i)=>mixValid(t)&&t.trackId===ids[i]))return false;

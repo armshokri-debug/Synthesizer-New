@@ -184,6 +184,40 @@ class StudioPlayback {
     tracks_[count_++]=std::move(track);
     return true;
   }
+  bool reserveScore(size_t index, size_t capacity) {
+    auto& track=tracks_[index];
+    if(!track.engine||track.livePattern||track.patternOverdub||track.events.size()>capacity)return false;
+    track.events.reserve(capacity);
+    return true;
+  }
+  bool canReplaceScore(size_t index,const std::vector<StudioEvent>& score) const noexcept {
+    const auto& events=tracks_[index].events;
+    if(!playing_)return true;
+    size_t common=0;
+    while(common<events.size()&&common<score.size()&&
+          events[common].tick==score[common].tick&&events[common].midi==score[common].midi)++common;
+    if(common==events.size()&&common==score.size())return true;
+    if(cursors_[index]>common)return false;
+    const auto oldTick=common<events.size()?events[common].tick:INT64_MAX;
+    const auto newTick=common<score.size()?score[common].tick:INT64_MAX;
+    const auto tick=std::min(oldTick,newTick);
+    const double samplesPerTick=rate_*60/(bpm_*ppq);
+    const auto sample=std::llround((double(tick)-anchor_*ppq)*samplesPerTick);
+    if(sample<elapsed_)return false;
+    // Leave the release of a timeline voice and the sustain pedal with its
+    // original score when an edit diverges partway through the gesture.
+    std::array<bool,128> held{};
+    bool sustain=false;
+    for(size_t i=0;i<common;++i){
+      const auto& m=events[i].midi;
+      if(m[0]==0x90||m[0]==0x80)held[m[1]]=m[0]==0x90&&m[2]!=0;
+      else if(m[0]==0xb0&&m[1]==64)sustain=m[2]>=64;
+    }
+    return !sustain&&std::none_of(held.begin(),held.end(),[](bool note){return note;});
+  }
+  void replaceScore(size_t index,std::vector<StudioEvent>& score) noexcept {
+    tracks_[index].events.swap(score);
+  }
   size_t trackCount() const noexcept { return count_; }
   size_t liveTrackCount() const noexcept { return liveCount_; }
   size_t liveBudget() const noexcept { return liveBudget_; }

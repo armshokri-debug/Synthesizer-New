@@ -37,6 +37,11 @@ int sy1_web_select_page_bank(int bank);
 int sy1_web_parameter_id(int track, const char* key);
 int sy1_web_set_parameter(int track, int parameter, double value);
 int sy1_web_ready(int focus, double trim_db);
+// A bounded, allocation-free, all-or-none score update on the renderer owner.
+void sy1_web_score_reset(void);
+int sy1_web_score_track(int track);
+int sy1_web_score_event(int track, int tick, int status, int a, int b);
+int sy1_web_score_commit(void);
 int sy1_web_mixer(int index, double volume, double pan, int mute, int solo);
 int sy1_web_apply_mixer(double trim_db, int focus);
 int sy1_web_live(int offset, int status, int a, int b, int ui);

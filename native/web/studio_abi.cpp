@@ -5,6 +5,11 @@
 using namespace sy1::rebuild;
 namespace {
 constexpr int capacity=256, liveCapacity=1024, textCapacity=256;
+constexpr size_t scoreCapacity=1024;
+struct ScoreSlot {
+  std::vector<StudioEvent> events;
+  bool enabled=false, staged=false;
+};
 struct State {
   State(double r,size_t liveBudget):rate(r), playback(r,liveBudget), clock(r) {}
   double rate;
@@ -16,6 +21,8 @@ struct State {
   std::array<double,128> tuning{};
   std::vector<double> vector;
   StudioMixerState mixer;
+  std::array<ScoreSlot,StudioPlayback::maxTracks> scores{};
+  size_t scoreEvents=0;
   std::array<StudioLiveEvent,liveCapacity> live{};
   size_t liveCount=0;
   bool ready=false, overflow=false, pageMiss=false;
@@ -123,7 +130,52 @@ int sy1_web_frozen_commit(){
  state->mixer.tracks[index]={t.volume,t.pan,t.mute,t.solo};
  const bool ok=state->playback.addTrack(std::move(t));state->pending={};state->mixer.count=state->playback.trackCount();return ok;
 }
-int sy1_web_ready(int focus,double trim){if(!state||state->ready||state->pending.engine||state->pendingFrozen||!finiteRange(trim,-24,0)||focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;state->playback.setMasterTrim(trim);state->mixer.masterGain=std::pow(10.,trim/20.);state->ready=true;return 1;}
+int sy1_web_ready(int focus,double trim){
+ if(!state||state->ready||state->pending.engine||state->pendingFrozen||!finiteRange(trim,-24,0)||
+    focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;
+ auto& s=*state;
+ for(size_t i=0;i<s.playback.trackCount();++i){
+   auto& slot=s.scores[i];
+   slot.enabled=s.playback.reserveScore(i,scoreCapacity);
+   if(slot.enabled)slot.events.reserve(scoreCapacity);
+ }
+ s.playback.setMasterTrim(trim);
+ s.mixer.masterGain=std::pow(10.,trim/20.);s.ready=true;return 1;
+}
+void sy1_web_score_reset(){
+ if(!state||!state->ready)return;
+ state->scoreEvents=0;
+ for(auto& slot:state->scores)slot.staged=false;
+}
+int sy1_web_score_track(int track){
+ if(!state||!state->ready||track<0||size_t(track)>=state->playback.trackCount())return 0;
+ auto& slot=state->scores[size_t(track)];
+ if(!slot.enabled||slot.staged)return 0;
+ slot.events.clear();
+ slot.staged=true;
+ return 1;
+}
+int sy1_web_score_event(int track,int tick,int status,int a,int b){
+ if(!state||!state->ready||track<0||size_t(track)>=state->playback.trackCount()||
+    tick<0||tick>512*4*480||!midi(status,a,b)||status%16||state->scoreEvents>=scoreCapacity)return 0;
+ auto& slot=state->scores[size_t(track)];
+ if(!slot.staged||(!slot.events.empty()&&slot.events.back().tick>tick))return 0;
+ slot.events.push_back({tick,{uint8_t(status),uint8_t(a),uint8_t(b)}});
+ ++state->scoreEvents;
+ return 1;
+}
+int sy1_web_score_commit(){
+ if(!state||!state->ready)return 0;
+ auto& s=*state;
+ for(size_t i=0;i<s.playback.trackCount();++i)
+   if(s.scores[i].staged&&!s.playback.canReplaceScore(i,s.scores[i].events)){
+     sy1_web_score_reset();return 0;
+   }
+ for(size_t i=0;i<s.playback.trackCount();++i)
+   if(s.scores[i].staged)s.playback.replaceScore(i,s.scores[i].events);
+ sy1_web_score_reset();
+ return 1;
+}
 int sy1_web_mixer(int i,double volume,double pan,int mute,int solo){if(!state||!state->ready||i<0||size_t(i)>=state->mixer.count||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo))return 0;state->mixer.tracks[i]={volume,pan,bool(mute),bool(solo)};return 1;}
 int sy1_web_apply_mixer(double trim,int focus){if(!state||!state->ready||!finiteRange(trim,-24,0)||focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;state->mixer.masterGain=std::pow(10.,trim/20.);return state->playback.applyMixer(state->mixer);}
 int sy1_web_live(int offset,int s,int a,int b,int ui){

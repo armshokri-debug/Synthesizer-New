@@ -153,4 +153,60 @@ static void outgoingTail(double rate){
  rt=false;
  sy1_web_destroy();
 }
-int main(){for(double r:{44100.,48000.}){outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+static Audio scoreContinuity(double rate,int block,bool edit){
+ constexpr int length=8192, heldEdit=512, tailEdit=4096;
+ assert(sy1_web_init(rate));
+ for(int t=0;t<2;++t){
+  assert(sy1_web_track(t,.5,0,0,0,t+1));
+  assert(sy1_web_number("revMix",.8));
+  assert(sy1_web_event(0,144,60+t*7,100));
+  assert(sy1_web_event(50,128,60+t*7,0));
+  assert(sy1_web_event(edit?150:120,144,72+t*7,100));
+  assert(sy1_web_event(160,128,72+t*7,0));
+  assert(sy1_web_commit_track());
+ }
+ assert(sy1_web_ready(0,-6)&&sy1_web_transport(0,120,1,0,0,0));
+ auto stage=[](int t,int later,int velocity){
+   assert(sy1_web_score_track(t));
+   assert(sy1_web_score_event(t,0,144,60+t*7,velocity));
+   assert(sy1_web_score_event(t,50,128,60+t*7,0));
+   assert(sy1_web_score_event(t,later,144,72+t*7,100));
+   assert(sy1_web_score_event(t,160,128,72+t*7,0));
+ };
+ Audio result{std::vector<float>(length),std::vector<float>(length)};
+ for(int frame=0;frame<length;frame+=block){
+   rt=true;
+   if(frame==0)assert(sy1_web_live_track(11,144,68,85,1,0));
+   if(frame==heldEdit){
+     if(edit){
+       sy1_web_score_reset();
+       stage(0,155,100);stage(1,120,99);
+       assert(!sy1_web_score_commit()); // Multi-track rejection must be atomic.
+       stage(0,120,100);
+       assert(sy1_web_score_commit());
+     }
+   }
+   if(frame==heldEdit*2&&edit){
+     stage(0,120,100);
+     assert(sy1_web_score_track(1));
+     assert(sy1_web_score_event(1,0,144,67,100));
+     assert(!sy1_web_score_commit()); // Do not discard a held voice's release.
+     stage(1,120,100);
+     assert(sy1_web_score_commit());
+   }
+   if(frame==heldEdit*3)assert(sy1_web_live_track(4,128,68,0,1,0));
+   if(frame==tailEdit&&edit){
+     stage(0,120,100);stage(1,120,100);
+     assert(sy1_web_score_commit());
+   }
+   assert(sy1_web_render_clocked(block,0));
+   std::copy_n(sy1_web_left(),block,result[0].data()+frame);
+   std::copy_n(sy1_web_right(),block,result[1].data()+frame);
+   rt=false;
+ }
+ assert(std::any_of(result[0].begin()+tailEdit,result[0].begin()+tailEdit+block,
+                    [](float x){return std::abs(x)>1e-5f;}));
+ sy1_web_destroy();
+ return result;
+}
+int main(){for(double r:{44100.,48000.}){outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}

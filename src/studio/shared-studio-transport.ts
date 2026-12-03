@@ -1,4 +1,5 @@
 import { createScalableStudioSession } from "../engine/shared/studio-node.mjs";
+import { prepareStudioScore, STUDIO_SCORE_CAPACITY } from "../engine/shared/studio-wasm.mjs";
 import { getMasterVolume, masterGainFor, onMasterVolumeChange } from "../engine/bus";
 import type { SY1StudioEngine } from "./studio-engine";
 import { STUDIO_PPQ } from "./types";
@@ -20,6 +21,8 @@ export class SharedStudioTransport {
   private readonly retired = new Map<Graph, { gain: GainNode; timer: ReturnType<typeof setTimeout> }>();
   private session: Session | null = null;
   private currentKey = "";
+  private currentProject: PlaybackProject | null = null;
+  private scoreId = 0;
   private mixerKey = "";
   private transportKey = "";
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -95,6 +98,52 @@ export class SharedStudioTransport {
       project.editableProject.tracks.map(track => [track.armed, track.freezeMode])]);
   }
 
+  private topologyKey(project: PlaybackProject): string {
+    return JSON.stringify([project.editableProject.id, project.editableProject.bpm, project.editableProject.bars,
+      project.tracks.map(({ trackId, nativePatch, midiChannel }) => [trackId, nativePatch, midiChannel]),
+      project.editableProject.tracks.map(({ armed, freezeMode }) => [armed, freezeMode])]);
+  }
+
+  private async updateScore(graph: Graph, project: PlaybackProject): Promise<boolean> {
+    const current = this.currentProject;
+    if (!current || this.controlKey() !== this.transportKey ||
+        this.topologyKey(current) !== this.topologyKey(project)) return false;
+    const focus = project.tracks[project.focusedTrackIndex].trackId;
+    if (current.focusedTrackIndex !== project.focusedTrackIndex && !graph.liveIndices.has(focus)) return false;
+    const tracks: { track: number; events: Int32Array }[] = [];
+    let count = 0;
+    for (const [index, track] of project.tracks.entries()) {
+      if (JSON.stringify(track.events) === JSON.stringify(current.tracks[index].events)) continue;
+      const live = graph.liveIndices.get(track.trackId);
+      count += track.events.length;
+      if (live === undefined || count > STUDIO_SCORE_CAPACITY ||
+          current.tracks[index].events.length > STUDIO_SCORE_CAPACITY) return false;
+      tracks.push({ track: live, events: prepareStudioScore(track.events) });
+    }
+    if (!tracks.length) return true;
+    const id = ++this.scoreId;
+    return new Promise((resolve, reject) => {
+      const receive = ({ data }: MessageEvent) => {
+        if (data?.type !== "scoreApplied" || data.id !== id) return;
+        cleanup();
+        resolve(data.accepted === true);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        graph.node.port.removeEventListener("message", receive);
+        stopListening();
+      };
+      const fail = (reason: string) => {
+        cleanup();
+        reject(Error(reason));
+      };
+      const timer = setTimeout(() => fail("Shared Studio score publication was not acknowledged"), 1000);
+      const stopListening = graph.onError(fail);
+      graph.node.port.addEventListener("message", receive);
+      graph.node.port.postMessage({ type: "score", id, tracks }, tracks.map(track => track.events.buffer));
+    });
+  }
+
   async start(tick: number, delaySeconds: number): Promise<void> {
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
       allowRunning: true, measureCapacity: true,
@@ -111,7 +160,8 @@ export class SharedStudioTransport {
     this.poll = setInterval(() => {
       this.graph?.node.port.postMessage({ type: "clock" });
       if (++polls % 5 === 0) this.graph?.node.port.postMessage({ type: "diagnostics" });
-      if (this.changed && this.graph && !this.engine.hasSharedLiveNotes(this.graph.liveIndices)) this.requestSync();
+      if (this.changed && this.graph && this.context.currentTime * this.context.sampleRate >= this.cutoverFrame &&
+          !this.engine.hasSharedLiveNotes(this.graph.liveIndices)) this.requestSync();
     }, 40);
     this.requestSync();
   }
@@ -241,6 +291,7 @@ export class SharedStudioTransport {
         }
       }
       this.currentKey = this.projectKey(project);
+      this.currentProject = project;
       this.mixerKey = "";
       return true;
     } finally {
@@ -263,14 +314,20 @@ export class SharedStudioTransport {
         // A take keeps the captured arrangement stable until it is committed.
         if (!this.engine.isRecording()) {
           const project = this.engine.exportSharedPlayback();
-          if (this.projectKey(project) !== this.currentKey) {
-            if (this.engine.hasSharedLiveNotes(this.graph.liveIndices) ||
-                this.context.currentTime * this.context.sampleRate < this.cutoverFrame) {
+          const key = this.projectKey(project);
+          if (key !== this.currentKey) {
+            if (this.context.currentTime * this.context.sampleRate < this.cutoverFrame) {
               this.changed = true;
               break;
             }
             try {
-              if (!await this.replace(project, this.position.beat * STUDIO_PPQ)) {
+              if (await this.updateScore(this.graph, project)) {
+                if (this.disposed || this.isPausing) break;
+                this.currentKey = key;
+                this.currentProject = project;
+              } else if (this.disposed || this.isPausing) break;
+              else if (this.engine.hasSharedLiveNotes(this.graph.liveIndices) ||
+                       !await this.replace(project, this.position.beat * STUDIO_PPQ)) {
                 this.changed = true;
                 break;
               }

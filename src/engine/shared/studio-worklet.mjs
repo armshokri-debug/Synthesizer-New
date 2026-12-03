@@ -205,6 +205,12 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         return this.error('Invalid or late Studio automation');
       this.mixerQueue[this.mixerTail] = {frame, change, isParameter, id:message.id};
       this.mixerTail = next;
+    } else if(message?.type==='score'){
+      // The command is prepared on the control thread. This bounded publication
+      // runs between quanta, without touching voices, effects or resident PCM.
+      const accepted=this.retiredSamples===null&&this.transportHead===this.transportTail&&
+        this.engine.replaceScore(message.tracks);
+      this.port.postMessage({type:'scoreApplied',id:message.id,accepted});
     } else if (message?.type === 'midi') {
       const {id = -1, status, a, b, ui, track = -1} = message;
       const frame = message.frame ?? currentFrame;

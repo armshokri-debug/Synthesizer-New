@@ -1,0 +1,79 @@
+name: MOWJ Mac and Ableton qualification candidate
+on:
+  push:
+    branches: [dev/mowj-mac-qualification]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      SY1_ARCH: ${{ matrix.arch }}
+      SY1_MACOS_PRODUCT: '1'
+      SY1_REQUIRE_VALIDATORS: '1'
+      VITE_SY1_NATIVE_STUDIO_CANDIDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - run: npm ci
+      - run: npm run lint
+      - run: bash plugin/prepare.sh
+      - name: Fetch pinned JUCE and validators
+        shell: bash
+        run: |
+          git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+          curl --fail --location --retry 3 https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip -o "$RUNNER_TEMP/pluginval.zip"
+          ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP/pluginval"
+          git clone --depth 1 --branch v3.8.0_build_66 https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/sdk"
+          git -C "$RUNNER_TEMP/sdk" submodule update --init --depth 1 --jobs 4 -- base cmake pluginterfaces public.sdk
+          printf 'add_subdirectory(validator)\n' > "$RUNNER_TEMP/sdk/public.sdk/samples/vst-hosting/CMakeLists.txt"
+          cmake -S "$RUNNER_TEMP/sdk" -B "$RUNNER_TEMP/validator-build" -DCMAKE_BUILD_TYPE=Release -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/validator-build" --config Release --target validator --parallel 3
+          validator=$(find "$RUNNER_TEMP/validator-build" -type f -name validator -perm -100 -print -quit)
+          test -x "$validator"
+          {
+            echo "JUCE_DIR=$RUNNER_TEMP/JUCE"
+            echo "SY1_BUILD_DIR=$RUNNER_TEMP/sy1"
+            echo "SY1_PLUGINVAL=$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval"
+            echo "SY1_VST3_VALIDATOR=$validator"
+          } >> "$GITHUB_ENV"
+      - name: Build and verify the production-identity plugin
+        shell: bash
+        run: |
+          bash plugin/build-offline-macos.sh 2>&1 | tee validation.log
+      - name: Assemble the Ableton kit
+        shell: bash
+        run: |
+          name="MOWJ-Mac-Ableton-$SY1_ARCH"
+          mkdir -p "$name/VST3"
+          ditto "$SY1_BUILD_DIR/SY1_artefacts/Release/VST3/SY-1.vst3" "$name/VST3/SY-1.vst3"
+          cp plugin/qualification/* validation.log "$name/"
+          (
+            cd "$name"
+            printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            printf '%s\n' "$SY1_ARCH" > architecture.txt
+            codesign --verify --deep --strict VST3/SY-1.vst3
+            shasum -a 256 VST3/SY-1.vst3/Contents/MacOS/SY-1 > SHA256.txt
+            shasum -a 256 -c SHA256.txt
+            python3 qualification.py prepare --folder "${RUNNER_TEMP}/qualification-fixture"
+          )
+          ditto -c -k --keepParent "$name" "$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOWJ-Mac-Ableton-${{ matrix.arch }}
+          path: MOWJ-Mac-Ableton-${{ matrix.arch }}.zip
+          if-no-files-found: error
