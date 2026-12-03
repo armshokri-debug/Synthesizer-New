@@ -95,13 +95,22 @@ jobs:
           git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
           "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+      - name: Install pinned Chromium headless shell for fixture validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.85/linux64/chrome-headless-shell-linux64.zip \
+            -o "$RUNNER_TEMP/chrome-headless.zip"
+          echo "a39e418d96afbc982cfd36432c775b9cbc2ae9a34703db6b0310326cb366057c  $RUNNER_TEMP/chrome-headless.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/chrome-headless.zip" -d "$RUNNER_TEMP"
+          echo "SY1_CHROME_BIN=$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" >> "$GITHUB_ENV"
       - name: Actual WASM DSP, 100-track cache and Chromium audio worklet
         shell: bash
         run: |
           set -eo pipefail
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           set -u
-          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           export SY1_TYPESCRIPT_PATH="$RUNNER_TEMP/fixture-ts/node_modules/typescript/lib/typescript.js"
           mkdir -p "$RUNNER_TEMP/shared-evidence"
           node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/shared-evidence/v12.json"
@@ -116,7 +125,6 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
-          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           node scripts/mowj-candidate-check.mjs | tee "$RUNNER_TEMP/shared-evidence/candidate.log"
           node scripts/mowj-shared-transport-check.mjs | tee "$RUNNER_TEMP/shared-evidence/transport.log"
       - name: Package locally launchable candidate
