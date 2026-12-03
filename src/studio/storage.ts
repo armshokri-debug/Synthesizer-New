@@ -10,7 +10,7 @@
 import { createProjectId, sanitizeProjectName, summarizeProjectMeta, validateStudioProject } from "./project-io";
 import type { StorageErrorKind, StudioProjectData, StudioSavedProjectMeta } from "./types";
 
-export const STUDIO_DB_NAME = "sy1-studio-db";
+export const STUDIO_DB_NAME = import.meta.env?.VITE_MOWJ_IPAD_PREVIEW === "1" ? "mowj-ipad-preview-db" : "sy1-studio-db";
 export const STUDIO_DB_VERSION = 1;
 const STORE_PROJECTS = "projects";
 const STORE_AUTOSAVE = "autosave";

@@ -3,7 +3,8 @@
    version and file list. In dev the list is empty and everything is network-first. */
 const VERSION = "__SW_VERSION__";
 const FILES = __SW_FILES__;
-const CACHE = "sy1-" + VERSION;
+const PREFIX = new URL(self.registration.scope).pathname.endsWith("/ipad/") ? "mowj-ipad-" : "sy1-";
+const CACHE = PREFIX + VERSION;
 const scope = self.registration.scope;
 
 self.addEventListener("install", (event) => {
@@ -17,7 +18,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("sy1-") && k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

@@ -1,0 +1,110 @@
+name: MOWJ iPad GitHub Pages preview
+on:
+  push:
+    branches: [dev/mowj-ipad-web]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VITE_MOWJ_SHARED_PREPARATION: '0'
+      VITE_MOWJ_IPAD_PREVIEW: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - run: npm ci
+      - run: npm run lint
+      - run: bun test --preload ./tests/vite-worklet-preload.js tests
+      - name: Compile the actual Studio DSP
+        shell: bash
+        run: |
+          set -eo pipefail
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash native/web/build.sh public/shared-studio
+          test -s public/shared-studio/studio.wasm
+      - name: Build and verify the portable Web candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build -- --mode candidate
+          test -s dist/shared-studio/studio.wasm
+          printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          npm run preview -- --host 127.0.0.1 --port 4178 > "$RUNNER_TEMP/candidate-preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          node scripts/mowj-shared-transport-check.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-ipad-web
+          path: dist
+      - name: Preserve the existing Pages root and add only the iPad preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Last verified successful root deployment, whose exact web artifact remains available.
+          gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/pages"
+          test -s "$RUNNER_TEMP/pages/index.html"
+          curl -fsSL --retry 3 'https://armshokri-debug.github.io/Synthesizer-New/?mowj-root-check=1' -o "$RUNNER_TEMP/live-root.html"
+          cmp "$RUNNER_TEMP/live-root.html" "$RUNNER_TEMP/pages/index.html" || { echo 'Live root differs from saved deployment; refusing to overwrite it.'; exit 1; }
+          test ! -e "$RUNNER_TEMP/pages/ipad"
+          # The existing root SW must not serve or cache the preview shell under the root index.
+          python3 - "$RUNNER_TEMP/pages/sw.js" <<'PY'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          anchor='  const req = event.request;'
+          assert s.count(anchor)==1, 'Unexpected stable service-worker layout'
+          p.write_text(s.replace(anchor,anchor+'\n  if (req.url.startsWith(new URL("ipad/", self.registration.scope).href)) return;'))
+          PY
+          mv dist "$RUNNER_TEMP/pages/ipad"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}ipad/?studio=1
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify the deployed exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://armshokri-debug.github.io/Synthesizer-New/ipad'
+          for i in $(seq 1 30); do
+            if [[ "$(curl -fsSL "$url/source-commit.txt?sha=$GITHUB_SHA" || true)" == "$GITHUB_SHA" ]]; then
+              curl -fsSL "$url/?studio=1" -o /tmp/mowj-ipad.html
+              curl -fsSL "$url/shared-studio/studio.wasm" -o /tmp/mowj-ipad.wasm
+              test -s /tmp/mowj-ipad.html
+              python3 -c 'assert open("/tmp/mowj-ipad.wasm","rb").read(4)==b"\x00asm"'
+              echo "Verified $url/?studio=1 at $GITHUB_SHA"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
