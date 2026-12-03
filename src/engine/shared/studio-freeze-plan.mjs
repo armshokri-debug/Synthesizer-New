@@ -112,9 +112,9 @@ export function createFreezeWorkerClient(module,workerURL){
       if(closed||pending)throw Error('Freeze Worker unavailable');
       return request({type:'tables'});
     },
-    qualify(project,rate,budget){
+    qualify(project,rate,budget,tables){
       if(closed||pending)throw Error('Freeze Worker unavailable');
-      return request({type:'qualify',project,rate,budget});
+      return request({type:'qualify',project,rate,budget,tables});
     },
     async render(renderRequest){
       if(closed||pending)throw Error('Freeze Worker unavailable');

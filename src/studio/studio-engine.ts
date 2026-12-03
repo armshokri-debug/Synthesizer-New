@@ -306,6 +306,7 @@ export class SY1StudioEngine {
   private sharedTransport: SharedStudioTransport | null = null;
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
   private sharedPreparing = false;
+  private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
   private sharedRecordingCycle = 0;
   private sharedTransportActive(): boolean {
@@ -330,6 +331,13 @@ export class SY1StudioEngine {
     if (this.playing || this.finalizingRecord || this.sharedPreparing || this.sharedStopping) return;
     this.stopDrumPreview();
     this.allNotesOff();
+    // Audition uses the legacy WebAudio track graphs while stopped. They must
+    // not continue consuming render time beside the shared Studio engine.
+    for (const track of this.tracks) if (track.isAudioAttached()) track.detachAudio();
+    disposeStudioMasterBus(this.masterBus);
+    this.masterBus = null;
+    this.unsubMasterVol?.();
+    this.unsubMasterVol = null;
     this.sharedPreparing = true;
     unlockAudio();
     const context = getAudioCtx();
@@ -364,10 +372,13 @@ export class SY1StudioEngine {
     try {
       await context.resume();
       if (epoch !== this.transportEpoch) return;
-      if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output)) {
-        throw Error("Shared Studio WAV capture unavailable");
-      }
-      await transport.start(tick, countInSeconds);
+      await transport.start(tick, countInSeconds, async () => {
+        if (epoch !== this.transportEpoch) return;
+        // The graph and its capacity check are complete. Do not collect silent
+        // PCM or run the recorder during expensive graph preparation.
+        if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
+          throw Error("Shared Studio WAV capture unavailable");
+      });
       if (epoch !== this.transportEpoch) return;
       const startAt = transport.startFrame / context.sampleRate;
       this.playing = true;
@@ -605,7 +616,7 @@ export class SY1StudioEngine {
   }
 
   private notify(): void {
-    this.sharedTransport?.requestSync();
+    if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
     this.stateListeners.forEach((cb) => cb());
   }
 
@@ -1983,7 +1994,12 @@ export class SY1StudioEngine {
 
   private addRecordedEvent(track: SY1TrackEngine, event: StudioMidiEvent, captureAt?: number): void {
     if (captureAt !== undefined) this.performanceCaptureTimes.set(event, captureAt);
-    track.addEvent(event);
+    // Captured MIDI changes the take, not the current render graph or mixer.
+    // Keep UI/recovery notifications, but avoid a transport sync per receipt.
+    if (!this.sharedTransport || !this.recording) { track.addEvent(event); return; }
+    this.capturingSharedEvent = true;
+    try { track.addEvent(event); }
+    finally { this.capturingSharedEvent = false; }
   }
 
   private recordNoteOn(track: SY1TrackEngine, midi: number, velocity: number, tick: number, captureAt?: number): void {
@@ -2219,7 +2235,8 @@ export class SY1StudioEngine {
       outputChannelCount: [1],
       channelCount: 2,
       channelCountMode: "explicit",
-      channelInterpretation: "speakers"
+      channelInterpretation: "speakers",
+      processorOptions: { pooled: this.sharedTransportActive() }
     });
     const sink = ctx.createGain();
     sink.gain.value = 0;
@@ -2240,10 +2257,23 @@ export class SY1StudioEngine {
     node.port.onmessage = (e) => {
       const d = e.data;
       if(d && Number.isFinite(d.start))rec.firstFrame=Math.round(d.start*ctx.sampleRate);
+      if (d?.error && this.recorder === rec) {
+        this.liveRecWarning = String(d.error);
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail: this.liveRecWarning }));
+        void this.stop(true);
+        return;
+      }
       if (d && d.l) {
-        rec.chunks[0].push(d.l);
-        rec.chunks[1].push(d.r);
-        rec.frames += d.l.length;
+        const count = d.count ?? d.l.length;
+        rec.chunks[0].push(d.l.subarray(0, count));
+        rec.chunks[1].push(d.r.subarray(0, count));
+        rec.frames += count;
+        // Replacement buffers are allocated on the main thread, never in the
+        // rendering callback. The transferred capture stays owned by the take.
+        if (d.pooled && this.recorder === rec) {
+          const left = new Float32Array(d.l.length), right = new Float32Array(d.r.length);
+          rec.node.port.postMessage({ type: "buffer", left, right }, [left.buffer, right.buffer]);
+        }
 
         const sec = rec.frames / ctx.sampleRate;
         const estBytes = rec.frames * STUDIO_LIVE_BYTES_PER_FRAME;
@@ -2291,7 +2321,7 @@ export class SY1StudioEngine {
         const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
           ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),Math.round(endAt*rate))
           : {chunks:[[],[]],frames:0,missingFrames:0};
-        if(trimmed.missingFrames>0)this.liveRecWarning='Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
+        if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
         if (trimmed.frames > 0) {
           const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
           this.lastLiveTake = {

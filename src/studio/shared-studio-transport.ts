@@ -157,14 +157,17 @@ export class SharedStudioTransport {
     });
   }
 
-  async start(tick: number, delaySeconds: number): Promise<void> {
+  async start(tick: number, delaySeconds: number, beforePlay?: () => Promise<void>): Promise<void> {
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
       allowRunning: true, measureCapacity: true,
+      reusePreparation: import.meta.env.VITE_MOWJ_IPAD_PREVIEW === "1",
       sharedPreparation: import.meta.env.VITE_MOWJ_SHARED_PREPARATION === "1"
     });
     if (this.disposed) { session.dispose(); return; }
     this.session = session;
     await this.replace(this.preview ?? this.engine.exportSharedPlayback(), tick);
+    if (this.disposed) return;
+    await beforePlay?.();
     if (this.disposed) return;
     await this.seek(tick, true, delaySeconds);
     if (!this.startFrame) this.startFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
@@ -282,9 +285,13 @@ export class SharedStudioTransport {
           receipt?.(data);
         } else if (data?.type === "diagnostics") {
           this.diagnostics = data;
+          session.observePreparation(data, next.report);
         }
       });
-      next.onError((reason: string) => { if (this.graph === next) this.onError(Error(reason)); });
+      next.onError((reason: string) => {
+        session.invalidatePreparation();
+        if (this.graph === next) this.onError(Error(reason));
+      });
       this.receipts.clear();
       this.graph = next;
       this.graphGain = gain;
@@ -345,6 +352,7 @@ export class SharedStudioTransport {
                 break;
               }
             } catch (reason) {
+              this.session?.invalidatePreparation();
               if (!this.disposed) this.onPreparationError(reason);
               break;
             }

@@ -10,6 +10,15 @@ export function sharedStudioBase(base='./shared-studio/', documentURL=globalThis
 }
 const compiledModules = new Map();
 const workletModules = new WeakMap();
+const preparationCaches = new WeakMap();
+const BUDGET_TTL_MS = 60000;
+function preparationCache(context,base) {
+  let entries=preparationCaches.get(context);
+  if(!entries){entries=new Map();preparationCaches.set(context,entries);}
+  let entry=entries.get(base);
+  if(!entry){entry={tables:undefined,qualification:null};entries.set(base,entry);}
+  return entry;
+}
 
 function loadModule(base,name='studio.wasm') {
   const url=base+name;
@@ -86,7 +95,21 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
     if(!settled){settled=true;rejectReady(Error(reason));}
     close();notify(reason);listeners.clear();
   };
-  const close=()=>{if(closed)return;closed=true;clearTimeout(readyTimer);pager?.dispose();shared?.dispose();node.port.close();node.disconnect();};
+  const close=()=>{
+    if(closed)return;
+    closed=true;clearTimeout(readyTimer);pager?.dispose();shared?.dispose();
+    // Disconnection alone is not a processor shutdown signal. The processor
+    // returns false on dispose, releases its references and acknowledges.
+    // Do not call native destructors during a live render callback.
+    const port=node.port;
+    let timer;
+    const finish=()=>{clearTimeout(timer);port.onmessage=null;port.close();};
+    port.onmessage=({data})=>{if(data?.type==='disposed')finish();};
+    try{port.postMessage({type:'dispose'});}
+    catch{finish();}
+    node.disconnect();
+    timer=setTimeout(finish,500);
+  };
   node.port.onmessage=({data})=>{
     if(closed)return;
     if(data?.type==='ready'&&!settled){settled=true;clearTimeout(readyTimer);resolveReady(data.setup);}
@@ -124,15 +147,18 @@ export async function prepareSharedStudioNode(context, project, base='./shared-s
 // Scope cache to a single compiled DSP revision. No graph is auto-connected,
 // and no old node is implicitly replaced. Caller owns transport and disposal.
 export async function createScalableStudioSession(context,base='./shared-studio/',{
-  allowRunning=false,prepareTables=true,measureCapacity=false,sharedPreparation=false
+  allowRunning=false,prepareTables=true,measureCapacity=false,sharedPreparation=false,reusePreparation=false
 }={}){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
   const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
   let sharedModules;
-  let closed=false,busy=false,tables;
+  const cache=reusePreparation?preparationCache(context,base):null;
+  let closed=false,busy=false,tables=cache?.tables;
   let capacityKey='', measuredBudget=0;
+  let verifiedKey='', verifiedBudget=0;
+  const invalidatePreparation=()=>{if(cache)cache.qualification=null;verifiedKey='';verifiedBudget=0;};
   const candidates=new Map();
   const prune=()=>{
     if(busy||closed)return;
@@ -140,6 +166,18 @@ export async function createScalableStudioSession(context,base='./shared-studio/
   };
   return {
     get sampleRate(){return context.sampleRate;},
+    invalidatePreparation,
+    observePreparation(diagnostics,report){
+      if(!cache)return;
+      if(diagnostics.frameGaps||diagnostics.overFrames||
+        Number.isFinite(diagnostics.renderLoad)&&diagnostics.renderLoad>40){
+        invalidatePreparation();return;
+      }
+      if(verifiedKey&&verifiedBudget===report.liveBudget&&diagnostics.renderLoad!==null&&
+        Number.isFinite(diagnostics.renderLoad)&&diagnostics.renderLoad>=0){
+        cache.qualification={key:verifiedKey,budget:verifiedBudget,at:Date.now()};
+      }
+    },
     async prepare(project,bpm,frames,options,playbackOptions={}){
       if(closed||busy||!canPrepare())throw Error('Scalable Studio must be suspended and available');
       busy=true;
@@ -154,21 +192,30 @@ export async function createScalableStudioSession(context,base='./shared-studio/
             ...byId.get(id),events:[],volume:0.05,pan:0,mute:false,solo:false
           }));
           if(tracks.length){
-            const key=JSON.stringify([plan.requiredLive,tracks.map(t=>[t.trackId,t.nativePatch])]);
+            const key=JSON.stringify([rate,plan.requiredLive,tracks.map(t=>[t.trackId,t.nativePatch])]);
             if(key!==capacityKey){
-              measuredBudget=await worker.qualify({
-                format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0
-              },rate,Math.max(1,plan.requiredLive));
+              const prior=cache?.qualification;
+              if(prior?.key===key&&Date.now()-prior.at<=BUDGET_TTL_MS){
+                measuredBudget=prior.budget;
+              }else{
+                measuredBudget=await worker.qualify({
+                  format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0
+                },rate,Math.max(1,plan.requiredLive),tables);
+              }
               capacityKey=key;
             }
             if(!measuredBudget)throw Error('Selected live tracks exceed the measured CPU budget');
             liveBudget=measuredBudget;
+            verifiedKey=key;verifiedBudget=measuredBudget;
           }
         }
-        const result=await coordinator.prepare(project,rate,bpm,frames,worker.render,{...freezeOptions,maxLive:liveBudget});
+        const result=await coordinator.prepare(project,rate,bpm,frames,request=>worker.render({...request,tables}),{...freezeOptions,maxLive:liveBudget});
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
         const isolated=sharedPreparation&&globalThis.crossOriginIsolated===true&&typeof SharedArrayBuffer==='function';
-        if(!isolated && prepareTables && !tables && result.report.live) tables=await worker.tables();
+        if(!isolated && prepareTables && !tables && result.report.live){
+          tables=await worker.tables();
+          if(cache)cache.tables=tables;
+        }
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
         const prepareShared=isolated?async(p,pages,sources)=>{
           sharedModules??=loadSharedModules(base);

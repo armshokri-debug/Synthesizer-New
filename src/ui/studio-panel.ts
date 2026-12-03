@@ -460,7 +460,7 @@ export function scheduleAutosave(): void {
   if (autosaveTimer !== null) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     autosaveTimer = null;
-    void flushAutosave();
+    if (!studioEngine.getTransportSnapshot().recording) void flushAutosave();
   }, 800);
 }
 
@@ -1715,6 +1715,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
 
     if (isRec && !wasRecordingUi) {
       wasRecordingUi = true;
+      if (autosaveTimer !== null) { clearTimeout(autosaveTimer); autosaveTimer = null; }
       pendingAutosaveAfterRecord = true;
       if (studioEngine.isActive()) requestRender();
       return;

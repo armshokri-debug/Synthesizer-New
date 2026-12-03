@@ -6,13 +6,22 @@ assert.equal(sharedStudioBase('/shared-studio','https://example.org/Synthesizer-
 globalThis.document={baseURI:'https://example.org/Synthesizer-New/'};
 let requested=[];
 globalThis.fetch=async url=>{requested.push(url);return {ok:true,arrayBuffer:async()=>new Uint8Array([0,97,115,109,1,0,0,0]).buffer};};
-class FakeNode {constructor(){this.closed=0;this.disconnected=0;this.port={close:()=>this.closed++};}disconnect(){this.disconnected++;}}
+class FakeNode {
+  constructor(){
+    this.closed=0;this.disconnected=0;this.messages=[];
+    this.port={close:()=>this.closed++,postMessage:m=>{
+      this.messages.push(m);
+      if(m.type==='dispose')queueMicrotask(()=>this.port.onmessage?.({data:{type:'disposed'}}));
+    }};
+  }
+  disconnect(){this.disconnected++;}
+}
 globalThis.AudioWorkletNode=FakeNode;
 const ctx={state:'suspended',sampleRate:48000,audioWorklet:{addModule:async url=>requested.push(url)}};
 let candidate=await prepareSharedStudioNode(ctx,{});
 assert.deepEqual(requested,['https://example.org/Synthesizer-New/shared-studio/studio.wasm','https://example.org/Synthesizer-New/shared-studio/studio-worklet.mjs']);
 candidate.node.port.onmessage({data:{type:'ready'}});await candidate.ready;
-let error;candidate.onError(reason=>error=reason);candidate.node.onprocessorerror();assert.equal(error,'Shared Studio processor failed');assert.equal(candidate.node.closed,1);assert.equal(candidate.node.disconnected,1);candidate.dispose();assert.equal(candidate.node.closed,1);
+let error;candidate.onError(reason=>error=reason);candidate.node.onprocessorerror();await Promise.resolve();assert.equal(error,'Shared Studio processor failed');assert.deepEqual(candidate.node.messages,[{type:'dispose'}]);assert.equal(candidate.node.closed,1);assert.equal(candidate.node.disconnected,1);candidate.dispose();assert.equal(candidate.node.closed,1);
 candidate=await prepareSharedStudioNode(ctx,{});candidate.node.port.onmessage({data:{type:'error',reason:'initialization failed'}});await assert.rejects(candidate.ready,/initialization failed/);assert.equal(candidate.node.closed,1);
 candidate=await prepareSharedStudioNode(ctx,{});candidate.dispose();await assert.rejects(candidate.ready,/disposed/);assert.equal(candidate.node.closed,1);
 ctx.state='running';await assert.rejects(prepareSharedStudioNode(ctx,{}),/Suspend/);ctx.state='suspended';

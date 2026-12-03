@@ -32,7 +32,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.transportHead = this.transportTail = 0;
     this.mixerQueue = new Array(64);
     this.mixerHead = this.mixerTail = 0;
-    this.panic = this.failed = false;
+    this.panic = this.failed = this.disposed = false;
     this.pageBank = 0;
     this.sharedOwner=options.sharedOwner;
     this.pagePort=null;
@@ -79,7 +79,18 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   }
 
   receive(message) {
-    if (this.failed) return;
+    if (message?.type==='dispose') {
+      if(!this.disposed){
+        this.disposed=true;
+        this.pagePort?.close();
+        this.pagePort=null;
+        this.pageJobs.length=0;
+        this.engine=null;
+        this.port.postMessage({type:'disposed'});
+      }
+      return;
+    }
+    if (this.failed||this.disposed) return;
     if(message?.type==='sharedPagePort'&&this.sharedOwner&&!this.pagePort){
       this.pagePort=message.port;
       this.pagePort.onmessage=({data})=>this.completePageJob(data);
@@ -273,7 +284,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     const out = outputs[0];
     if (!out || out.length !== 2) return true;
     const left = out[0], right = out[1];
-    if (this.failed) { left.fill(0); right.fill(0); return false; }
+    if (this.failed||this.disposed) { left.fill(0); right.fill(0); return false; }
     const startTime = this.monitor?.clock();
     const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
     for (let start = 0; start < length;) {

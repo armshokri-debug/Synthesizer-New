@@ -125,7 +125,7 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
         self.postMessage({type:'graph',id:m.id,memory,owner});
         return;
       }
-      oscillatorTables??=buildStudioTables(m.module);
+      oscillatorTables??=m.tables??buildStudioTables(m.module);
       if (m.type==='tables') {
         const tables=oscillatorTables.slice(0);
         self.postMessage({type:'tables',id:m.id,tables},[tables]);

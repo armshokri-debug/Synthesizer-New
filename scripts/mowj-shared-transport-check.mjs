@@ -106,9 +106,52 @@ try {
       await engine.pause();
       const take = engine.getLastLiveTake();
       check(take?.sampleRate > 0 && take.wav?.size > 44 && take.durationSec > 0, 'WAV capture');
-      return { playingPeak, cutover, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, faults };
+      // Exercise the real iPad workflow: audition with the old graph, then
+      // four live tracks, repeated MIDI + PCM recording, and a stop/restart.
+      await engine.stop();
+      const mixed = engine.exportProject();
+      const first = mixed.tracks[0];
+      const four = Array.from({length:4},(_,i)=>({...structuredClone(first),id:'ipad-t'+i,
+        name:'iPad track '+i,armed:i===0,midiChannel:0,volume:.18,regions:[],
+        events:[{type:'noteOn',tick:0,midi:48+i*5,velocity:.45},{type:'noteOff',tick:240,midi:48+i*5}]}));
+      await engine.loadProject({...mixed,tracks:four,focusedTrackId:four[0].id});
+      engine.setRecordingSettings({countIn:false,mode:'overdub'});
+      engine.setLoopEnabled(true);
+      engine.liveNoteOn(60,.5);
+      await new Promise(resolve=>setTimeout(resolve,80));
+      engine.liveNoteOff(60);
+      const trials=[];
+      for(let trial=0;trial<2;trial++){
+        const startedAt=performance.now();
+        await engine.record({midiOnly:false});
+        await wait(()=>snapshot().recording&&snapshot().currentTick>0,'four-track recording');
+        const startupMs=performance.now()-startedAt;
+        const shared=engine.sharedTransport;
+        const report=shared.graph.report;
+        check(report.live+report.frozen===4,'four-track accounting');
+        check(engine.getTracks().every(t=>!t.isAudioAttached()),'legacy graphs must be detached while recording');
+        let peakLoad=0;
+        const midi=73+trial;
+        for(let i=0;i<32;i++){
+          engine.liveNoteOn(midi,.6);
+          await new Promise(resolve=>setTimeout(resolve,35));
+          engine.liveNoteOff(midi);
+          await new Promise(resolve=>setTimeout(resolve,35));
+          const diag=engine.getSharedAudioDiagnostics();
+          if(Number.isFinite(diag?.renderLoad))peakLoad=Math.max(peakLoad,diag.renderLoad);
+          check(!faults.length&&snapshot().recording,'recording remains active');
+        }
+        await engine.pause();
+        const audio=engine.getLastLiveTake();
+        const recorded=engine.exportProject().tracks[0].events.filter(e=>e.midi===midi);
+        check(recorded.filter(e=>e.type==='noteOn').length===32&&recorded.filter(e=>e.type==='noteOff').length===32,'all MIDI pairs retained');
+        check(audio?.wav?.size>44&&audio.durationSec>1,'four-track live PCM captured');
+        trials.push({startupMs,live:report.live,frozen:report.frozen,peakLoad,wavBytes:audio.wav.size,notes:recorded.length});
+        await engine.stop();
+      }
+      return { playingPeak, cutover, captured: notes, pausedTick, wavRate: take.sampleRate, wavBytes: take.wav.size, trials, faults };
     })()`),
-    new Promise((_, reject) => { watchdog = setTimeout(() => reject(Error('Studio transport check timed out')), 45000); })
+    new Promise((_, reject) => { watchdog = setTimeout(() => reject(Error('Studio transport check timed out')), 90000); })
   ]);
   assert.equal(evidence.faults.length, 0);
   console.log('PASS candidate Studio transport and MIDI receipt', JSON.stringify(evidence));

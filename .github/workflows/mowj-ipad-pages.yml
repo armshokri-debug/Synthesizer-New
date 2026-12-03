@@ -1,4 +1,4 @@
-name: MOWJ iPad GitHub Pages preview
+name: MOWJ iPad Web candidate
 on:
   push:
     branches: [dev/mowj-ipad-web]
@@ -51,6 +51,7 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          node native/web/studio-node-control-test.mjs
           node scripts/mowj-shared-transport-check.mjs
       - uses: actions/upload-artifact@v4
         with:
@@ -82,29 +83,3 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/pages
-  deploy:
-    needs: verify
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}ipad/?studio=1
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
-      - name: Verify the deployed exact revision
-        shell: bash
-        run: |
-          set -euo pipefail
-          url='https://armshokri-debug.github.io/Synthesizer-New/ipad'
-          for i in $(seq 1 30); do
-            if [[ "$(curl -fsSL "$url/source-commit.txt?sha=$GITHUB_SHA" || true)" == "$GITHUB_SHA" ]]; then
-              curl -fsSL "$url/?studio=1" -o /tmp/mowj-ipad.html
-              curl -fsSL "$url/shared-studio/studio.wasm" -o /tmp/mowj-ipad.wasm
-              test -s /tmp/mowj-ipad.html
-              python3 -c 'assert open("/tmp/mowj-ipad.wasm","rb").read(4)==b"\x00asm"'
-              echo "Verified $url/?studio=1 at $GITHUB_SHA"
-              exit 0
-            fi
-            sleep 5
-          done
-          exit 1
