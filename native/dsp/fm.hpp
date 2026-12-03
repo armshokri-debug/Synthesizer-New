@@ -211,6 +211,11 @@ class FmWorklet : public WorkletNode {
 
  private:
   ControlClock controlClock_;
+  // Fixed-size caches; no heap allocation or approximation in renderSpan.
+  double cachedEnvelopeRate_ = -1;
+  double cachedA_[4] = {}, cachedD_[4] = {}, cachedR_[4] = {};
+  double aInc_[4] = {}, dC_[4] = {}, rC_[4] = {};
+  double cachedToneRate_ = -1, cachedTone_ = 0, cachedLpA_ = 1;
 
   void renderSpan(float* L, float* R, int n, int phase, bool continuous) {
     const int controlFrames = continuous ? ControlClock::framesPerTick : n;
@@ -228,17 +233,34 @@ class FmWorklet : public WorkletNode {
     const double carNorm = 0.32 / std::sqrt(static_cast<double>(algo.car.size()));
     const double brightMul = 0.15 + 1.7 * bright_.cur;
     const double fbAmt = feedback_.cur * 1.6;
-    double aInc[4], dC[4], rC[4];
+    const bool rateChanged = sr != cachedEnvelopeRate_;
     for (int k = 0; k < 4; k++) {
-      aInc[k] = 1 / std::max(1.0, a_[k] * sr);
-      dC[k] = 1 - std::exp(-1 / ((d_[k] / 3) * sr));
-      rC[k] = 1 - std::exp(-1 / ((r_[k] / 3) * sr));
+      if (rateChanged || cachedA_[k] != a_[k]) {
+        aInc_[k] = 1 / std::max(1.0, a_[k] * sr);
+        cachedA_[k] = a_[k];
+      }
+      if (rateChanged || cachedD_[k] != d_[k]) {
+        dC_[k] = 1 - std::exp(-1 / ((d_[k] / 3) * sr));
+        cachedD_[k] = d_[k];
+      }
+      if (rateChanged || cachedR_[k] != r_[k]) {
+        rC_[k] = 1 - std::exp(-1 / ((r_[k] / 3) * sr));
+        cachedR_[k] = r_[k];
+      }
     }
+    cachedEnvelopeRate_ = sr;
+    const auto& aInc = aInc_;
+    const auto& dC = dC_;
+    const auto& rC = rC_;
     const double vibDepth = modWheel_.cur * 30;
     const double vibInc = (5.6 * kTab) / sr;
     const double bendCents = bend_.cur * bendRange_ * 100;
-    const double toneHz = 300 * std::pow(2.0, tone_.cur * 6);
-    const double lpA = tone_.cur >= 0.999 ? 1 : 1 - std::exp((-2 * kPi * toneHz) / sr);
+    if (cachedToneRate_ != sr || cachedTone_ != tone_.cur) {
+      const double toneHz = 300 * std::pow(2.0, tone_.cur * 6);
+      cachedLpA_ = tone_.cur >= 0.999 ? 1 : 1 - std::exp((-2 * kPi * toneHz) / sr);
+      cachedToneRate_ = sr; cachedTone_ = tone_.cur;
+    }
+    const double lpA = cachedLpA_;
     for (auto& v : voices_) {
       if (!v.active) continue;
       const double velAmp = 1 - velSens_ * (1 - v.vel);

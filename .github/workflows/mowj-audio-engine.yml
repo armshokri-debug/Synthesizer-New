@@ -12,6 +12,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Exact FM envelope and HQ unison cache regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash native/web/compare-fm-pcm.sh 303a9f5749db924eb243625fd8e6276ed95fffaa
+          mkdir -p "$RUNNER_TEMP/hq-cache-base"
+          git archive 303a9f5749db924eb243625fd8e6276ed95fffaa native/dsp | tar -x -C "$RUNNER_TEMP/hq-cache-base"
+          mkdir -p "$RUNNER_TEMP/hq-cache-base/native/web"
+          cp native/web/hq_unison_pcm_probe.cpp "$RUNNER_TEMP/hq-cache-base/native/web/"
+          c++ -std=c++17 -O3 -ffp-contract=off "$RUNNER_TEMP/hq-cache-base/native/web/hq_unison_pcm_probe.cpp" -o "$RUNNER_TEMP/hq-before"
+          c++ -std=c++17 -O3 -ffp-contract=off native/web/hq_unison_pcm_probe.cpp -o "$RUNNER_TEMP/hq-after"
+          "$RUNNER_TEMP/hq-before" "$RUNNER_TEMP/hq-before.f32"
+          "$RUNNER_TEMP/hq-after" "$RUNNER_TEMP/hq-after.f32"
+          cmp "$RUNNER_TEMP/hq-before.f32" "$RUNNER_TEMP/hq-after.f32"
+          echo "PASS: HQ unison exact PCM; 3 rates, 3 buffer sizes, 2 render modes, live width/detune/count changes"
       - name: Paired native mixer PCM and deadline qualification
         shell: bash
         run: |

@@ -319,14 +319,19 @@ class Engine {
     if (!anyActive) return;
 
     const int N = uni;
-    const double norm = 1 / std::sqrt(static_cast<double>(N));
-    for (int k = 0; k < N; k++) {
-      const double pos = N == 1 ? 0 : double(k) / (N - 1) - 0.5;
-      uRatio[k] = std::pow(2.0, (pos * uniDetune.cur) / 1200);
-      const double pan = N == 1 ? 0 : 2 * pos * uniWidth.cur;
-      const double ang = ((pan + 1) * PI) / 4;
-      uGL[k] = std::cos(ang) * SQRT2 * norm;
-      uGR[k] = std::sin(ang) * SQRT2 * norm;
+    // Exact-input cache: automation and smoothing still refresh coefficients
+    // whenever any of their inputs changes, even in a partial host span.
+    if (N != cachedUniCount || uniDetune.cur != cachedUniDetune || uniWidth.cur != cachedUniWidth) {
+      const double norm = 1 / std::sqrt(static_cast<double>(N));
+      for (int k = 0; k < N; k++) {
+        const double pos = N == 1 ? 0 : double(k) / (N - 1) - 0.5;
+        uRatio[k] = std::pow(2.0, (pos * uniDetune.cur) / 1200);
+        const double pan = N == 1 ? 0 : 2 * pos * uniWidth.cur;
+        const double ang = ((pan + 1) * PI) / 4;
+        uGL[k] = std::cos(ang) * SQRT2 * norm;
+        uGR[k] = std::sin(ang) * SQRT2 * norm;
+      }
+      cachedUniCount = N; cachedUniDetune = uniDetune.cur; cachedUniWidth = uniWidth.cur;
     }
 
     const double rs = res.cur;
@@ -673,6 +678,8 @@ class Engine {
       lfoRate{5}, lfoDepth{0}, detune2{8}, bendRange{2}, uniDetune{20}, uniWidth{0.5}, vibDepth{0}, vibRate{5.5},
       bend{0}, modWheel{0}, keyTrack{0}, fDrive{0}, driftAmt{0};
   double uRatio[MAX_UNI] = {}, uGL[MAX_UNI] = {}, uGR[MAX_UNI] = {};
+  int cachedUniCount = 0;
+  double cachedUniDetune = 0, cachedUniWidth = 0;
 };
 
 }  // namespace hq
