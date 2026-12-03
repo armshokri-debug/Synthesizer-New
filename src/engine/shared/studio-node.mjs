@@ -140,12 +140,16 @@ export async function createScalableStudioSession(context,base='./shared-studio/
           sharedModules??=loadSharedModules(base);
           const [initializer,attachment]=await sharedModules;
           if(closed)throw Error('Scalable Studio preparation cancelled');
+          // A separate Worker per shared graph keeps an active stream from
+          // waiting behind freeze renders or construction of its replacement.
+          const graphWorker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
           const channel=sources.length?new MessageChannel():null;
           try{
-            const prepared=await worker.prepareGraph(initializer,p,rate,liveBudget,pages,sources,channel?.port1);
+            const prepared=await graphWorker.prepareGraph(initializer,p,rate,liveBudget,pages,sources,channel?.port1);
+            if(!channel)graphWorker.dispose();
             return {...prepared,module:attachment,pagePort:channel?.port2,
-              dispose(){channel?.port2.close();worker.releaseGraph(prepared.graphId);}};
-          }catch(error){channel?.port1.close();channel?.port2.close();throw error;}
+              dispose(){channel?.port2.close();if(channel)graphWorker.dispose();}};
+          }catch(error){channel?.port1.close();channel?.port2.close();graphWorker.dispose();throw error;}
         }:undefined;
         const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}

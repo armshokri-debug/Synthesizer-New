@@ -92,7 +92,7 @@ export function createFreezeWorkerClient(module,workerURL){
       if(m.frozen.name)files.add(m.frozen.name);
       p.resolve(m.frozen);
     }else if(m.type==='tables')p.resolve(m.tables);
-    else if(m.type==='graph')p.resolve({memory:m.memory,owner:m.owner,graphId:m.id});
+    else if(m.type==='graph')p.resolve({memory:m.memory,owner:m.owner});
     else if(m.type==='qualified')p.resolve(m.budget);
     else p.reject(Error(m.reason??'Freeze Worker failure'));
   };
@@ -107,9 +107,6 @@ export function createFreezeWorkerClient(module,workerURL){
     prepareGraph(initializer,project,rate,budget,initialPages,sources,pagePort){
       if(closed||pending)throw Error('Freeze Worker unavailable');
       return request({type:'graph',initializer,project,rate,budget,initialPages,sources,pagePort},pagePort?[pagePort]:[]);
-    },
-    releaseGraph(graphId){
-      if(!closed)worker.postMessage({type:'releaseGraph',graphId});
     },
     tables(){
       if(closed||pending)throw Error('Freeze Worker unavailable');

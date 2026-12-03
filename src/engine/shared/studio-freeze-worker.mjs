@@ -98,13 +98,8 @@ async function copyPages(sources,layout,pages) {
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
   // This Worker belongs to a session that pins one compiled module revision.
   let oscillatorTables;
-  const graphPorts=new Map();
   self.onmessage=async({data:m})=>{
     try {
-      if(m.type==='releaseGraph'){
-        graphPorts.get(m.graphId)?.close();graphPorts.delete(m.graphId);
-        return;
-      }
       if (m.type==='graph') {
         const memory=new WebAssembly.Memory({initial:4096,maximum:4096,shared:true});
         const owner=new Int32Array(new SharedArrayBuffer(2*Int32Array.BYTES_PER_ELEMENT));
@@ -116,7 +111,6 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
           if(!engine.labelPage(physical,page))throw Error('Invalid shared graph startup page');
         if(m.pagePort){
           const port=m.pagePort;
-          graphPorts.set(m.id,port);
           port.onmessage=async({data:{ticket,pages}})=>{
             try{
               await copyPages(m.sources,layout,pages);
