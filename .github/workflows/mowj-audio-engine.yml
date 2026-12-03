@@ -103,6 +103,59 @@ jobs:
         with:
           name: mowj-native-paired
           path: evidence
+  native-capacity:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rate: [44100, 48000]
+        block: [32, 64, 128, 256]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure live capacity in a disposable native source copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/capacity"
+          cp -a native "$RUNNER_TEMP/capacity/"
+          root="$RUNNER_TEMP/capacity/native"
+          # Diagnostic ONLY: normal native and WASM builds retain the existing cap.
+          grep -Fq 'maxLiveTracks = 4,' "$root/rebuild/studio_playback.hpp"
+          sed -i 's/maxLiveTracks = 4,/maxLiveTracks = maxTracks,/' "$root/rebuild/studio_playback.hpp"
+          c++ -std=c++17 -O3 -ffp-contract=off "$root/web/studio_abi.cpp" "$root/web/studio_capacity_probe.cpp" -o "$RUNNER_TEMP/capacity-probe"
+          rate=${{ matrix.rate }}
+          block=${{ matrix.block }}
+          best=0
+          first_failure=none
+          for tracks in $(seq 1 100); do
+            status=0
+            "$RUNNER_TEMP/capacity-probe" 5 --rate "$rate" --block "$block" --tracks "$tracks" --require-deadlines > "evidence/sweep-$tracks.log" 2>&1 || status=$?
+            grep -E 'simulated /|FAIL:|PCM hash=' "evidence/sweep-$tracks.log" || true
+            if [[ "$status" -gt 1 ]]; then cat "evidence/sweep-$tracks.log"; exit "$status"; fi
+            if [[ "$status" -ne 0 ]]; then first_failure=$tracks; break; fi
+            best=$tracks
+          done
+          # Confirm the highest passing prefix with a longer independent run.
+          # Retain every failure; a lower confirmed count is not a retest pass.
+          confirmed=0
+          for ((tracks=best; tracks>=1; tracks--)); do
+            status=0
+            "$RUNNER_TEMP/capacity-probe" 20 --rate "$rate" --block "$block" --tracks "$tracks" --require-deadlines > "evidence/confirm-$tracks.log" 2>&1 || status=$?
+            grep -E 'simulated /|FAIL:|PCM hash=' "evidence/confirm-$tracks.log" || true
+            if [[ "$status" -gt 1 ]]; then cat "evidence/confirm-$tracks.log"; exit "$status"; fi
+            if [[ "$status" -eq 0 ]]; then confirmed=$tracks; break; fi
+          done
+          printf 'rate=%s block=%s sweep_pass_prefix=%s first_sweep_failure=%s confirmed_20s=%s\n' "$rate" "$block" "$best" "$first_failure" "$confirmed" | tee evidence/capacity-summary.txt
+          # Four live tracks remain the existing minimum qualification target.
+          test "$confirmed" -ge 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mowj-live-capacity-${{ matrix.rate }}-${{ matrix.block }}
+          path: evidence
+          if-no-files-found: error
   web-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 12

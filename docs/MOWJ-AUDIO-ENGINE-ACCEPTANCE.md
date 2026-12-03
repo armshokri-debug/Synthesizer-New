@@ -27,3 +27,9 @@ The candidate still exceeded the callback budget in the four-live-track offline 
 ## Release gates still open
 
 Zero missed deadlines under dense load, continuous playback across the full rate and buffer matrix, hardware MIDI and audio output, and continuity through every kind of automation, drum overdub, effect edit, graph replacement and project recovery require further qualification.
+
+## Verified checkpoint 280b01d — December 3, 2026
+
+GitHub Actions run 47054000235 passed native, web-baseline and WASM jobs. The native candidate passed all eight 20-second simulated four-live-track rate/buffer cases (44.1/48 kHz, 32/64/128/256 frames) with zero wall and thread-CPU deadline misses and no clipping; paired PCM hashes matched. Exact Analog and reference reverb PCM probes passed, as did the existing HQ/FM parity probes. The baseline had two misses at 48 kHz/128 frames in the same run; timing remains environment-dependent. This is not evidence of a physical-device or 30-minute pass.
+
+The isolated native capacity diagnostic lifts the four-live-track ceiling ONLY in a disposable source copy, sweeps dense Analog/HQ/FM/drum tracks from one until the first failed five-second simulated configuration, and confirms the highest passing prefix with an independent 20-second simulation (descending if necessary, retaining failures). Per-rate/per-buffer results are workload- and runner-specific lower bounds, not universal maximums. Runtime live-budget policy remains unchanged pending actual evidence and browser/hardware qualification. Streaming and transition release gates remain open.
