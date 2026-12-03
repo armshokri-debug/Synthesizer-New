@@ -43,13 +43,17 @@ int main(int argc,char**argv){const int seconds=argc>1?std::atoi(argv[1]):10;req
   }
   require(sy1_web_ready(0,-9));require(sy1_web_transport(0,bpm,1,1,0,beats));
   double budget=block*1e6/rate,wallPeak=0,cpuPeak=0,peak=0;uint64_t hash=14695981039346656037ull;unsigned wallMiss=0,cpuMiss=0,clipped=0,blocks=0,cpuCount=0;std::vector<double> times,cpuTimes;times.reserve(length/block+1);cpuTimes.reserve(length/block+1);
+  struct Late { int frame, frames; unsigned callback; double wall, thread, budget; };
+  std::vector<Late> late;late.reserve(length/block+1);
   for(int i=0;i<length;i+=block){int n=std::min(block,length-i);double limit=n*1e6/rate;double cs=cpu();auto start=std::chrono::steady_clock::now();
    if(blocks%8==0){require(sy1_web_mixer(0,.25+.1*std::sin(blocks*.1),-.2,0,0));require(sy1_web_apply_mixer(-9,0));}
    require(sy1_web_render_clocked(n,0));auto end=std::chrono::steady_clock::now();double ce=cpu();double us=std::chrono::duration<double,std::micro>(end-start).count();times.push_back(us);wallPeak=std::max(wallPeak,us);wallMiss+=us>limit;
    if(cs>=0&&ce>=cs){++cpuCount;cpuTimes.push_back(ce-cs);cpuPeak=std::max(cpuPeak,ce-cs);cpuMiss+=ce-cs>limit;}
+   if(us>limit||(cs>=0&&ce>=cs&&ce-cs>limit))late.push_back({i,n,blocks,us,cs>=0&&ce>=cs?ce-cs:-1.,limit});
    for(int j=0;j<n;++j)for(float x:{sy1_web_left()[j],sy1_web_right()[j]}){require(std::isfinite(x));uint32_t bits;std::memcpy(&bits,&x,sizeof(bits));hash=(hash^bits)*1099511628211ull;peak=std::max(peak,double(std::abs(x)));clipped+=std::abs(x)>1;}
    ++blocks;
   }
+  for(const auto& x:late)std::printf("LATE rate=%.0f block=%d callback=%u frame=%d frames=%d mixer=%d wall_us=%.2f cpu_us=%.2f budget_us=%.2f\n",rate,block,x.callback,x.frame,x.frames,x.callback%8==0,x.wall,x.thread,x.budget);
   std::sort(times.begin(),times.end());std::sort(cpuTimes.begin(),cpuTimes.end());require(peak>0);
   const auto cpuP99=cpuTimes.empty()?-1.:cpuTimes[(cpuTimes.size()-1)*99/100];std::printf("%.0f Hz / %d samples / %ds simulated / 4 tracks: callbacks=%u, budget=%.2f us, wall p99=%.2f us peak=%.2f us misses=%u, thread CPU p99=%.2f us peak=%.2f us misses=%u/%u, PCM peak=%.6f clipped=%u\n",rate,block,seconds,blocks,budget,times[(times.size()-1)*99/100],wallPeak,wallMiss,cpuP99,cpuPeak,cpuMiss,cpuCount,peak,clipped);
   passed=passed&&wallMiss==0&&cpuCount==blocks&&cpuMiss==0&&clipped==0;

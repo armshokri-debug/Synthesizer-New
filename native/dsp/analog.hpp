@@ -292,14 +292,15 @@ class AnalogEngine {
     for (const auto& v : voices) if (v.active) { anyActive = true; break; }
     if (!anyActive) return;
     const double invSr = 1 / sr, invN = 1.0 / (continuous ? ControlClock::framesPerTick : n);
-    const double r = resToLadder(res.cur);
+    const double r = resonanceCache_.get(res.cur, [](double x){ return resToLadder(x); });
     const double comp = 1 + 0.9 * r;
     const double inGain = 1 + fDrive.cur * 4;
     const double outGain = comp / std::fmin(2.2, inGain * 0.55 + 0.45);
-    const double ratio1 = std::pow(2, oct1);
-    const double ratio2 = std::pow(2, oct2 + det2.cur / 1200);
-    const double ratio3 = std::pow(2, oct3 + det3.cur / 1200);
-    const double ratioSub = std::pow(2, oct1 - 1);
+    const auto pow2 = [](double x){ return std::pow(2, x); };
+    const double ratio1 = ratioCache_[0].get(oct1, pow2);
+    const double ratio2 = ratioCache_[1].get(oct2 + det2.cur / 1200, pow2);
+    const double ratio3 = ratioCache_[2].get(oct3 + det3.cur / 1200, pow2);
+    const double ratioSub = ratioCache_[3].get(oct1 - 1, pow2);
     const double depth = std::fmin(1, lfoDepth.cur + modWheel.cur);
     const double bendC = bend.cur * bendRange.cur * 100;
     const double lfoInc = lfoRate.cur * invSr;
@@ -315,8 +316,8 @@ class AnalogEngine {
       auto random = [&] { return continuous ? randomValue(v.continuousRng) : rand(); };
       if ((tick || v.firstCoefficients) && !v.fast) {
         if (!envReady) {
-          ampParams.set(aA, aD, aS.cur, aR, sr);
-          filterParams.set(fA, fD, fS.cur, aR, sr);
+          ampParams = ampCache_.get(aA, aD, aS.cur, aR, sr);
+          filterParams = filterCache_.get(fA, fD, fS.cur, aR, sr);
           envReady = true;
         }
         v.amp.copyCoefficients(ampParams);
@@ -421,6 +422,29 @@ class AnalogEngine {
   }
 
  private:
+  // All caches retain exact scalar arithmetic and invalidate on input changes.
+  // The sample rate is fixed for this engine's lifetime.
+  struct ScalarCache {
+    double key = NAN, value = 0;
+    template<class Fn> double get(double x, Fn fn) {
+      if (x != key) { value = fn(x); key = x; }
+      return value;
+    }
+  };
+  struct EnvelopeCache {
+    double attack = NAN, decay = NAN, release = NAN, rate = NAN;
+    AnalogEnv params;
+    const AnalogEnv& get(double a,double d,double s,double r,double sr) {
+      if(a!=attack || d!=decay || r!=release || sr!=rate) {
+        params.set(a,d,s,r,sr);
+        attack=a;decay=d;release=r;rate=sr;
+      }
+      params.sus=s;
+      return params;
+    }
+  };
+  ScalarCache resonanceCache_, ratioCache_[4];
+  EnvelopeCache ampCache_, filterCache_;
   ControlClock controlClock_;
   double sr;
   AnalogVoice voices[POOL];

@@ -70,14 +70,18 @@ jobs:
           set -euo pipefail
           mkdir -p evidence "$RUNNER_TEMP/matrix-base"
           git archive 35a93c3a26e1a3f6dbee5808450910121cc25414 native | tar -x -C "$RUNNER_TEMP/matrix-base"
-          cp native/web/reverb_pcm_probe.cpp "$RUNNER_TEMP/matrix-base/native/web/"
+          cp native/web/{reverb_pcm_probe,analog_pcm_probe,studio_deadline_probe}.cpp "$RUNNER_TEMP/matrix-base/native/web/"
           for kind in before after; do
             root="$PWD"
             if [[ "$kind" == before ]]; then root="$RUNNER_TEMP/matrix-base"; fi
             c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/reverb_pcm_probe.cpp" -o "$RUNNER_TEMP/reverb-$kind"
             "$RUNNER_TEMP/reverb-$kind" "$RUNNER_TEMP/reverb-$kind.f64"
+            c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/analog_pcm_probe.cpp" -o "$RUNNER_TEMP/analog-$kind"
+            "$RUNNER_TEMP/analog-$kind" "$RUNNER_TEMP/analog-$kind.f32"
             c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/studio_abi.cpp" "$root/native/web/studio_deadline_probe.cpp" -o "$RUNNER_TEMP/matrix-$kind"
           done
+          cmp "$RUNNER_TEMP/analog-before.f32" "$RUNNER_TEMP/analog-after.f32"
+          echo 'PASS exact Analog PCM after coefficient caching' | tee evidence/analog-parity.log
           cmp "$RUNNER_TEMP/reverb-before.f64" "$RUNNER_TEMP/reverb-after.f64"
           echo 'PASS exact reference reverb PCM: three rates, modulated delay wraps, decay automation and lazy history reset' | tee evidence/reverb-parity.log
           failed=0
