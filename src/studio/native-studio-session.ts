@@ -23,9 +23,9 @@ export function createNativeStudioSession(engine:SY1StudioEngine, control:Return
     const p=engine.exportProject(),first=p.loopEnabled?(p.loopStartBar-1)*4:0,last=(p.loopEnabled?p.loopEndBar:p.bars)*4;
     return !Number.isFinite(at)||at<first||at>last||(at===last&&(run||p.loopEnabled))?first:at;
   };
-  const prepare=(at:number,run:boolean)=>{
-    const k=keys();beat=clamp(at,run);control.prepareLocal(beat,run);graphKey=k.graph;mixerKey=k.mixer;
-    held.clear();
+  const prepare=(at:number,run:boolean,continuePlayback=false)=>{
+    const k=keys();beat=clamp(at,run);control.prepareLocal(beat,run,undefined,continuePlayback);graphKey=k.graph;mixerKey=k.mixer;
+    if(!continuePlayback)held.clear();
   };
   const publishPreview=(id:string)=>{
     const payload=engine.exportNativeDrumPreview(id);
@@ -47,7 +47,7 @@ export function createNativeStudioSession(engine:SY1StudioEngine, control:Return
       if(k.graph!==graphKey||k.mixer!==mixerKey){const id=previewId;prepare(beat,false);try{publishPreview(id);}catch(e){previewId=null;throw e;}}
       return;
     }
-    if(!control.isLocalPrepared()||k.graph!==graphKey){prepare(beat,playing);return;}
+    if(!control.isLocalPrepared()||k.graph!==graphKey){prepare(beat,playing,playing&&control.isLocalPrepared());return;}
     if(k.mixer!==mixerKey){control.syncMixer();mixerKey=k.mixer;}
   };
   const changed=()=>{

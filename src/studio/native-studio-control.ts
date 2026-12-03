@@ -37,7 +37,7 @@ export function createNativeStudioControl(
       metronome:p.recordingSettings?.metronome??false,clickVolume:p.recordingSettings?.clickVolume??.25,countInBeats};
   };
   return {
-    prepareLocal(beat=0, playing=false, patternOverdubTrackId?:string) {
+    prepareLocal(beat=0, playing=false, patternOverdubTrackId?:string, continuePlayback=false) {
       if (captureTake) throw Error("Finish native recording first");
       const project = engine.exportNativePlayback();
       if(patternOverdubTrackId!==undefined){
@@ -46,7 +46,8 @@ export function createNativeStudioControl(
           throw Error("Native pattern recording requires an armed drum track with MIDI");
       }
       const tracks=project.tracks.map(t=>({...t,patternOverdub:t.trackId===patternOverdubTrackId}));
-      transmit("nativeStudioLocalPlayback", {...project,tracks,transport:transport(beat,playing)});
+      transmit("nativeStudioLocalPlayback", {...project,tracks,transport:transport(beat,playing),
+        ...(continuePlayback ? {continuePlayback: true} : {})});
       prepared = true; local = true;
       lastMixer = JSON.stringify(engine.exportNativeMixer());
     },

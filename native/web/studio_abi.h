@@ -33,6 +33,7 @@ float* sy1_web_page_channel(int track,int slot,int right);
 int sy1_web_page_publish(int track,int slot,int page);
 int sy1_web_clock_frame(void);
 int sy1_web_page_missed(void);
+int sy1_web_select_page_bank(int bank);
 int sy1_web_ready(int focus, double trim_db);
 int sy1_web_mixer(int index, double volume, double pan, int mute, int solo);
 int sy1_web_apply_mixer(double trim_db, int focus);

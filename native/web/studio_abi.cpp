@@ -28,6 +28,12 @@ bool boolean(int x){return x==0||x==1;}
 bool validText(const char* s){return s&&std::strlen(s)<textCapacity;}
 bool midi(int s,int a,int b){return s>=0&&s<=255&&a>=0&&a<128&&b>=0&&b<128&&((s&240)==128||(s&240)==144||(s&240)==176||(s&240)==224);}
 bool pending(){return state&&!state->ready&&state->pending.engine;}
+StudioFrozenAudio* beginFrozen(int reservedFrames,double bpm,double volume,double pan,int mute,int solo){
+ if(!state||state->ready||state->pending.engine||state->pendingFrozen||state->playback.trackCount()>=StudioPlayback::maxTracks||reservedFrames<=0||!finiteRange(bpm,20,400)||!state->playback.acceptsTempo(bpm)||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo)||size_t(reservedFrames)>(StudioPlayback::maxFrozenSamples-state->playback.frozenSamples())/2)return nullptr;
+ auto f=std::make_unique<StudioFrozenAudio>();f->rate=state->rate;f->bpm=bpm;
+ state->pending.volume=volume;state->pending.pan=pan;state->pending.mute=bool(mute);state->pending.solo=bool(solo);state->pendingFrozen=std::move(f);
+ return state->pendingFrozen.get();
+}
 }
 extern "C" {
 #if defined(__EMSCRIPTEN__)
@@ -60,13 +66,17 @@ int sy1_web_event(int tick,int status,int a,int b){if(!pending()||tick<0||tick>5
 int sy1_web_commit_track(){if(!pending())return 0;auto& t=state->pending;t.engine->setProductTuning(state->tuning);if(!state->vector.empty())t.engine->setProductVectorPath(state->vector);const auto index=state->playback.trackCount();state->mixer.tracks[index]={t.volume,t.pan,t.mute,t.solo};if(!state->playback.addTrack(std::move(t)))return 0;state->pending={};state->mixer.count=state->playback.trackCount();return 1;}
 // Setup only, before publication; PCM is copied into bounded WASM storage.
 int sy1_web_frozen_begin(int frames,double bpm,double volume,double pan,int mute,int solo){
- if(!state||state->ready||state->pending.engine||state->pendingFrozen||state->playback.trackCount()>=StudioPlayback::maxTracks||frames<=0||!finiteRange(bpm,20,400)||!state->playback.acceptsTempo(bpm)||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo)||size_t(frames)>(StudioPlayback::maxFrozenSamples-state->playback.frozenSamples())/2)return 0;
- auto f=std::make_unique<StudioFrozenAudio>();f->rate=state->rate;f->bpm=bpm;f->left.resize(frames);f->right.resize(frames);
- state->pending.volume=volume;state->pending.pan=pan;state->pending.mute=bool(mute);state->pending.solo=bool(solo);state->pendingFrozen=std::move(f);return 1;
+ auto* f=beginFrozen(frames,bpm,volume,pan,mute,solo);if(!f)return 0;
+ f->left.resize(frames);f->right.resize(frames);return 1;
 }
 int sy1_web_paged_begin(int frames,double bpm,double volume,double pan,int mute,int solo){
- if(frames<1||!sy1_web_frozen_begin(StudioFrozenAudio::slots*StudioFrozenAudio::pageFrames,bpm,volume,pan,mute,solo))return 0;
- state->pendingFrozen->duration=frames;return 1;
+ constexpr int residentFrames=StudioFrozenAudio::residentSlots*StudioFrozenAudio::pageFrames;
+ if(frames<1)return 0;
+ auto* f=beginFrozen(residentFrames,bpm,volume,pan,mute,solo);if(!f)return 0;
+ // Slots are invisible until published after both channels are written.
+ // Reserving them does not need to touch or zero the entire PCM arena.
+ f->pagedLeft.reset(new float[residentFrames]);f->pagedRight.reset(new float[residentFrames]);
+ f->duration=frames;return 1;
 }
 int sy1_web_paged_alias(int source,double volume,double pan,int mute,int solo){
  if(!state||state->ready||state->pending.engine||state->pendingFrozen||source<0||
@@ -82,9 +92,9 @@ int sy1_web_paged_alias(int source,double volume,double pan,int mute,int solo){
  return 1;
 }
 float* sy1_web_page_channel(int track,int slot,int right){
- if(!state||track<0||slot<0||slot>=StudioFrozenAudio::slots||!boolean(right))return nullptr;
+ if(!state||track<0||slot<0||slot>=StudioFrozenAudio::residentSlots||!boolean(right))return nullptr;
  auto* f=state->playback.frozenTrack(size_t(track));if(!f||!f->duration)return nullptr;
- return (right?f->right:f->left).data()+slot*f->pageFrames;
+ return (right?f->pagedRight:f->pagedLeft).get()+slot*f->pageFrames;
 }
 int sy1_web_page_publish(int track,int slot,int page){
  if(!sy1_web_page_channel(track,slot,0)||page<0)return 0;
@@ -93,9 +103,10 @@ int sy1_web_page_publish(int track,int slot,int page){
  f->pages[slot]=page;return 1;
 }
 int sy1_web_page_missed(){return state&&state->pageMiss;}
+int sy1_web_select_page_bank(int bank){return state&&state->ready&&state->playback.selectPageBank(bank);}
 int sy1_web_clock_frame(){return state?int(std::llround(state->clock.beat()*state->rate*60/state->clock.bpm())):0;}
-float* sy1_web_frozen_left(){return state&&state->pendingFrozen?state->pendingFrozen->left.data():nullptr;}
-float* sy1_web_frozen_right(){return state&&state->pendingFrozen?state->pendingFrozen->right.data():nullptr;}
+float* sy1_web_frozen_left(){return state&&state->pendingFrozen&&!state->pendingFrozen->duration?state->pendingFrozen->left.data():nullptr;}
+float* sy1_web_frozen_right(){return state&&state->pendingFrozen&&!state->pendingFrozen->duration?state->pendingFrozen->right.data():nullptr;}
 int sy1_web_frozen_commit(){
  if(!state||state->ready||!state->pendingFrozen)return 0;
  auto& t=state->pending;t.frozen=std::move(state->pendingFrozen);const auto index=state->playback.trackCount();

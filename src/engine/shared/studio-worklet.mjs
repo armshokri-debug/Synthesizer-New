@@ -25,7 +25,11 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.renderedEnd = null;
     this.transportQueue = new Array(64);
     this.transportHead = this.transportTail = 0;
+    this.mixerQueue = new Array(64);
+    this.mixerHead = this.mixerTail = 0;
     this.panic = this.failed = false;
+    this.pageBank = 0;
+    this.stagedSeek = null;
     this.pageEpoch = options.pageEpoch ?? -1;
     this.lastPage = -1;
     mark?.('beforePages');
@@ -38,16 +42,20 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   }
 
   publishInitialPages(pages, epoch) {
-    for (const batch of pages) if (!this.engine.publishPages(batch)) return false;
+    if (!this.stagePages(pages, this.pageBank)) return false;
     this.pageEpoch = epoch;
     this.lastPage = -1;
     return true;
   }
 
+  stagePages(pages,bank) {
+    for (const batch of pages) if (!this.engine.publishPages(batch,bank)) return false;
+    return true;
+  }
+
   applyTransport({beat, bpm, playing, loop = false, loopStart = 0, loopEnd = 0, endBeat = 2049,
-    freezePages, pageEpoch, useCurrentBeat = false}) {
+    useCurrentBeat = false}) {
     if (useCurrentBeat) beat = this.engine.beatAt();
-    if (freezePages && !this.publishInitialPages(freezePages,pageEpoch)) return false;
     return typeof playing === 'boolean' && typeof loop === 'boolean' &&
       this.engine.transport(beat, bpm, playing, loop, loopStart, loopEnd, endBeat);
   }
@@ -65,14 +73,18 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     } else if (message?.type === 'diagnostics') {
       if (this.monitor) this.port.postMessage(this.monitor.snapshot());
     } else if (message?.type === 'freezePage') {
-      if (message.pageEpoch === this.pageEpoch && !this.engine.publishPages(message))
+      if (message.pageEpoch === this.pageEpoch && !this.engine.publishPages(message,this.pageBank))
         this.error('Invalid freeze prefetch page');
     } else if (message?.type === 'transport') {
       const frame = message.frame ?? currentFrame;
       const next = (this.transportTail + 1) % this.transportQueue.length;
-      const previous = this.transportQueue[(this.transportTail + this.transportQueue.length - 1) % this.transportQueue.length];
+      const previousSlot = (this.transportTail + this.transportQueue.length - 1) % this.transportQueue.length;
+      const previous = this.transportQueue[previousSlot];
+      const replace = message.freezePages && this.stagedSeek && this.stagedSeek === previous &&
+        previous.frame === frame && message.frame === undefined && !previous.message.confirmQueue;
       if (!Number.isSafeInteger(frame) || frame < currentFrame || next === this.transportHead ||
-          (this.transportHead !== this.transportTail && frame < previous.frame)) {
+          (this.transportHead !== this.transportTail && frame < previous.frame) ||
+          (message.freezePages && this.stagedSeek && !replace)) {
         if (message.confirmQueue) {
           this.port.postMessage({type:'transportQueued', frame, accepted:false});
           return;
@@ -80,14 +92,29 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         this.error('Late, out-of-order or overflowing transport command');
         return;
       }
-      this.transportQueue[this.transportTail] = {message, frame};
-      this.transportTail = next;
+      const {freezePages, ...command} = message;
+      const entry = {message:command, frame, bank:-1};
+      if (freezePages) {
+        entry.bank = 1 - this.pageBank;
+        if (!this.stagePages(freezePages,entry.bank)) return this.error('Invalid staged freeze pages');
+        this.stagedSeek = entry;
+      }
+      this.transportQueue[replace ? previousSlot : this.transportTail] = entry;
+      if (!replace) this.transportTail = next;
       if (message.confirmQueue) this.port.postMessage({type:'transportQueued', frame, accepted:true});
     } else if (message?.type === 'panic') {
       this.head = this.tail;
       this.panic = true;
     } else if (message?.type === 'mixer') {
-      if (!this.engine.mixer(message.payload)) this.error('Invalid mixer');
+      const frame = message.frame ?? currentFrame;
+      const next = (this.mixerTail + 1) % this.mixerQueue.length;
+      const previous = this.mixerQueue[(this.mixerTail + this.mixerQueue.length - 1) % this.mixerQueue.length];
+      const mixer = this.engine.prepareMixer(message.payload);
+      if (!mixer || !Number.isSafeInteger(frame) || frame < currentFrame || next === this.mixerHead ||
+          (this.mixerTail !== this.mixerHead && previous.frame > frame))
+        return this.error('Invalid or late Studio mixer automation');
+      this.mixerQueue[this.mixerTail] = {frame, mixer, id:message.id};
+      this.mixerTail = next;
     } else if (message?.type === 'midi') {
       const {id = -1, status, a, b, ui, track = -1} = message;
       const frame = message.frame ?? currentFrame;
@@ -146,15 +173,28 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     for (let start = 0; start < length;) {
       const frame = currentFrame + start;
       while (this.transportHead !== this.transportTail && this.transportQueue[this.transportHead].frame <= frame) {
-        const {message: command} = this.transportQueue[this.transportHead];
+        const {message: command,bank} = this.transportQueue[this.transportHead];
+        this.transportQueue[this.transportHead] = undefined;
         this.transportHead = (this.transportHead + 1) % this.transportQueue.length;
         if (!this.applyTransport(command)) { this.error('Invalid transport'); break; }
+        if (bank>=0) {
+          if (!this.engine.selectPageBank(bank)) { this.error('Invalid freeze bank'); break; }
+          this.pageBank=bank;this.pageEpoch=command.pageEpoch;this.lastPage=-1;this.stagedSeek=null;
+        }
         if (command.id !== undefined) this.port.postMessage({type:'transportApplied', id:command.id,
           frame, beat:this.engine.beatAt(), cycle:this.engine.cycleAt(), playing:this.engine.playing()});
+      }
+      while (!this.failed && this.mixerHead !== this.mixerTail && this.mixerQueue[this.mixerHead].frame <= frame) {
+        const {mixer,id} = this.mixerQueue[this.mixerHead];
+        this.mixerQueue[this.mixerHead] = undefined;
+        this.mixerHead = (this.mixerHead + 1) % this.mixerQueue.length;
+        if (!this.engine.applyMixer(mixer)) { this.error('Invalid Studio mixer state'); break; }
+        if (id !== undefined) this.port.postMessage({type:'mixerApplied',id,frame});
       }
       if (this.failed) break;
       let count = Math.min(256, length - start);
       if (this.transportHead !== this.transportTail) count = Math.min(count, this.transportQueue[this.transportHead].frame - frame);
+      if (this.mixerHead !== this.mixerTail) count = Math.min(count,this.mixerQueue[this.mixerHead].frame-frame);
       if (!this.render(left, right, start, count, frame)) {
         this.error(this.engine.pageMissed()?'Frozen stem prefetch underrun':'Studio render or MIDI failed');
         break;

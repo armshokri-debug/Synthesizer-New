@@ -239,7 +239,25 @@ inline bool decodeStudioTransport(const juce::var& session,const juce::var& comm
 // nativeProductSnapshot and V12 flattened events. Parsing, DSP construction and
 // event sorting happen on the control thread. No embedded JS is evaluated by
 // the Studio renderer. Invalid payloads do not replace the active project.
-inline std::unique_ptr<rebuild::StudioPlayback> prepareStudioPlayback(double rate,const juce::var& payload) {
+class StudioTrackKeys {
+ public:
+  std::shared_ptr<const std::string> get(std::string value) {
+    for(auto at=keys_.begin();at!=keys_.end();){
+      if(auto key=at->lock()){
+        if(*key==value)return key;
+        ++at;
+      }else at=keys_.erase(at);
+    }
+    auto key=std::make_shared<const std::string>(std::move(value));
+    keys_.push_back(key);
+    return key;
+  }
+ private:
+  std::vector<std::weak_ptr<const std::string>> keys_;
+};
+
+inline std::unique_ptr<rebuild::StudioPlayback> prepareStudioPlayback(
+    double rate,const juce::var& payload,StudioTrackKeys* continuity=nullptr) {
   const auto numeric=[](const juce::var& v,double lo,double hi,double& out){
     if(!v.isDouble()&&!v.isInt()&&!v.isInt64())return false;
     out=double(v);return std::isfinite(out)&&out>=lo&&out<=hi;
@@ -249,6 +267,9 @@ inline std::unique_ptr<rebuild::StudioPlayback> prepareStudioPlayback(double rat
   const auto tracks=payload.getProperty("tracks",{});
   if(!tracks.isArray()||tracks.size()<1||tracks.size()>int(rebuild::StudioPlayback::maxLiveTracks))return {};
   auto playback=std::make_unique<rebuild::StudioPlayback>(rate);
+  const auto projectId=payload.getProperty("editableProject",{}).getProperty("id",{}).toString();
+  if(continuity&&projectId.isNotEmpty())
+    playback->setContinuityProject(continuity->get("studio-project:"+projectId.toStdString()));
   double trim=0;
   if(!numeric(payload.getProperty("masterTrimDb",0),-24,0,trim))return {};
   playback->setMasterTrim(trim);
@@ -273,6 +294,15 @@ inline std::unique_ptr<rebuild::StudioPlayback> prepareStudioPlayback(double rat
     if(track.livePattern && (!patch.drum || events.size()!=0 || track.patternOverdub))return {};
     if(track.patternOverdub && (!patch.drum || events.size()==0))return {};
     track.pattern=patch.pattern;track.swing=patch.swing;track.accent=patch.accent;
+    if(continuity){
+      const auto trackId=raw.getProperty("trackId",{}).toString();
+      if(projectId.isNotEmpty()&&trackId.isNotEmpty()){
+        juce::Array<juce::var> key{juce::var(projectId),juce::var(trackId),
+          raw.getProperty("nativePatch",{}),events,juce::var(int(track.midiChannel)),
+          juce::var(track.livePattern),juce::var(track.patternOverdub)};
+        track.continuity=continuity->get(juce::JSON::toString(juce::var(key),true).toStdString());
+      }
+    }
     track.events.reserve(static_cast<size_t>(events.size()));
     for(const auto& event:*events.getArray()) {
       double tick=0,a=0,b=0;

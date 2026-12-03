@@ -112,7 +112,7 @@ void SY1Processor::prepareToPlay(double rate, int) {
   studioMacroState_.reset();studioMacroPublishedGeneration_=0;studioMacroTouched_=0;
   for(auto& slot:studioSlots_) slot.reset();
   studioRetired_.store(1,std::memory_order_relaxed);
-  studioPublishSlot_=0; studioPlaySlot_=2; studioWasActive_=false;
+  studioPublishSlot_=0; studioPlaySlot_=2; studioSpareSlot_=3; studioWasActive_=false;
   ++studioGeneration_; studioMixer_.reset();studioTransport_.reset();
   studioLocalControl_=false;studioTransportApplied_=0;
   studioLiveWav_.cancel(); // a host rate/reprepare invalidates any unfinished take
@@ -341,12 +341,13 @@ void SY1Processor::releaseEditorKeys() {
     if(editorHeld_.test(note))queueMidi({{0x80,static_cast<uint8_t>(note),0}});
 }
 
-void SY1Processor::publishStudio(std::unique_ptr<sy1::rebuild::StudioPlayback> next,bool preview) {
+void SY1Processor::publishStudio(std::unique_ptr<sy1::rebuild::StudioPlayback> next,bool preview,bool continuous) {
   if(keyboardRecordingStudio_!=bool(next)){keyboardRecordingStudio_=bool(next);keyboardRecordingChanged();}
   if(keyboardRecordingStudio_&&keyboardRecording_.active())stopKeyboardRecordingLocked(true);
-  editorHeld_.reset();editorSustain_=false;
+  if(!continuous){editorHeld_.reset();editorSustain_=false;}
   studioLocalControl_=next&&next->localEnabled()&&!preview;
   studioPreviewSlots_[studioPublishSlot_]=preview;
+  studioContinueSlots_[studioPublishSlot_]=continuous;
   studioSlotGenerations_[studioPublishSlot_]=++studioGeneration_;
   studioSlotMidiCutoffs_[studioPublishSlot_]=write_.load(std::memory_order_relaxed);
   studioSlots_[studioPublishSlot_]=std::move(next);
@@ -382,7 +383,10 @@ juce::String SY1Processor::postStudioCommand(const std::string& name, const std:
     if(arguments.size()>sy1::product::maxStudioSessionBytes) {error_="Studio playback payload too large";return error_;}
     auto session=juce::JSON::parse(juce::String(arguments));
     if(size_t(juce::JSON::toString(session,true).getNumBytesAsUTF8())>sy1::product::maxStudioSessionBytes) {error_="Studio playback payload too large";return error_;}
-    auto next=sy1::product::prepareStudioPlayback(engineRate(),session);
+    const auto continuation=session.getProperty("continuePlayback",false);
+    if(!continuation.isBool()){error_="Invalid Studio graph continuation";return error_;}
+    const bool continuous=name=="nativeStudioLocalPlayback"&&bool(continuation);
+    auto next=sy1::product::prepareStudioPlayback(engineRate(),session,&studioTrackKeys_);
     if(!next) {error_="Invalid native Studio playback payload";return error_;}
     const bool preview=name=="nativeStudioPreview";
     const bool local=name=="nativeStudioLocalPlayback"||preview;
@@ -398,10 +402,11 @@ juce::String SY1Processor::postStudioCommand(const std::string& name, const std:
       session.getDynamicObject()->removeProperty("transport");
     }
     if(preview){publishStudio(std::move(next),true);error_.clear();return error_;}
+    session.getDynamicObject()->removeProperty("continuePlayback");
     session.getDynamicObject()->setProperty("active",!local&&!store);
     studioSession_=std::move(session);
     if(store)next.reset();
-    publishStudio(std::move(next));error_.clear();return error_;
+    publishStudio(std::move(next),false,continuous);error_.clear();return error_;
   }
   if(name=="nativeStudioTransport") {
     sy1::rebuild::StudioTransportState command;
@@ -687,8 +692,16 @@ void SY1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuff
   if(buffer.getNumSamples()<=0){midi.clear();return;}
   arpBlockStart_=renderer_->productFrame();
   if(studioRetired_.load(std::memory_order_acquire)&dirty){
-    uiOutput_.reset();
-    studioPlaySlot_=studioRetired_.exchange(studioPlaySlot_,std::memory_order_acq_rel)&indexMask;
+    // Publish the spare slot first. The outgoing graph remains audio-owned
+    // during the handoff and becomes the spare for the next exchange.
+    const auto outgoing=studioPlaySlot_;
+    studioPlaySlot_=studioRetired_.exchange(studioSpareSlot_,std::memory_order_acq_rel)&indexMask;
+    auto* before=studioSlots_[outgoing].get();
+    auto* after=studioSlots_[studioPlaySlot_].get();
+    const bool continued=before&&after&&!studioPreviewSlots_[outgoing]&&
+      studioContinueSlots_[studioPlaySlot_]&&after->continueLocalFrom(*before);
+    if(!continued)uiOutput_.reset();
+    studioSpareSlot_=outgoing;
   }
   auto* studio=studioSlots_[studioPlaySlot_].get();
   if(studioCaptureTake_&&(!studio||studioCaptureGeneration_!=studioSlotGenerations_[studioPlaySlot_])) {

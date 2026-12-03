@@ -1,4 +1,5 @@
 import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,MAX_WEB_LIVE} from './studio-freeze-plan.mjs';
+const PAGE_BANKS = 2;
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
 function instantiateStudio(module, mark) {
@@ -87,7 +88,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
         source.frames!==f.frames||source.bpm!==f.bpm||source.rate!==f.rate)throw Error('Invalid shared freeze page backing');
       continue;
     }
-    cachedBytes+=f.paged?FREEZE_PAGE_FRAMES*FREEZE_PAGE_SLOTS*8:f.left.byteLength+f.right.byteLength;
+    cachedBytes+=f.paged?FREEZE_PAGE_FRAMES*FREEZE_PAGE_SLOTS*PAGE_BANKS*8:f.left.byteLength+f.right.byteLength;
     if(cachedBytes>128*1024*1024)throw Error('Freeze cache exceeds fixed memory budget');
   }
   mark?.('preflight');
@@ -101,7 +102,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
         }
         check(e.sy1_web_paged_begin(f.frames,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'paged allocation');
         check(e.sy1_web_frozen_commit(),'paged track commit');
-        pageChannels[index]=Array.from({length:FREEZE_PAGE_SLOTS},(_,slot)=>[
+        pageChannels[index]=Array.from({length:FREEZE_PAGE_SLOTS*PAGE_BANKS},(_,slot)=>[
           new Float32Array(memory,e.sy1_web_page_channel(index,slot,0),FREEZE_PAGE_FRAMES),
           new Float32Array(memory,e.sy1_web_page_channel(index,slot,1),FREEZE_PAGE_FRAMES)
         ]);
@@ -155,17 +156,19 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
   return {
     pageMissed(){return !!e.sy1_web_page_missed();},
     pageBeat(){return e.sy1_web_clock_frame();},
-    publishPages(batch){
+    selectPageBank(bank){return !!e.sy1_web_select_page_bank(bank);},
+    publishPages(batch,bank=0){
       const {slot,page,tracks}=batch;
-      if(!integer(slot,0,FREEZE_PAGE_SLOTS-1)||!Number.isSafeInteger(page)||page<0)return false;
+      if(!integer(bank,0,PAGE_BANKS-1)||!integer(slot,0,FREEZE_PAGE_SLOTS-1)||!Number.isSafeInteger(page)||page<0)return false;
+      const residentSlot=bank*FREEZE_PAGE_SLOTS+slot;
       for(const entry of tracks){
         const {index,left,right}=entry;
-        const channels=pageChannels[index]?.[slot];
+        const channels=pageChannels[index]?.[residentSlot];
         const frames=project.tracks[index]?.frozen?.frames;
         const length=Math.min(FREEZE_PAGE_FRAMES,frames-page*FREEZE_PAGE_FRAMES);
         if(!channels||length<=0||left.length!==length||right.length!==length)return false;
         channels[0].set(left);channels[1].set(right);
-        if(!e.sy1_web_page_publish(index,slot,page))return false;
+        if(!e.sy1_web_page_publish(index,residentSlot,page))return false;
       }
       return true;
     },
@@ -176,11 +179,14 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
       if(ui)return !!liveTracks[focus];
       return !!(liveChannels[channel]||liveTracks[focus]);
     },
-    mixer(m) {
+    prepareMixer(m) {
       if(m?.format!=='sy1-native-studio-mixer'||m.version!==1||m.projectId!==project.editableProject?.id||!Array.isArray(m.tracks)||m.tracks.length!==ids.length||!num(m.masterTrimDb,-24,0)||!m.tracks.every((t,i)=>mixValid(t)&&t.trackId===ids[i]))return false;
       const next=m.focusedTrackIndex??focus;if(!integer(next,0,ids.length-1))return false;
+      return {tracks:m.tracks,masterTrimDb:m.masterTrimDb,focus:next};
+    },
+    applyMixer(m) {
       for(let i=0;i<ids.length;i++){const t=m.tracks[i];if(!e.sy1_web_mixer(i,t.volume,t.pan,+t.mute,+t.solo))return false;}
-      if(!e.sy1_web_apply_mixer(m.masterTrimDb,next))return false;focus=next;return true;
+      if(!e.sy1_web_apply_mixer(m.masterTrimDb,m.focus))return false;focus=m.focus;return true;
     },
     live(offset,status,a,b,ui,track=-1){return !!e.sy1_web_live_track(offset,status,a,b,+ui,track);},
     beatAt(offset=0){return e.sy1_web_beat_at(offset);},

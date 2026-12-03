@@ -25,6 +25,10 @@ class StudioClock {
     cycle_=0;
     return true;
   }
+  bool sameTimeline(const StudioClock& other) const noexcept {
+    return rate_==other.rate_&&bpm_==other.bpm_&&end_==other.end_&&loop_==other.loop_&&
+      (!loop_||(first_==other.first_&&last_==other.last_));
+  }
   double beat() const noexcept {
     const auto end=loop_?last_:end_;
     if(playing_&&elapsed_>=boundary_)return end;

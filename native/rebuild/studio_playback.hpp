@@ -23,19 +23,27 @@ struct StudioFrozenAudio {
   // Four resident pages are independent of arrangement duration. The web
   // worklet publishes a page only after both channels have been copied.
   static constexpr int pageFrames = 16384, slots = 4;
+  static constexpr int banks = 2, residentSlots = slots*banks;
   int duration = 0;
-  std::array<int,slots> pages{{-1,-1,-1,-1}};
+  std::unique_ptr<float[]> pagedLeft,pagedRight;
+  std::array<int,residentSlots> pages{{-1,-1,-1,-1,-1,-1,-1,-1}};
   size_t frames() const noexcept { return duration ? size_t(duration) : left.size(); }
-  int offset(int frame) const noexcept {
+  const float* channel(bool rightChannel) const noexcept {
+    if(duration)return (rightChannel?pagedRight:pagedLeft).get();
+    return (rightChannel?right:left).data();
+  }
+  int offset(int frame,int bank=0) const noexcept {
     if (!duration) return frame;
     const int page=frame/pageFrames;
-    for(int slot=0;slot<slots;++slot) if(pages[slot]==page)
+    for(int slot=bank*slots;slot<(bank+1)*slots;++slot) if(pages[slot]==page)
       return slot*pageFrames + frame%pageFrames;
     return -1;
   }
 };
 struct StudioPlaybackTrack {
   std::unique_ptr<Engine> engine;
+  // Interned on the control thread. The callback compares identity only.
+  std::shared_ptr<const std::string> continuity;
   std::vector<StudioEvent> events;
   std::shared_ptr<StudioFrozenAudio> frozen;
   double volume = 1, pan = 0;
@@ -141,16 +149,19 @@ class StudioPlayback {
     if(track.frozen) {
       const auto& f=*track.frozen;
       if(track.midiChannel!=0 || !track.events.empty() || f.rate!=rate_ ||
-         !std::isfinite(f.bpm)||f.bpm<20||f.bpm>400||f.left.empty()||f.left.size()!=f.right.size()||
+         !std::isfinite(f.bpm)||f.bpm<20||f.bpm>400||
+         (f.duration ? (f.duration<0||!f.pagedLeft||!f.pagedRight) : (f.left.empty()||f.left.size()!=f.right.size()))||
          (frozenCount_&&f.bpm!=frozenBpm_)) return false;
       const bool alreadyResident=std::any_of(tracks_.begin(),tracks_.begin()+count_,
         [&](const auto& existing){return existing.frozen.get()==&f;});
       if(!alreadyResident){
-        if(f.left.capacity()>maxFrozenSamples-frozenSamples_ ||
-           f.right.capacity()>maxFrozenSamples-frozenSamples_-f.left.capacity())return false;
+        const auto leftSize=f.duration?size_t(f.residentSlots)*f.pageFrames:f.left.capacity();
+        const auto rightSize=f.duration?leftSize:f.right.capacity();
+        if(leftSize>maxFrozenSamples-frozenSamples_ ||
+           rightSize>maxFrozenSamples-frozenSamples_-leftSize)return false;
         for(size_t i=0;i<f.left.size();++i)
           if(!std::isfinite(f.left[i])||!std::isfinite(f.right[i])||std::abs(f.left[i])>1||std::abs(f.right[i])>1)return false;
-        frozenSamples_+=f.left.capacity()+f.right.capacity();
+        frozenSamples_+=leftSize+rightSize;
       }
       frozenBpm_=f.bpm;++frozenCount_;
     } else if(liveCount_>=liveBudget_) return false;
@@ -181,6 +192,10 @@ class StudioPlayback {
     return i<count_&&tracks_[i].frozen&&tracks_[i].frozen->duration?tracks_[i].frozen:nullptr;
   }
   bool takePageMiss() noexcept { const auto miss=pageMiss_;pageMiss_=false;return miss; }
+  bool selectPageBank(int bank) noexcept {
+    if(bank<0||bank>=StudioFrozenAudio::banks)return false;
+    pageBank_=bank;return true;
+  }
   size_t frozenSamples() const noexcept { return frozenSamples_; }
   bool acceptsTempo(double bpm) const noexcept {return !frozenCount_||bpm==frozenBpm_;}
   bool acceptsLive(const StudioLiveEvent& event) const noexcept {
@@ -202,6 +217,41 @@ class StudioPlayback {
     return true;
   }
   bool setFocusedTrack(size_t index) noexcept { if(index>=count_)return false;focus_=index;return true; }
+  void setContinuityProject(std::shared_ptr<const std::string> project) {
+    continuityProject_=std::move(project);
+  }
+  // Both graphs belong exclusively to the callback during the handoff.
+  // Leave the displaced engines in the outgoing graph for control-side disposal.
+  bool continueLocalFrom(StudioPlayback& old) noexcept {
+    if(!continuityProject_||continuityProject_!=old.continuityProject_||
+       !localEnabled_||!old.localEnabled_||!localClock_.playing()||!old.localClock_.playing()||
+       !old.playing_||countInElapsed_<countInFrames_||old.countInElapsed_<old.countInFrames_||
+       !localClock_.sameTimeline(old.localClock_))return false;
+    localClock_=old.localClock_;localSampleFrame_=old.localSampleFrame_;
+    anchor_=old.anchor_;elapsed_=old.elapsed_;playing_=old.playing_;bpm_=old.bpm_;
+    if(clickEnabled_&&old.clickEnabled_){clickAge_=old.clickAge_;clickAccent_=old.clickAccent_;}
+    const double first=(localClock_.beat()-.5*bpm_/(rate_*60))*ppq;
+    for(size_t i=0;i<count_;++i){
+      auto& track=tracks_[i];
+      const auto match=std::find_if(old.tracks_.begin(),old.tracks_.begin()+old.count_,[&](const auto& candidate){
+        const auto j=static_cast<size_t>(&candidate-old.tracks_.data());
+        return track.engine&&track.continuity&&candidate.engine&&track.continuity==candidate.continuity&&
+          ((i==focus_)==(j==old.focus_));
+      });
+      if(match==old.tracks_.begin()+old.count_){
+        cursors_[i]=static_cast<size_t>(std::lower_bound(track.events.begin(),track.events.end(),first,
+          [](const StudioEvent& event,double tick){return event.tick<tick;})-track.events.begin());
+        continue;
+      }
+      const auto j=static_cast<size_t>(match-old.tracks_.begin());
+      track.engine.swap(match->engine);
+      track.patternRunning=match->patternRunning;
+      track.macroValues=match->macroValues;
+      mixReady_[i]=old.mixReady_[j];mixCurrent_[i]=old.mixCurrent_[j];
+      cursors_[i]=old.cursors_[j];
+    }
+    return true;
+  }
   StudioMacroBlock::Bindings& focusedMacros() noexcept {return tracks_[focus_].macros;}
   StudioMacroBlock::Values& focusedMacroValues() noexcept {return tracks_[focus_].macroValues;}
   void panic() noexcept {for(size_t i=0;i<count_;++i)if(tracks_[i].engine)tracks_[i].engine->productPanic();}
@@ -280,16 +330,18 @@ class StudioPlayback {
         if(!playing && current==target)continue;
         if(current==target&&gain==0)continue;
         const auto& f=*track.frozen;
+        const auto* frozenLeft=f.channel(false);
+        const auto* frozenRight=f.channel(true);
         const auto first=frozenFirst;
         if(playing&&current==target&&first>=0){
           if(uint64_t(first)>=f.frames())continue;
           const int length=int(std::min<size_t>(frames,f.frames()-size_t(first)));
           for(int start=0;start<length;){
-          const int frame=int(first)+start, offset=f.offset(frame);
+          const int frame=int(first)+start, offset=f.offset(frame,pageBank_);
           if(offset<0){pageMiss_=true;break;}
           const int n=f.duration?std::min(length-start,f.pageFrames-frame%f.pageFrames):length;
           auto* outL=left+start;auto* outR=right+start;
-          const float* l=f.left.data()+offset;const float* r=f.right.data()+offset;
+          const float* l=frozenLeft+offset;const float* r=frozenRight+offset;
           if(pan<0)for(int j=0;j<n;++j){outL[j]+=gain*(l[j]+r[j]*c);outR[j]+=gain*(r[j]*s);}
           else if(pan>0)for(int j=0;j<n;++j){outL[j]+=gain*(l[j]*c);outR[j]+=gain*(r[j]+l[j]*s);}
           else for(int j=0;j<n;++j){outL[j]+=gain*l[j];outR[j]+=gain*r[j];}
@@ -302,8 +354,8 @@ class StudioPlayback {
           const bool steady=current==target;
           if(!steady)current.approach(target,smooth_);
           if(!playing||at<0||uint64_t(at)>=f.frames())continue;
-          const auto offset=f.offset(int(at));if(offset<0){pageMiss_=true;break;}
-          const float l=f.left[offset],r=f.right[offset];
+          const auto offset=f.offset(int(at),pageBank_);if(offset<0){pageMiss_=true;break;}
+          const float l=frozenLeft[offset],r=frozenRight[offset];
           if(steady){
             left[j]+=gain*(pan<0?l+r*c:pan>0?l*c:l);
             right[j]+=gain*(pan<0?r*s:pan>0?r+l*s:r);
@@ -556,6 +608,7 @@ class StudioPlayback {
   double rate_,master_=1,anchor_=0,bpm_=0;
   const size_t liveBudget_;
   StudioClock localClock_;
+  std::shared_ptr<const std::string> continuityProject_;
   uint64_t localSampleFrame_=0;
   bool localEnabled_=false,clickEnabled_=false,clickAccent_=false;
   int64_t countInFrames_=0,countInElapsed_=0,clickAge_=-1;
@@ -569,6 +622,7 @@ class StudioPlayback {
   bool playing_=false;
   size_t count_=0,focus_=0,liveCount_=0,frozenCount_=0,frozenSamples_=0;
   bool pageMiss_=false;
+  int pageBank_=0;
   double frozenBpm_=0;
   std::array<StudioPlaybackTrack,maxTracks> tracks_{};
   std::array<size_t,maxTracks> cursors_{};

@@ -28,6 +28,36 @@ static Audio run(double rate,int block,int count,int selected=-1,bool solo=false
  return a;
 }
 static bool audible(const Audio&a){return std::any_of(a.first.begin(),a.first.end(),[](float x){return std::abs(x)>1e-5f;});}
+static Audio continuousGraph(double rate,int block,int cut,bool replace){
+ auto original=std::make_unique<StudioPlayback>(rate);
+ auto next=std::make_unique<StudioPlayback>(rate);
+ const auto project=std::make_shared<const std::string>("session");
+ original->setContinuityProject(project);next->setContinuityProject(project);
+ const auto key=std::make_shared<const std::string>("session/lead/v1");
+ const auto lead=[&]{
+  auto t=track(rate,0,60,0);
+  t.engine->setProductNumber("revMix",.65);
+  t.continuity=key;
+  t.events={{0,{0x90,60,100}},{96,{0x80,60,0}}};
+  return t;
+ };
+ auto silent=track(rate,1,71,0,0);silent.events.clear();
+ assert(original->addTrack(lead())&&original->configureLocal(0,120,true,false,0,0,4));
+ assert(next->addTrack(std::move(silent))&&next->addTrack(lead())&&next->setFocusedTrack(1));
+ assert(next->configureLocal(0,120,true,false,0,0,4));
+ Audio a{std::vector<float>(48000),std::vector<float>(48000)};
+ auto* active=original.get();
+ for(int i=0;i<48000;){
+  if(i==cut&&replace){
+   rendering=true;assert(next->continueLocalFrom(*original));rendering=false;
+   active=next.get();
+  }
+  const int count=std::min({block,48000-i,i<cut?cut-i:block});
+  rendering=true;active->renderLocal(a.first.data()+i,a.second.data()+i,count);rendering=false;
+  i+=count;
+ }
+ return a;
+}
 static Audio liveMix(double rate,int block,bool edit) {
  auto s=std::make_unique<StudioPlayback>(rate);
  auto t=track(rate,0,60,0);t.events={{0,{0x90,60,100}},{1000,{0x80,60,0}}};assert(s->addTrack(std::move(t)));
@@ -164,6 +194,12 @@ static Audio wavCaptureRun(double rate,int block,bool capture,bool click,bool lo
  return a;
 }
 int main(){
+ for(double rate:{44100.,48000.})for(int block:{32,64,128,256})for(int cut:{997,11357}){
+  const auto reference=continuousGraph(rate,block,cut,false);
+  assert(std::any_of(reference.first.begin()+11357,reference.first.end(),[](float x){return std::abs(x)>1e-5f;}));
+  assert(continuousGraph(rate,block,cut,true)==reference);
+ }
+ std::puts("PASS: held voice and reverb PCM across a graph swap, two sample rates, four block sizes");
  {StudioPlayback s(44100);auto t=track(44100,Engine::firstDrumStyleProgram,36,0);t.livePattern=true;assert(!s.addTrack(std::move(t)));}
  mailboxStress();
  for(double rate:{44100.,48000.}){

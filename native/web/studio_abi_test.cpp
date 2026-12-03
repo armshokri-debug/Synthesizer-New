@@ -119,4 +119,23 @@ static Audio renderFrozenPages(bool paged,double rate){
  sy1_web_destroy();
  return result;
 }
-int main(){for(double r:{44100.,48000.}){assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, four tracks, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing across page seams and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+static void pageBankSwap(double rate){
+ assert(sy1_web_init(rate));
+ assert(sy1_web_paged_begin(128,120,1,0,0,0)&&sy1_web_frozen_commit()&&sy1_web_ready(0,0));
+ for(int bank=0;bank<2;++bank){
+  const int slot=bank*StudioFrozenAudio::slots;
+  for(int channel=0;channel<2;++channel)
+   std::fill_n(sy1_web_page_channel(0,slot,channel),128,bank?.25f:.125f);
+  assert(sy1_web_page_publish(0,slot,0));
+ }
+ assert(sy1_web_transport(0,120,1,0,0,0));
+ rt=true;
+ assert(sy1_web_render_clocked(53,0));
+ assert(sy1_web_left()[52]==.125f&&sy1_web_right()[52]==.125f);
+ assert(!sy1_web_select_page_bank(2)&&sy1_web_select_page_bank(1));
+ assert(sy1_web_render_clocked(75,0));
+ assert(sy1_web_left()[0]==.25f&&sy1_web_right()[74]==.25f);
+ rt=false;
+ sy1_web_destroy();
+}
+int main(){for(double r:{44100.,48000.}){pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, four tracks, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}

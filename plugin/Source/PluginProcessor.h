@@ -89,13 +89,14 @@ class SY1Processor : public juce::AudioProcessor {
   std::unique_ptr<sy1::rebuild::Engine> renderer_;
   // Explicit prepared Studio playback bridge; not exposed in the V12 UI yet.
   // Only the control thread constructs or destroys the graphs.
-  std::unique_ptr<sy1::rebuild::StudioPlayback> studioSlots_[3];
+  std::unique_ptr<sy1::rebuild::StudioPlayback> studioSlots_[4];
+  sy1::product::StudioTrackKeys studioTrackKeys_;
   std::atomic<unsigned> studioRetired_{1};
-  unsigned studioPublishSlot_=0, studioPlaySlot_=2;
+  unsigned studioPublishSlot_=0, studioPlaySlot_=2, studioSpareSlot_=3;
   bool studioWasActive_=false;
-  uint64_t studioGeneration_=0,studioSlotGenerations_[3]{};
-  size_t studioSlotMidiCutoffs_[3]{};
-  bool studioPreviewSlots_[3]{};
+  uint64_t studioGeneration_=0,studioSlotGenerations_[4]{};
+  size_t studioSlotMidiCutoffs_[4]{};
+  bool studioPreviewSlots_[4]{},studioContinueSlots_[4]{};
   juce::var studioSession_; // control-thread-only prepared project, including mixer
   std::string currentStateLocked();
   sy1::rebuild::StudioMixerMailbox studioMixer_;
@@ -130,7 +131,7 @@ class SY1Processor : public juce::AudioProcessor {
   std::atomic<bool> studioUiPlaying_{false},studioUiPreview_{false};
   std::array<sy1::rebuild::StudioLiveEvent,eventCapacity*2> liveMidi_{};
   bool collectLiveMidi(const juce::MidiBuffer&,int frames,size_t& uiCount,size_t& total,bool& lost,const sy1::product::Patch* ccRouting=nullptr) noexcept;
-  void publishStudio(std::unique_ptr<sy1::rebuild::StudioPlayback>,bool preview=false);
+  void publishStudio(std::unique_ptr<sy1::rebuild::StudioPlayback>,bool preview=false,bool continuous=false);
   std::unique_ptr<sy1::WaJs> controlModel_;
   std::string pendingStorage_ = "{}";
   mutable std::mutex controlMutex_;

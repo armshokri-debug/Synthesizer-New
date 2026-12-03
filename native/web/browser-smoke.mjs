@@ -73,10 +73,11 @@ try{
       else if(data.type==='rendered')resolve();
       else if(data.type==='ready')markReady();
       else if(data.type==='clock')markQueued();
-      else if(data.type==='midiApplied'||data.type==='transportApplied')applied.set(data.id,data);
+      else if(data.type==='midiApplied'||data.type==='transportApplied'||data.type==='mixerApplied')applied.set(data.id,data);
     };
   });
   const start=1027,note=start+23,stop=start+2191,bpm=120,endBeat=(stop-start)*bpm/(60*rate);
+  const mixFrame=note+129;
   node.connect(context.destination);
   const paused=context.suspend(256/rate);
   const renderedCommands=Promise.all([context.startRendering(),completion]);
@@ -85,6 +86,10 @@ try{
   node.port.postMessage({type:'midi',id:2,frame:note,status:144,a:64,b:100,ui:true,track:target});
   node.port.postMessage({type:'midi',id:3,frame:note+601,status:128,a:64,b:0,ui:true,track:target});
   node.port.postMessage({type:'midi',id:4,frame:stop+41,status:176,a:123,b:0,ui:true,track:target});
+  node.port.postMessage({type:'mixer',id:5,frame:mixFrame,payload:{
+    format:'sy1-native-studio-mixer',version:1,projectId:commandProject.editableProject.id,
+    tracks:commandProject.tracks.map(t=>({...t,volume:t.volume*.8})),masterTrimDb:commandProject.masterTrimDb
+  }});
   node.port.postMessage({type:'clock'});
   await Promise.race([queued,renderedCommands]);
   await context.resume();
@@ -103,9 +108,11 @@ try{
       throw Error(JSON.stringify({rate,id,type,frame,beat,actual}));
   }
   const channel=commandAudio.getChannelData(0);
+  if(applied.get(5)?.type!=='mixerApplied'||applied.get(5).frame!==mixFrame)
+    throw Error('Mixer automation missed the requested sample: '+JSON.stringify(applied.get(5)));
   if(channel.subarray(0,note).some(x=>x!==0)||!channel.subarray(note,stop).some(x=>Math.abs(x)>1e-5))
     throw Error('Targeted MIDI did not render in the scheduled window');
-  results.push({rate,length,peak,maxError,transportFrame:start,midiFrame:note,endBeat});
+  results.push({rate,length,peak,maxError,transportFrame:start,midiFrame:note,mixerFrame:mixFrame,endBeat});
  }
  return results;
  })()`),unexpectedExit,new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('Offline browser test timeout')),60000);})]);
