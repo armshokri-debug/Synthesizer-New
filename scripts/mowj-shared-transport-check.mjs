@@ -61,6 +61,10 @@ try {
         if(data.type==='retiredAt')retiredFrame=data.frame;
       });
       engine.liveNoteOn(67, .5);
+      const nextReverb = track.patch.revMix === .72 ? .61 : .72;
+      engine.setTrackParam(track.id, 'revMix', nextReverb);
+      await wait(() => transport.currentProject.tracks[0].nativePatch.patch.revMix === nextReverb, 'effect edit');
+      check(transport.graph === originalGraph, 'a numeric effect edit must preserve the live renderer');
       check(engine.addTrack(), 'add track while playing');
       await new Promise(resolve => setTimeout(resolve, 150));
       check(transport.graph === originalGraph, 'a held live note must keep its graph');

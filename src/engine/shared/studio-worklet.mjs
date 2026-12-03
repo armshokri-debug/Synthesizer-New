@@ -206,10 +206,20 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       this.mixerQueue[this.mixerTail] = {frame, change, isParameter, id:message.id};
       this.mixerTail = next;
     } else if(message?.type==='score'){
-      // The command is prepared on the control thread. This bounded publication
-      // runs between quanta, without touching voices, effects or resident PCM.
-      const accepted=this.retiredSamples===null&&this.transportHead===this.transportTail&&
-        this.engine.replaceScore(message.tracks);
+      // Keep timelines and control values on the same renderer. Validate the
+      // complete edit before writing state, then publish between render quanta.
+      const updates=message.parameters??[];
+      const prepared=[];
+      let accepted=this.retiredSamples===null&&this.transportHead===this.transportTail&&
+        Array.isArray(updates)&&updates.length<=256&&Array.isArray(message.tracks);
+      if(accepted)for(const {track,key,value} of updates){
+        const parameter=this.engine.prepareParameter(track,key,value);
+        if(!parameter){accepted=false;break;}
+        prepared.push(parameter);
+      }
+      if(accepted&&message.tracks.length)accepted=this.engine.replaceScore(message.tracks);
+      if(accepted)for(const parameter of prepared)
+        if(!this.engine.applyParameter(parameter))return this.error('Studio edit parameter failed after validation');
       this.port.postMessage({type:'scoreApplied',id:message.id,accepted});
     } else if (message?.type === 'midi') {
       const {id = -1, status, a, b, ui, track = -1} = message;

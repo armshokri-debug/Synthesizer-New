@@ -343,6 +343,10 @@ function initApp(): void {
       }
     });
 
+    if (!plugin && import.meta.env.MODE === "candidate" && new URLSearchParams(location.search).get("studio") === "1") {
+      void readyHydrate.then(enterStudioMode);
+    }
+
     let cityBusy=false;
     if(webCityUI())document.addEventListener("click",async ev=>{
       const button=ev.target instanceof Element?ev.target.closest<HTMLElement>("[data-tehran-action]"):null;

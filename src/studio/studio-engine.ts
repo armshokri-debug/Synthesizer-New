@@ -727,6 +727,7 @@ export class SY1StudioEngine {
       this.cancelTransportDrums();
       this.pendingDrumCapture = [];
       this.metronome.cancel();
+      this.sharedTransport?.panic();
       if (this.playing || this.active) {
         this.releasePlaybackNotes(0);
         this.stopLiveArpTimer();
@@ -736,7 +737,7 @@ export class SY1StudioEngine {
       }
       return;
     }
-    if (state === "running" && this.playing) {
+    if (state === "running" && this.playing && !this.sharedTransport) {
       if (this.getCountInBeat()) { this.stepScheduler(nowAudioTime); return; }
       const resyncTick = this.getCurrentTick(nowAudioTime);
       for (const sequence of this.liveDrums.values()) sequence.reset();

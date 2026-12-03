@@ -1428,7 +1428,10 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     if(studioEngine.isActive())renderStudioPanel();
   });
   if(studioEngine.isNativeSession())window.addEventListener("sy1-studio-wav-export",e=>{const path=(e as CustomEvent).detail?.path;setStatus(path?`WAV saved: ${path}`:"Native WAV export failed",path?"ok":"error");if(studioEngine.isActive())renderStudioPanel();});
-  if(studioEngine.isNativeSession())window.addEventListener("sy1-studio-take-error",e=>{setStatus(String((e as CustomEvent).detail),"error");if(studioEngine.isActive())renderStudioPanel();});
+  window.addEventListener("sy1-studio-take-error", event => {
+    setStatus(String((event as CustomEvent).detail), "error");
+    if (studioEngine.isActive()) renderStudioPanel();
+  });
   const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&target instanceof Element&&
     (instrumentFocusMode?!!target.closest("#sy1-panel[data-studio-instrument]"):container.contains(target));
   setInstrumentSessionReader(()=>instrumentFocusMode&&studioEngine.isActive()?{

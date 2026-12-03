@@ -8,9 +8,29 @@ export function sharedStudioBase(base='./shared-studio/', documentURL=globalThis
   if(!url.pathname.endsWith('/'))url.pathname+='/';
   return url.href;
 }
-async function loadModule(base,name='studio.wasm'){
-  const response=await fetch(base+name);if(!response.ok)throw Error(`WASM fetch failed: ${response.status}`);
-  return WebAssembly.compile(await response.arrayBuffer());
+const compiledModules = new Map();
+const workletModules = new WeakMap();
+
+function loadModule(base,name='studio.wasm') {
+  const url=base+name;
+  if(!compiledModules.has(url)){
+    const loading=(async()=>{
+      const response=await fetch(url);
+      if(!response.ok)throw Error(`WASM fetch failed: ${response.status}`);
+      return WebAssembly.compile(await response.arrayBuffer());
+    })().catch(error=>{compiledModules.delete(url);throw error;});
+    compiledModules.set(url,loading);
+  }
+  return compiledModules.get(url);
+}
+
+function loadWorklet(context,url){
+  let modules=workletModules.get(context);
+  if(!modules){modules=new Map();workletModules.set(context,modules);}
+  if(!modules.has(url)){
+    modules.set(url,context.audioWorklet.addModule(url).catch(error=>{modules.delete(url);throw error;}));
+  }
+  return modules.get(url);
 }
 async function loadSharedModules(base){
   const modules=await Promise.all(['studio-shared-prepare.wasm','studio-shared-attach.wasm'].map(name=>loadModule(base,name)));
@@ -24,7 +44,7 @@ async function loadSharedModules(base){
 async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');
-  await context.audioWorklet.addModule(base+'studio-worklet.mjs');
+  await loadWorklet(context,base+'studio-worklet.mjs');
   if(!canPrepare())throw Error('AudioContext changed state during preparation');
   const pager=createStudioPager(project,context.sampleRate,!!prepareShared);
   const initialTransport=playbackOptions.initialTransport;
@@ -80,7 +100,21 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   node.port.onmessageerror=()=>fail('Shared Studio message error');
   node.onprocessorerror=()=>fail('Shared Studio processor failed');
   readyTimer=setTimeout(()=>fail('Shared Studio processor readiness timed out'),10000);
-  return {node,ready,finished,async preparePosition(transport){return pager?pager.preparePosition(transport):transport;},onError(listener){listeners.add(listener);return()=>listeners.delete(listener);},dispose(){if(!settled){settled=true;rejectReady(Error('Shared Studio disposed'));}close();listeners.clear();}};
+  let startup=initialPages;
+  return {node,ready,finished,
+    async preparePosition(transport){
+      if(!pager)return transport;
+      const installed=startup;
+      startup=null;
+      // The first Play from the prepared position already has its lookahead.
+      // Keep that bank and epoch instead of rereading all stems at the same beat.
+      if(installed&&['beat','bpm','loop','loopStart','loopEnd'].every(key=>installed[key]===transport[key]))
+        return transport;
+      return pager.preparePosition(transport);
+    },
+    onError(listener){listeners.add(listener);return()=>listeners.delete(listener);},
+    dispose(){if(!settled){settled=true;rejectReady(Error('Shared Studio disposed'));}close();listeners.clear();}
+  };
 }
 export async function prepareSharedStudioNode(context, project, base='./shared-studio/') {
   if(context.state!=='suspended')throw Error('Suspend AudioContext before constructing experimental engine');

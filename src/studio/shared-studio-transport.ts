@@ -100,27 +100,40 @@ export class SharedStudioTransport {
 
   private topologyKey(project: PlaybackProject): string {
     return JSON.stringify([project.editableProject.id, project.editableProject.bpm, project.editableProject.bars,
-      project.tracks.map(({ trackId, nativePatch, midiChannel }) => [trackId, nativePatch, midiChannel]),
+      project.tracks.map(({ trackId, midiChannel }) => [trackId, midiChannel]),
       project.editableProject.tracks.map(({ armed, freezeMode }) => [armed, freezeMode])]);
   }
 
-  private async updateScore(graph: Graph, project: PlaybackProject): Promise<boolean> {
+  private async updateGraph(graph: Graph, project: PlaybackProject): Promise<boolean> {
     const current = this.currentProject;
     if (!current || this.controlKey() !== this.transportKey ||
         this.topologyKey(current) !== this.topologyKey(project)) return false;
     const focus = project.tracks[project.focusedTrackIndex].trackId;
     if (current.focusedTrackIndex !== project.focusedTrackIndex && !graph.liveIndices.has(focus)) return false;
     const tracks: { track: number; events: Int32Array }[] = [];
+    const parameters: { track: number; key: string; value: number }[] = [];
     let count = 0;
     for (const [index, track] of project.tracks.entries()) {
-      if (JSON.stringify(track.events) === JSON.stringify(current.tracks[index].events)) continue;
+      const previous = current.tracks[index];
       const live = graph.liveIndices.get(track.trackId);
+      const { patch, preset, ...configuration } = track.nativePatch;
+      const { patch: oldPatch, preset: oldPreset, ...oldConfiguration } = previous.nativePatch;
+      if (JSON.stringify(configuration) !== JSON.stringify(oldConfiguration) ||
+          (preset !== oldPreset && preset !== "custom")) return false;
+      for (const key of new Set([...Object.keys(patch), ...Object.keys(oldPatch)])) {
+        const value = patch[key];
+        if (value === oldPatch[key]) continue;
+        if (live === undefined || typeof value !== "number" || !Number.isFinite(value) ||
+            parameters.length === 256) return false;
+        parameters.push({ track: live, key, value });
+      }
+      if (JSON.stringify(track.events) === JSON.stringify(previous.events)) continue;
       count += track.events.length;
       if (live === undefined || count > STUDIO_SCORE_CAPACITY ||
-          current.tracks[index].events.length > STUDIO_SCORE_CAPACITY) return false;
+          previous.events.length > STUDIO_SCORE_CAPACITY) return false;
       tracks.push({ track: live, events: prepareStudioScore(track.events) });
     }
-    if (!tracks.length) return true;
+    if (!tracks.length && !parameters.length) return true;
     const id = ++this.scoreId;
     return new Promise((resolve, reject) => {
       const receive = ({ data }: MessageEvent) => {
@@ -137,10 +150,10 @@ export class SharedStudioTransport {
         cleanup();
         reject(Error(reason));
       };
-      const timer = setTimeout(() => fail("Shared Studio score publication was not acknowledged"), 1000);
+      const timer = setTimeout(() => fail("Shared Studio edit was not acknowledged"), 1000);
       const stopListening = graph.onError(fail);
       graph.node.port.addEventListener("message", receive);
-      graph.node.port.postMessage({ type: "score", id, tracks }, tracks.map(track => track.events.buffer));
+      graph.node.port.postMessage({ type: "score", id, tracks, parameters }, tracks.map(track => track.events.buffer));
     });
   }
 
@@ -321,7 +334,7 @@ export class SharedStudioTransport {
               break;
             }
             try {
-              if (await this.updateScore(this.graph, project)) {
+              if (await this.updateGraph(this.graph, project)) {
                 if (this.disposed || this.isPausing) break;
                 this.currentKey = key;
                 this.currentProject = project;
