@@ -95,7 +95,9 @@ export function createStudioWasm(module, rate, project, mark) {
     const p=t.nativePatch;
     if (!mixValid(t)||!integer(t.midiChannel,0,16)||!p?.patch||Array.isArray(p.patch)||typeof p.patch!=='object'||!Array.isArray(t.events)||t.events.length>100000||!Array.isArray(p.tuning)||p.tuning.length!==128) throw Error('Invalid track payload');
     const program=e.sy1_web_program(text(0,p.machine),text(1,p.preset),text(2,p.drumModel??''));
+    mark?.('beforeLiveAllocation:'+index);
     check(e.sy1_web_track(program,t.volume,t.pan,+t.mute,+t.solo,t.midiChannel),'track');
+    mark?.('afterLiveAllocation:'+index);
     for (const [key,value] of Object.entries(p.patch)) {
       if (typeof value==='number') check(e.sy1_web_number(text(0,key),value),'numeric patch');
       else if (typeof value==='string') check(e.sy1_web_choice(text(0,key),text(1,value)),'choice patch');
@@ -118,6 +120,7 @@ export function createStudioWasm(module, rate, project, mark) {
       } else throw Error('Unsupported timeline event');
       check(e.sy1_web_event(tick,s,a,b),'timeline event');
     }
+    mark?.('beforeLiveCommit:'+index);
     check(e.sy1_web_commit_track(),'commit track');
     mark?.('liveTrack:'+index);
   }

@@ -8,7 +8,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
-const [kind,order,rateArg]=process.argv.slice(4);
+const [kind,order,rateArg,mode='cold']=process.argv.slice(4);
+if(!['cold','warm'].includes(mode)||kind==='control'&&mode==='warm')throw Error('Invalid startup mode');
 const rate=Number(rateArg);
 if(!['control','studio','live1','live4'].includes(kind)||!['early','prepared'].includes(order)||![44100,48000].includes(rate))throw Error('Usage: startup-compare.mjs assets fixture control|live1|live4|studio early|prepared 44100|48000');
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
@@ -39,13 +40,13 @@ try{
  if (!await client.evaluate(ready)) throw Error('Chromium fixture page did not load at ' + origin);
 
  const result=await Promise.race([client.evaluate(`(async()=>{
-  const kind=${JSON.stringify(kind)},order=${JSON.stringify(order)},rate=${rate};
+  const kind=${JSON.stringify(kind)},order=${JSON.stringify(order)},rate=${rate},mode=${JSON.stringify(mode)};
   const context=new AudioContext({sampleRate:rate,sinkId:{type:'none'},latencyHint:'interactive'});
   let session,graph,control,clock,diagnostics,failure,controlStats,setup,pageChanges=0;
   const phases=[];
   const phase=label=>phases.push({label,epochMs:Date.now(),contextFrame:Math.round(context.currentTime*rate)});
   let audible=false;
-  const report=()=>({kind,order,rate,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases});
+  const report=()=>({kind,order,rate,mode,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases});
   try {
     await context.suspend();
     if(context.sampleRate!==rate)throw Error('Requested rate mismatch');
@@ -71,7 +72,7 @@ try{
       const paged=kind==='studio', count=paged?100:kind==='live1'?1:4;
       const tracks=Array.from({length:count},(_,i)=>({...template,trackId:'startup-'+i,midiChannel:0,volume:paged?(i<4?0:.006):.15,events:paged&&i<4?[]:events}));
       const project={...fixture,editableProject:{...fixture.editableProject,bars:5,bpm,tracks:[]},focusedTrackIndex:0,tracks};
-      session=await createScalableStudioSession(context,'/',{allowRunning:order==='early'});
+      session=await createScalableStudioSession(context,'/',{allowRunning:order==='early',warmStartup:mode==='warm'});
       const initial={beat:0,bpm,playing:false,endBeat:20};
       phase('sessionLoaded');
       graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true,profileStartup:true});

@@ -62,12 +62,12 @@ export async function prepareSharedStudioNode(context, project, base='./shared-s
 }
 // Scope cache to a single compiled DSP revision. No graph is auto-connected,
 // and no old node is implicitly replaced. Caller owns transport and disposal.
-export async function createScalableStudioSession(context,base='./shared-studio/',{allowRunning=false}={}){
+export async function createScalableStudioSession(context,base='./shared-studio/',{allowRunning=false,warmStartup=false}={}){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
   const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
-  let closed=false,busy=false;
+  let closed=false,busy=false,warmed=false;
   const candidates=new Map();
   const prune=()=>{
     if(busy||closed)return;
@@ -81,6 +81,18 @@ export async function createScalableStudioSession(context,base='./shared-studio/
       try{
         const result=await coordinator.prepare(project,context.sampleRate,bpm,frames,worker.render,{paged:true,...options});
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
+        // Experimental opt-in: instantiate the same compiled module in the
+        // existing non-audio Worker before its first AudioWorklet instance.
+        // Never copy warm-up state or PCM into the real playback engine.
+        if(warmStartup&&!warmed){
+          const source=result.project.tracks.find(track=>!track.frozen);
+          if(source){
+            await worker.render({rate:context.sampleRate,bpm,frames:256,
+              track:{...source,events:[{type:'noteOn',tick:0,midi:60,velocity:.5},{type:'noteOff',tick:1,midi:60}]},paged:false});
+            if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
+            warmed=true;
+          }
+        }
         const node=await constructNode(context,result.project,module,base,playbackOptions,allowRunning);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
         candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
