@@ -10,14 +10,14 @@ import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
 const [kind,order,rateArg]=process.argv.slice(4);
 const rate=Number(rateArg);
-if(!['control','studio','live1','live4'].includes(kind)||!['early','prepared'].includes(order)||![44100,48000].includes(rate))throw Error('Usage: startup-compare.mjs assets fixture control|studio early|prepared 44100|48000');
+if(!['control','studio','live1','live4'].includes(kind)||!['early','prepared'].includes(order)||![44100,48000].includes(rate))throw Error('Usage: startup-compare.mjs assets fixture control|live1|live4|studio early|prepared 44100|48000');
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
 const files=new Map([['/', ['text/html',Buffer.from('<!doctype html><title>SY-1 validation</title>')]],['/project.json',['application/json',readFileSync(fixture)]]]);
 for(const name of ['studio.wasm','studio-worklet.mjs','studio-output.mjs','studio-wasm.mjs','studio-offline.mjs','studio-node.mjs','studio-pager.mjs','studio-freeze-plan.mjs','studio-freeze-worker.mjs'])files.set('/'+name,[name.endsWith('.wasm')?'application/wasm':'text/javascript',readFileSync(join(assets,name))]);
 files.set('/startup-control.mjs',['text/javascript',Buffer.from(`
 class StartupControl extends AudioWorkletProcessor {
- constructor(){super();this.previous=null;this.frames=0;this.gaps=0;this.port.onmessage=()=>this.port.postMessage({frames:this.frames,gaps:this.gaps});}
- process(_,outputs){const [l,r]=outputs[0];if(this.previous!==null&&currentFrame!==this.previous)this.gaps++;this.previous=currentFrame+l.length;this.frames+=l.length;l.fill(.01);r.fill(.01);return true;}
+ constructor(){super();this.previous=null;this.frames=0;this.gaps=0;this.firstExpected=null;this.firstActual=null;this.firstGapTime=null;this.port.onmessage=()=>this.port.postMessage({frames:this.frames,gaps:this.gaps,firstExpected:this.firstExpected,firstActual:this.firstActual,firstGapTime:this.firstGapTime});}
+ process(_,outputs){const [l,r]=outputs[0];if(this.previous!==null&&currentFrame!==this.previous){if(!this.gaps){this.firstExpected=this.previous;this.firstActual=currentFrame;this.firstGapTime=Date.now();}this.gaps++;}this.previous=currentFrame+l.length;this.frames+=l.length;l.fill(.01);r.fill(.01);return true;}
 }
 registerProcessor('startup-control',StartupControl);
 `)]);
@@ -43,7 +43,9 @@ try{
   const context=new AudioContext({sampleRate:rate,sinkId:{type:'none'},latencyHint:'interactive'});
   let session,graph,control,clock,diagnostics,failure,controlStats,setup,pageChanges=0;
   const phases=[];
-  const phase=label=>phases.push({label,epochMs:Date.now()});
+  const phase=label=>phases.push({label,epochMs:Date.now(),contextFrame:Math.round(context.currentTime*rate)});
+  let audible=false;
+  const report=()=>({kind,order,rate,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases});
   try {
     await context.suspend();
     if(context.sampleRate!==rate)throw Error('Requested rate mismatch');
@@ -55,7 +57,9 @@ try{
       control.onprocessorerror=()=>{failure='Control processor error';};
       control.port.onmessage=({data})=>controlStats=data;
       if(order==='prepared')await context.resume();
+      phase('controlBeforeConnect');
       control.connect(context.destination);
+      phase('controlConnected');
     }else{
       const {createScalableStudioSession}=await import('/studio-node.mjs');
       const fixture=await(await fetch('/project.json')).json();
@@ -83,28 +87,33 @@ try{
       phase('nodeReady');
       if(!Array.isArray(setup)||setup.at(-1)?.label!=='ready')throw Error('Missing setup phase evidence');
       if(paged?(graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024):graph.report.frozen!==0)throw Error('Not the expected fixture');
+      phase('studioBeforeConnect');
       graph.node.connect(context.destination);
+      phase('studioConnected');
       graph.node.port.postMessage(await graph.preparePosition({type:'transport',...initial,playing:true}));
       phase('playSent');
     }
     const start=performance.now();
-    let audible=false;
     for(let i=0;i<240;i++){
       if(failure)throw Error(failure);
       if(control)control.port.postMessage('stats');
       else {graph.node.port.postMessage({type:'clock'});graph.node.port.postMessage({type:'diagnostics'});}
       await new Promise(resolve=>setTimeout(resolve,25));
       audible=audible||!!(diagnostics?.outputPeak>0);
-      if(controlStats?.gaps||diagnostics?.frameGaps)throw Error('Worklet frame discontinuity');
-      if(diagnostics?.overFrames)throw Error('Studio clipping');
+      // Keep observing the scenario after a discontinuity so the complete
+      // two-second window and setup evidence are retained. The final gate
+      // still fails on any discontinuity or clipping; no counter is reset.
       if(performance.now()-start>=2000&&(control?controlStats?.frames>=rate:clock?.beat>=5.5&&(kind!=='studio'||pageChanges>=4)&&audible)){
-        return {kind,order,rate,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases};
+        const reason=controlStats?.gaps||diagnostics?.frameGaps?'Worklet frame discontinuity':diagnostics?.overFrames?'Studio clipping':null;
+        return {...report(),ok:!reason,reason};
       }
     }
-    throw Error('Startup experiment timed out '+JSON.stringify({kind,order,rate,controlStats,clock,diagnostics,pageChanges,audible}));
-  }finally{control?.port.close();control?.disconnect();session?.dispose();await context.close();}
+    throw Error('Startup experiment timed out');
+  }catch(error){return {...report(),ok:false,reason:String(error?.message??error)};}
+  finally{control?.port.close();control?.disconnect();session?.dispose();await context.close();}
  })()`),unexpectedExit,new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('Startup experiment timeout')),90000);})]);
- console.log('PASS startup functional control',JSON.stringify(result));
+ console.log(result.ok?'PASS startup functional control':'FAIL startup functional control',JSON.stringify(result));
+ if(!result.ok)process.exitCode=1;
 
 }finally{
  clearTimeout(watchdog);

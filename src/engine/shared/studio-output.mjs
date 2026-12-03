@@ -19,6 +19,9 @@ export class StudioOutputMonitor {
     this.load = null;
     this.previousEnd = null;
     this.frameGaps = 0;
+    this.firstGapExpected = null;
+    this.firstGapActual = null;
+    this.firstGapTime = null;
     this.clock = typeof globalThis.performance?.now === 'function'
       ? () => globalThis.performance.now() : Date.now;
   }
@@ -47,7 +50,14 @@ export class StudioOutputMonitor {
   }
 
   finish(startMs, frames, firstFrame) {
-    if (this.previousEnd !== null && firstFrame !== this.previousEnd) this.frameGaps++;
+    if (this.previousEnd !== null && firstFrame !== this.previousEnd) {
+      if (!this.frameGaps) {
+        this.firstGapExpected = this.previousEnd;
+        this.firstGapActual = firstFrame;
+        this.firstGapTime = Date.now();
+      }
+      this.frameGaps++;
+    }
     this.previousEnd = firstFrame + frames;
     this.quantum = frames;
     const elapsed = this.clock() - startMs;
@@ -63,7 +73,8 @@ export class StudioOutputMonitor {
 
   snapshot() {
     const data = {type:'diagnostics', prePeak:this.prePeak, outputPeak:this.outputPeak,
-      overFrames:this.overFrames, renderLoad:this.load, quantum:this.quantum, frameGaps:this.frameGaps};
+      overFrames:this.overFrames, renderLoad:this.load, quantum:this.quantum, frameGaps:this.frameGaps,
+      firstGapExpected:this.firstGapExpected, firstGapActual:this.firstGapActual, firstGapTime:this.firstGapTime};
     this.prePeak = this.outputPeak = 0;
     return data;
   }

@@ -227,18 +227,24 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/shared-evidence"
           mkdir -p "$root/startup"
+          failed=0
           for rate in 44100 48000; do
             for order in early prepared; do
               for kind in control live1 live4 studio; do
                 log="$root/startup/$rate-$order-$kind.log"
-                node native/web/startup-compare.mjs "$root/assets" "$root/v12.json" "$kind" "$order" "$rate" 2>&1 | tee "$log"
-                grep -q '^PASS startup functional control' "$log"
+                status=0
+                node native/web/startup-compare.mjs "$root/assets" "$root/v12.json" "$kind" "$order" "$rate" 2>&1 | tee "$log" || status=$?
+                if [[ "$status" -ne 0 ]] || ! grep -q '^PASS startup functional control' "$log"; then failed=1; fi
                 underflows=$(grep -c 'PushPullFIFO.*underflow' "$log" || true)
                 overflows=$(grep -c 'PushPullFIFO.*overflow' "$log" || true)
-                printf '%s %s %s virtual_fifo_underflows=%s virtual_fifo_overflows=%s\n' "$rate" "$order" "$kind" "$underflows" "$overflows" | tee -a "$root/startup/summary.txt"
+                printf '%s %s %s virtual_fifo_underflows=%s virtual_fifo_overflows=%s exit=%s\n' "$rate" "$order" "$kind" "$underflows" "$overflows" "$status" | tee -a "$root/startup/summary.txt"
               done
             done
           done
+          # All independent cases are collected even after a failure.
+          # Preserve the strict frame continuity / clipping gate.
+          test "$(wc -l < "$root/startup/summary.txt")" -eq 16
+          test "$failed" -eq 0
           # Virtual-device counts are evidence, not a physical-device release pass.
       - name: Build isolated MOWJ Studio candidate with the tested DSP
         shell: bash
