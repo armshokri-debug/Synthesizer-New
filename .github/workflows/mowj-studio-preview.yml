@@ -2,6 +2,9 @@ name: MOWJ Studio preview
 on:
   push:
     branches: [dev/mowj-studio-ui]
+    paths-ignore:
+      - '.github/workflows/mowj-studio-preview.yml'
+      - '.github/workflows/mowj-ipad-publish.yml'
   workflow_dispatch:
 permissions:
   contents: read

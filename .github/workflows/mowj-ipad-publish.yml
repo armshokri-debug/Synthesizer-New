@@ -1,0 +1,67 @@
+name: Publish verified MOWJ iPad preview
+on:
+  push:
+    branches: [dev/mowj-studio-ui]
+    paths: ['.github/workflows/mowj-ipad-publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_SHA: '7d5270512a4d6609b8220b0d6ecce6e44320cc22'
+    steps:
+      - name: Restore the previously verified composite Pages artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download 47176233976 --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/verified"
+          test -s "$RUNNER_TEMP/verified/artifact.tar"
+          mkdir "$RUNNER_TEMP/site"
+          tar -xf "$RUNNER_TEMP/verified/artifact.tar" -C "$RUNNER_TEMP/site"
+          test "$(cat "$RUNNER_TEMP/site/ipad/source-commit.txt")" = "$CANDIDATE_SHA"
+          test -s "$RUNNER_TEMP/site/ipad/index.html"
+          python3 -c 'import sys; assert open(sys.argv[1],"rb").read(4)==bytes([0,97,115,109])' "$RUNNER_TEMP/site/ipad/shared-studio/studio.wasm"
+          curl -fsSL --retry 3 'https://armshokri-debug.github.io/Synthesizer-New/?mowj-root-check=2' -o "$RUNNER_TEMP/live-root.html"
+          cmp "$RUNNER_TEMP/live-root.html" "$RUNNER_TEMP/site/index.html" || { echo 'Live root has changed; refusing to replace it.'; exit 1; }
+          echo "Verified exact candidate $CANDIDATE_SHA; existing root HTML unchanged."
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}ipad/?studio=1
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify exact public iPad preview and WASM
+        shell: bash
+        env:
+          CANDIDATE_SHA: '7d5270512a4d6609b8220b0d6ecce6e44320cc22'
+        run: |
+          set -euo pipefail
+          url='https://armshokri-debug.github.io/Synthesizer-New/ipad'
+          for i in $(seq 1 30); do
+            if [[ "$(curl -fsSL "$url/source-commit.txt?sha=$CANDIDATE_SHA" || true)" == "$CANDIDATE_SHA" ]]; then
+              curl -fsSL "$url/?studio=1" -o /tmp/mowj-ipad.html
+              curl -fsSL "$url/shared-studio/studio.wasm" -o /tmp/mowj-ipad.wasm
+              test -s /tmp/mowj-ipad.html
+              python3 -c 'assert open("/tmp/mowj-ipad.wasm","rb").read(4)==bytes([0,97,115,109])'
+              echo "Verified $url/?studio=1 at $CANDIDATE_SHA"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
