@@ -46,7 +46,7 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   const close=()=>{if(closed)return;closed=true;pager?.dispose();node.port.close();node.disconnect();};
   node.port.onmessage=({data})=>{
     if(closed)return;
-    if(data?.type==='ready'&&!settled){settled=true;resolveReady();}
+    if(data?.type==='ready'&&!settled){settled=true;resolveReady(data.setup);}
     else if(data?.type==='pagePosition')pager?.position(data,(m,buffers)=>node.port.postMessage(m,buffers),fail);
     else if(data?.type==='rendered' && data.frames===playbackOptions.renderFrames)resolveFinished();
     else if(data?.type==='error')fail(data.reason??'Shared Studio error');

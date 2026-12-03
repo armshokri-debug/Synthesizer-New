@@ -8,7 +8,10 @@ const midiByte = value => Number.isInteger(value) && value >= 0 && value <= 127;
 class SharedStudioProcessor extends AudioWorkletProcessor {
   constructor({processorOptions: options}) {
     super();
-    this.engine = createStudioWasm(options.module, sampleRate, options.project);
+    const setup = options.profileStartup ? [] : null;
+    const mark = setup ? label=>setup.push({label,epochMs:Date.now(),frame:currentFrame}) : undefined;
+    mark?.('constructor');
+    this.engine = createStudioWasm(options.module, sampleRate, options.project, mark);
     this.monitor = options.monitor ? new StudioOutputMonitor(sampleRate) : null;
     this.renderFrames = options.renderFrames ?? 0;
     this.remaining = this.renderFrames;
@@ -24,11 +27,13 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.panic = this.failed = false;
     this.pageEpoch = options.pageEpoch ?? -1;
     this.lastPage = -1;
+    mark?.('beforePages');
     if (options.freezePages && !this.publishInitialPages(options.freezePages, this.pageEpoch))
       throw Error('Invalid initial freeze pages');
     if (options.initialTransport && !this.applyTransport(options.initialTransport)) throw Error('Invalid initial transport');
     this.port.onmessage = ({data}) => this.receive(data);
-    this.port.postMessage({type:'ready'});
+    mark?.('ready');
+    this.port.postMessage(setup ? {type:'ready',setup} : {type:'ready'});
   }
 
   publishInitialPages(pages, epoch) {

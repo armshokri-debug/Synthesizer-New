@@ -10,7 +10,7 @@ import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
 const [kind,order,rateArg]=process.argv.slice(4);
 const rate=Number(rateArg);
-if(!['control','studio'].includes(kind)||!['early','prepared'].includes(order)||![44100,48000].includes(rate))throw Error('Usage: startup-compare.mjs assets fixture control|studio early|prepared 44100|48000');
+if(!['control','studio','live1','live4'].includes(kind)||!['early','prepared'].includes(order)||![44100,48000].includes(rate))throw Error('Usage: startup-compare.mjs assets fixture control|studio early|prepared 44100|48000');
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
 const files=new Map([['/', ['text/html',Buffer.from('<!doctype html><title>SY-1 validation</title>')]],['/project.json',['application/json',readFileSync(fixture)]]]);
 for(const name of ['studio.wasm','studio-worklet.mjs','studio-output.mjs','studio-wasm.mjs','studio-offline.mjs','studio-node.mjs','studio-pager.mjs','studio-freeze-plan.mjs','studio-freeze-worker.mjs'])files.set('/'+name,[name.endsWith('.wasm')?'application/wasm':'text/javascript',readFileSync(join(assets,name))]);
@@ -41,11 +41,14 @@ try{
  const result=await Promise.race([client.evaluate(`(async()=>{
   const kind=${JSON.stringify(kind)},order=${JSON.stringify(order)},rate=${rate};
   const context=new AudioContext({sampleRate:rate,sinkId:{type:'none'},latencyHint:'interactive'});
-  let session,graph,control,clock,diagnostics,failure,controlStats,pageChanges=0;
+  let session,graph,control,clock,diagnostics,failure,controlStats,setup,pageChanges=0;
+  const phases=[];
+  const phase=label=>phases.push({label,epochMs:Date.now()});
   try {
     await context.suspend();
     if(context.sampleRate!==rate)throw Error('Requested rate mismatch');
     if(order==='early')await context.resume();
+    phase('contextPrepared');
     if(kind==='control'){
       await context.audioWorklet.addModule('/startup-control.mjs');
       control=new AudioWorkletNode(context,'startup-control',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2]});
@@ -61,11 +64,14 @@ try{
         {type:'noteOn',tick:beat*480,midi:60,velocity:.5},
         {type:'noteOff',tick:beat*480+450,midi:60}
       ]).flat();
-      const tracks=Array.from({length:100},(_,i)=>({...template,trackId:'startup-'+i,midiChannel:0,volume:i<4?0:.006,events:i<4?[]:events}));
+      const paged=kind==='studio', count=paged?100:kind==='live1'?1:4;
+      const tracks=Array.from({length:count},(_,i)=>({...template,trackId:'startup-'+i,midiChannel:0,volume:paged?(i<4?0:.006):.15,events:paged&&i<4?[]:events}));
       const project={...fixture,editableProject:{...fixture.editableProject,bars:5,bpm,tracks:[]},focusedTrackIndex:0,tracks};
       session=await createScalableStudioSession(context,'/',{allowRunning:order==='early'});
       const initial={beat:0,bpm,playing:false,endBeat:20};
-      graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true});
+      phase('sessionLoaded');
+      graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true,profileStartup:true});
+      phase('nodeCreated');
       graph.onError(error=>failure=error);
       graph.node.port.addEventListener('message',({data})=>{
         if(data.type==='clock')clock=data;
@@ -73,10 +79,13 @@ try{
         if(data.type==='pagePosition')pageChanges++;
       });
       if(order==='prepared')await context.resume();
-      await graph.ready;
-      if(graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024)throw Error('Not the expected OPFS fixture');
+      setup=await graph.ready;
+      phase('nodeReady');
+      if(!Array.isArray(setup)||setup.at(-1)?.label!=='ready')throw Error('Missing setup phase evidence');
+      if(paged?(graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024):graph.report.frozen!==0)throw Error('Not the expected fixture');
       graph.node.connect(context.destination);
       graph.node.port.postMessage(await graph.preparePosition({type:'transport',...initial,playing:true}));
+      phase('playSent');
     }
     const start=performance.now();
     let audible=false;
@@ -88,8 +97,8 @@ try{
       audible=audible||!!(diagnostics?.outputPeak>0);
       if(controlStats?.gaps||diagnostics?.frameGaps)throw Error('Worklet frame discontinuity');
       if(diagnostics?.overFrames)throw Error('Studio clipping');
-      if(performance.now()-start>=2000&&(control?controlStats?.frames>=rate:clock?.beat>=5.5&&pageChanges>=4&&audible)){
-        return {kind,order,rate,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible};
+      if(performance.now()-start>=2000&&(control?controlStats?.frames>=rate:clock?.beat>=5.5&&(kind!=='studio'||pageChanges>=4)&&audible)){
+        return {kind,order,rate,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases};
       }
     }
     throw Error('Startup experiment timed out '+JSON.stringify({kind,order,rate,controlStats,clock,diagnostics,pageChanges,audible}));

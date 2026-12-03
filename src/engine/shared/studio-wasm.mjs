@@ -1,7 +1,7 @@
 import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS} from './studio-freeze-plan.mjs';
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
-export function createStudioWasm(module, rate, project) {
+export function createStudioWasm(module, rate, project, mark) {
   const imports = {};
   // A standalone module may import WASI process/error functions. Never fake a
   // successful syscall or allow unknown imports to silently return zero.
@@ -12,17 +12,30 @@ export function createStudioWasm(module, rate, project) {
     if (!allowed) throw Error(`Unsupported WASM import ${namespace}.${name}`);
     (imports[namespace] ??= {})[name] = () => { throw Error(`Unexpected WASM syscall ${namespace}.${name}`); };
   }
+  mark?.('beforeInstance');
   const e = new WebAssembly.Instance(module, imports).exports;
+  mark?.('afterInstance');
   if (typeof e._initialize !== 'function') throw Error('Expected standalone reactor WASM');
   e._initialize();
   const check = (ok, name) => { if (!ok) throw Error(`Native Studio rejected ${name}`); };
   check(e.sy1_web_init(rate), 'sample rate');
+  mark?.('nativeInit');
   const memory = e.memory.buffer;
   const bytes = new Uint8Array(memory);
   function text(i, value) {
     if (typeof value !== 'string' || value.includes('\0')) throw Error('Invalid native string');
     // TextEncoder is not guaranteed to be exposed in AudioWorkletGlobalScope.
-    const encoded=encodeURIComponent(value); const p=e.sy1_web_text(i);let n=0;
+    // ASCII is already UTF-8. Retain the previous Unicode encoder for other input.
+    const p=e.sy1_web_text(i);
+    if(value.length>255)throw Error('Native string too long');
+    let ascii=true;
+    for(let j=0;j<value.length;j++){
+      const c=value.charCodeAt(j);
+      if(c>127){ascii=false;break;}
+      bytes[p+j]=c;
+    }
+    if(ascii){bytes[p+value.length]=0;return p;}
+    const encoded=encodeURIComponent(value);let n=0;
     for(let j=0;j<encoded.length;j++){
       if(n>=255)throw Error('Native string too long');
       if(encoded[j]==='%'){bytes[p+n++]=parseInt(encoded.slice(j+1,j+3),16);j+=2;}
@@ -57,6 +70,7 @@ export function createStudioWasm(module, rate, project) {
     cachedBytes+=f.paged?FREEZE_PAGE_FRAMES*FREEZE_PAGE_SLOTS*8:f.left.byteLength+f.right.byteLength;
     if(cachedBytes>128*1024*1024)throw Error('Freeze cache exceeds fixed memory budget');
   }
+  mark?.('preflight');
   for (const [index,t] of project.tracks.entries()) {
     if(t.frozen){
       const f=t.frozen;
@@ -105,9 +119,12 @@ export function createStudioWasm(module, rate, project) {
       check(e.sy1_web_event(tick,s,a,b),'timeline event');
     }
     check(e.sy1_web_commit_track(),'commit track');
+    mark?.('liveTrack:'+index);
   }
+  mark?.('tracksComplete');
   check(e.sy1_web_ready(project.focusedTrackIndex,project.masterTrimDb),'focus/trim');
   if(e.memory.buffer!==memory)throw Error('Unexpected WASM memory growth');
+  mark?.('readyNative');
   const l=new Float32Array(memory,e.sy1_web_left(),256), r=new Float32Array(memory,e.sy1_web_right(),256);
   let focus=project.focusedTrackIndex;
   const liveChannels=new Uint8Array(17),liveTracks=new Uint8Array(ids.length);

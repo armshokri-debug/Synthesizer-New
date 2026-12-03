@@ -229,7 +229,7 @@ jobs:
           mkdir -p "$root/startup"
           for rate in 44100 48000; do
             for order in early prepared; do
-              for kind in control studio; do
+              for kind in control live1 live4 studio; do
                 log="$root/startup/$rate-$order-$kind.log"
                 node native/web/startup-compare.mjs "$root/assets" "$root/v12.json" "$kind" "$order" "$rate" 2>&1 | tee "$log"
                 grep -q '^PASS startup functional control' "$log"
