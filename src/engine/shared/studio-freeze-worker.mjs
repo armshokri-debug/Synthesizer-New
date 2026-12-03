@@ -1,7 +1,7 @@
 // Worker-only render preparation. This is not a live track replacement API.
 // The caller retains the original editable project and must invalidate/rebuild
 // the asset when its notes, patch, automation, tempo or sample rate changes.
-import {FREEZE_PAGE_FRAMES} from './studio-freeze-plan.mjs';
+import {FREEZE_PAGE_FRAMES,FREEZE_BANK_SLOTS} from './studio-freeze-plan.mjs';
 import {buildStudioTables,createStudioWasm} from './studio-wasm.mjs';
 function renderTrack(module, rate, bpm, frames, track, consume, tables) {
   if(!Number.isInteger(frames)||frames<1||!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||frames>Math.floor(2049*60*rate/bpm)||track?.frozen)throw Error('Invalid freeze request');
@@ -78,16 +78,53 @@ async function renderFile(m,tables){
     return {paged:true,rate:m.rate,bpm:m.bpm,frames:m.frames,file,name};
   }catch(error){await m.directory.removeEntry(name);throw error;}
 }
+async function copyPages(sources,layout,pages) {
+  for(const {page,physical} of pages) {
+    if(!Number.isInteger(physical)||physical<0||physical>=2*FREEZE_BANK_SLOTS||
+       !Number.isSafeInteger(page)||page<0)throw Error('Invalid shared page descriptor');
+    const start=page*FREEZE_PAGE_FRAMES;
+    await Promise.all(sources.map(async ({index,frames,file})=>{
+      const length=Math.min(FREEZE_PAGE_FRAMES,frames-start);
+      if(length<1)throw Error('Shared page outside source');
+      const data=await file.slice(start*8,(start+length)*8).arrayBuffer();
+      if(data.byteLength!==length*8)throw Error('Incomplete shared page read');
+      const [left,right]=layout[index][physical];
+      left.set(new Float32Array(data,0,length));
+      right.set(new Float32Array(data,length*4,length));
+    }));
+  }
+}
+
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
   // This Worker belongs to a session that pins one compiled module revision.
   let oscillatorTables;
+  const graphPorts=new Map();
   self.onmessage=async({data:m})=>{
     try {
+      if(m.type==='releaseGraph'){
+        graphPorts.get(m.graphId)?.close();graphPorts.delete(m.graphId);
+        return;
+      }
       if (m.type==='graph') {
         const memory=new WebAssembly.Memory({initial:4096,maximum:4096,shared:true});
-        const owner=new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+        const owner=new Int32Array(new SharedArrayBuffer(2*Int32Array.BYTES_PER_ELEMENT));
         const engine=createStudioWasm(m.initializer,m.rate,m.project,undefined,undefined,m.budget,memory);
-        for(const page of m.initialPages)if(!engine.publishPages(page))throw Error('Invalid shared graph startup page');
+        const layout=engine.pageLayout();
+        const initial=m.initialPages.map(({page,slot})=>({page,physical:slot}));
+        await copyPages(m.sources,layout,initial);
+        for(const {page,physical} of initial)
+          if(!engine.labelPage(physical,page))throw Error('Invalid shared graph startup page');
+        if(m.pagePort){
+          const port=m.pagePort;
+          graphPorts.set(m.id,port);
+          port.onmessage=async({data:{ticket,pages}})=>{
+            try{
+              await copyPages(m.sources,layout,pages);
+              Atomics.store(owner,1,ticket);
+              port.postMessage({ticket});
+            }catch(error){port.postMessage({ticket,error:String(error)});}
+          };
+        }
         // Ownership ends here. No Wasm function is called by the Worker after
         // publication, including destruction. The attachment owns this arena.
         Atomics.store(owner,0,1);

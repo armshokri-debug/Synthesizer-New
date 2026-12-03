@@ -48,6 +48,7 @@ double sy1_web_beat_at(int offset);
 double sy1_web_cycle_at(int offset);
 int sy1_web_playing(void);
 int sy1_web_render_clocked(int frames, int panic);
+int sy1_web_render_outgoing(int frames, int elapsed);
 const float* sy1_web_left(void);
 const float* sy1_web_right(void);
 char* sy1_web_text(int index);

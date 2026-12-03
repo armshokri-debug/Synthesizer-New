@@ -2,6 +2,7 @@
 // an active audio graph. The caller must suspend/disconnect before publishing.
 export const FREEZE_PAGE_FRAMES = 16384;
 export const FREEZE_PAGE_SLOTS = 4;
+export const FREEZE_BANK_SLOTS = FREEZE_PAGE_SLOTS + 1;
 export const FREEZE_BYTES = 128 * 1024 * 1024;
 // Resource ceiling for the fixed 256 MiB WASM arena, independent of CPU policy.
 export const MAX_WEB_LIVE = 16;
@@ -91,21 +92,24 @@ export function createFreezeWorkerClient(module,workerURL){
       if(m.frozen.name)files.add(m.frozen.name);
       p.resolve(m.frozen);
     }else if(m.type==='tables')p.resolve(m.tables);
-    else if(m.type==='graph')p.resolve({memory:m.memory,owner:m.owner});
+    else if(m.type==='graph')p.resolve({memory:m.memory,owner:m.owner,graphId:m.id});
     else if(m.type==='qualified')p.resolve(m.budget);
     else p.reject(Error(m.reason??'Freeze Worker failure'));
   };
   worker.onerror=e=>{closed=true;worker.terminate();reject(e.message||'Freeze Worker error');};
   worker.onmessageerror=()=>{closed=true;worker.terminate();reject('Freeze Worker message error');};
-  const request = message => new Promise((resolve,reject)=>{
+  const request = (message,transfer) => new Promise((resolve,reject)=>{
     pending={id:++id,resolve,reject};
-    try{worker.postMessage({...message,id,module});}
+    try{worker.postMessage({...message,id,module},transfer??[]);}
     catch(error){pending=null;reject(error);}
   });
   return {
-    prepareGraph(initializer,project,rate,budget,initialPages){
+    prepareGraph(initializer,project,rate,budget,initialPages,sources,pagePort){
       if(closed||pending)throw Error('Freeze Worker unavailable');
-      return request({type:'graph',initializer,project,rate,budget,initialPages});
+      return request({type:'graph',initializer,project,rate,budget,initialPages,sources,pagePort},pagePort?[pagePort]:[]);
+    },
+    releaseGraph(graphId){
+      if(!closed)worker.postMessage({type:'releaseGraph',graphId});
     },
     tables(){
       if(closed||pending)throw Error('Freeze Worker unavailable');

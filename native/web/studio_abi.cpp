@@ -97,7 +97,7 @@ float* sy1_web_page_channel(int track,int slot,int right){
  return (right?f->pagedRight:f->pagedLeft).get()+slot*f->pageFrames;
 }
 int sy1_web_page_publish(int track,int slot,int page){
- if(!sy1_web_page_channel(track,slot,0)||page<0)return 0;
+ if(!sy1_web_page_channel(track,slot,0)||page< -1)return 0;
  auto* f=state->playback.frozenTrack(size_t(track));
  if(page>(f->duration-1)/f->pageFrames)return 0;
  f->pages[slot]=page;return 1;
@@ -148,6 +148,11 @@ static StudioClock clockAt(int offset){
 double sy1_web_beat_at(int offset){return state&&offset>=0&&offset<=capacity?clockAt(offset).beat():-1.;}
 double sy1_web_cycle_at(int offset){return state&&offset>=0&&offset<=capacity?double(clockAt(offset).cycle()):-1.;}
 int sy1_web_playing(){return state&&clockAt(0).playing();}
+int sy1_web_render_outgoing(int frames,int elapsed){
+ if(!state||!state->ready||frames<1||frames>capacity||elapsed<0)return 0;
+ state->playback.renderOutgoingEffects(state->left.data(),state->right.data(),frames,elapsed);
+ return 1;
+}
 int sy1_web_render_clocked(int frames,int panic){
  if(!state||!state->ready||frames<1||frames>capacity||!boolean(panic))return 0;
  auto& s=*state;

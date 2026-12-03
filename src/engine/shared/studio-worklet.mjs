@@ -1,5 +1,6 @@
 import { StudioOutputMonitor } from './studio-output.mjs';
 import { createStudioWasm } from './studio-wasm.mjs';
+import { FREEZE_PAGE_SLOTS, FREEZE_BANK_SLOTS } from './studio-freeze-plan.mjs';
 
 const queueSize = 1024;
 const midiStatus = new Set([128, 144, 176, 224]);
@@ -26,12 +27,20 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.targets = new Int16Array(queueSize);
     this.head = this.tail = 0;
     this.renderedEnd = null;
+    this.retiredSamples=null;
     this.transportQueue = new Array(64);
     this.transportHead = this.transportTail = 0;
     this.mixerQueue = new Array(64);
     this.mixerHead = this.mixerTail = 0;
     this.panic = this.failed = false;
     this.pageBank = 0;
+    this.sharedOwner=options.sharedOwner;
+    this.pagePort=null;
+    this.pageJob=null;
+    this.pageJobs=[];
+    this.pageTicket=0;
+    this.pageSlots=[0,1].map(bank=>Array.from({length:FREEZE_BANK_SLOTS},(_,i)=>bank*FREEZE_BANK_SLOTS+i));
+    this.sharedPageCommits=0;
     this.stagedSeek = null;
     this.pageEpoch = options.pageEpoch ?? -1;
     this.lastPage = -1;
@@ -65,20 +74,38 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
 
   error(reason) {
     this.failed = true;
+    this.pagePort?.close();
     this.port.postMessage({type:'error', reason});
   }
 
   receive(message) {
     if (this.failed) return;
-    if (message?.type === 'clock') {
+    if(message?.type==='sharedPagePort'&&this.sharedOwner&&!this.pagePort){
+      this.pagePort=message.port;
+      this.pagePort.onmessage=({data})=>this.completePageJob(data);
+      this.pagePort.onmessageerror=()=>this.error('Invalid shared PCM reply');
+    } else if(message?.type==='pageWake'){
+      this.dispatchPageJob();
+    } else if (message?.type === 'clock') {
       this.port.postMessage({type:'clock', frame:this.renderedEnd??currentFrame, beat:this.engine.beatAt(),
         playing:this.engine.playing(), cycle:this.engine.cycleAt()});
     } else if (message?.type === 'diagnostics') {
-      if (this.monitor) this.port.postMessage(this.monitor.snapshot());
+      if (this.monitor) this.port.postMessage({...this.monitor.snapshot(),sharedPageCommits:this.sharedPageCommits});
     } else if (message?.type === 'freezePage') {
-      if (message.pageEpoch === this.pageEpoch && !this.engine.publishPages(message,this.pageBank))
-        this.error('Invalid freeze prefetch page');
-    } else if (message?.type === 'transport') {
+      if(message.pageEpoch===this.pageEpoch){
+        if(this.pagePort)this.requestPageJob(message);
+        else if(!this.engine.publishPages(message,this.pageBank))this.error('Invalid freeze prefetch page');
+      }
+    } else if (message?.type === 'transport'||message?.type==='retire') {
+      if(this.pagePort&&message.freezePages)this.requestPageJob(message);
+      else this.queueTransport(message);
+    } else if (message?.type === 'panic') {
+      this.head = this.tail;
+      this.panic = true;
+    } else this.receiveControl(message);
+  }
+
+  queueTransport(message,preparedBank=-1) {
       const frame = message.frame ?? currentFrame;
       const next = (this.transportTail + 1) % this.transportQueue.length;
       const previousSlot = (this.transportTail + this.transportQueue.length - 1) % this.transportQueue.length;
@@ -99,16 +126,75 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       const entry = {message:command, frame, bank:-1};
       if (freezePages) {
         entry.bank = 1 - this.pageBank;
-        if (!this.stagePages(freezePages,entry.bank)) return this.error('Invalid staged freeze pages');
+        if(preparedBank!==entry.bank&&!this.stagePages(freezePages,entry.bank))
+          return this.error('Invalid staged freeze pages');
         this.stagedSeek = entry;
       }
       this.transportQueue[replace ? previousSlot : this.transportTail] = entry;
       if (!replace) this.transportTail = next;
       if (message.confirmQueue) this.port.postMessage({type:'transportQueued', frame, accepted:true});
-    } else if (message?.type === 'panic') {
-      this.head = this.tail;
-      this.panic = true;
-    } else if (message?.type === 'mixer' || message?.type === 'parameter') {
+  }
+
+  requestPageJob(message) {
+    if(this.pageJobs.length>=12)return this.error('Shared page writer queue exhausted');
+    this.pageJobs.push(message);
+    this.dispatchPageJob();
+  }
+
+  dispatchPageJob() {
+    if(this.failed||this.pageJob)return;
+    while(this.pageJobs.length){
+      const message=this.pageJobs[0],seek=message.type==='transport';
+      if(seek&&this.stagedSeek)return;
+      this.pageJobs.shift();
+      if(!seek&&message.pageEpoch!==this.pageEpoch)continue;
+      const bank=seek?1-this.pageBank:this.pageBank;
+      const descriptions=seek?message.freezePages:[message];
+      if(descriptions.length>FREEZE_PAGE_SLOTS||descriptions.some(({slot,page},i)=>
+        !Number.isInteger(slot)||slot<0||slot>=FREEZE_PAGE_SLOTS||
+        !Number.isSafeInteger(page)||page<0||(seek&&slot!==i)))
+        return this.error('Invalid shared PCM request');
+      const pages=descriptions.map(({page,slot})=>({
+        page,physical:seek?bank*FREEZE_BANK_SLOTS+slot:this.pageSlots[bank][FREEZE_PAGE_SLOTS]
+      }));
+      const ticket=this.pageTicket=this.pageTicket===2147483647?1:this.pageTicket+1;
+      this.pageJob={message,seek,bank,pages,ticket};
+      this.pagePort.postMessage({ticket,pages});
+      return;
+    }
+  }
+
+  completePageJob({ticket,error}) {
+    const job=this.pageJob;
+    if(this.failed)return;
+    if(!job||ticket!==job.ticket||error||Atomics.load(this.sharedOwner,1)!==ticket)
+      return this.error(error??'Invalid shared PCM publication');
+    this.pageJob=null;
+    const {message,seek,bank,pages}=job;
+    if(seek){
+      const slots=this.pageSlots[bank];
+      for(let i=0;i<FREEZE_BANK_SLOTS;i++){
+        slots[i]=bank*FREEZE_BANK_SLOTS+i;
+        if(!this.engine.labelPage(slots[i],-1))return this.error('Invalid shared PCM bank');
+      }
+      for(const entry of pages)
+        if(!this.engine.labelPage(entry.physical,entry.page))return this.error('Invalid shared PCM seek');
+      this.queueTransport(message,bank);
+      this.sharedPageCommits+=pages.length;
+    }else if(message.pageEpoch===this.pageEpoch&&bank===this.pageBank){
+      const slots=this.pageSlots[bank], old=slots[message.slot];
+      const {physical,page}=pages[0];
+      if(!this.engine.labelPage(physical,page)||!this.engine.labelPage(old,-1))
+        return this.error('Invalid shared PCM refill');
+      slots[message.slot]=physical;
+      slots[FREEZE_PAGE_SLOTS]=old;
+      this.sharedPageCommits++;
+    }
+    this.dispatchPageJob();
+  }
+
+  receiveControl(message) {
+    if(message?.type==='mixer'||message?.type==='parameter'){
       const frame = message.frame ?? currentFrame;
       const next = (this.mixerTail + 1) % this.mixerQueue.length;
       const previous = this.mixerQueue[(this.mixerTail + this.mixerQueue.length - 1) % this.mixerQueue.length];
@@ -180,6 +266,12 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         const {message: command,bank} = this.transportQueue[this.transportHead];
         this.transportQueue[this.transportHead] = undefined;
         this.transportHead = (this.transportHead + 1) % this.transportQueue.length;
+        if(command.type==='retire'){
+          this.retiredSamples=0;this.head=this.tail;this.mixerHead=this.mixerTail;
+          this.pageEpoch=-1;this.pageJobs.length=0;
+          this.port.postMessage({type:'retiredAt',frame});
+          continue;
+        }
         if (!this.applyTransport(command)) { this.error('Invalid transport'); break; }
         if (bank>=0) {
           if (!this.engine.selectPageBank(bank)) { this.error('Invalid freeze bank'); break; }
@@ -201,7 +293,10 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       let count = Math.min(256, length - start);
       if (this.transportHead !== this.transportTail) count = Math.min(count, this.transportQueue[this.transportHead].frame - frame);
       if (this.mixerHead !== this.mixerTail) count = Math.min(count,this.mixerQueue[this.mixerHead].frame-frame);
-      if (!this.render(left, right, start, count, frame)) {
+      const ok=this.retiredSamples===null?this.render(left,right,start,count,frame):
+        this.engine.renderOutgoing(left,right,start,count,this.retiredSamples,this.monitor);
+      if(this.retiredSamples!==null)this.retiredSamples=Math.min(this.retiredSamples+count,Math.floor(sampleRate*3));
+      if (!ok) {
         this.error(this.engine.pageMissed()?'Frozen stem prefetch underrun':'Studio render or MIDI failed');
         break;
       }

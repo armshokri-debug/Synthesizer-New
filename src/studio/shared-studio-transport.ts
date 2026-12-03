@@ -179,6 +179,7 @@ export class SharedStudioTransport {
       const previous = this.graph;
       const previousGain = this.graphGain;
       let cutover = 0;
+      let drainOutgoing = false;
       if (previous) {
         if (this.engine.hasSharedLiveNotes(previous.liveIndices) || this.engine.isRecording() ||
             revision !== this.transportRevision || this.controlKey() !== controlKey ||
@@ -195,6 +196,11 @@ export class SharedStudioTransport {
             this.controlKey() !== controlKey || this.context.currentTime * rate + 512 >= cutover) return false;
         this.previousCommand = resume;
         this.transportKey = controlKey;
+        if (previous.report.frozen === 0 && this.retired.size === 0 &&
+            previous.report.live + next.report.live <= 4) {
+          drainOutgoing = await this.queueCutover(previous, { type: "retire" }, cutover);
+          if (this.disposed) return false;
+        }
       }
       const gain = this.context.createGain();
       gain.gain.value = previous ? 0 : 1;
@@ -226,10 +232,13 @@ export class SharedStudioTransport {
         const rate = this.context.sampleRate;
         const start = cutover / rate, end = (cutover + Math.ceil(rate * 0.008)) / rate;
         gain.gain.setValueAtTime(0, start);
-        gain.gain.linearRampToValueAtTime(1, end);
-        previousGain.gain.setValueAtTime(1, start);
-        previousGain.gain.linearRampToValueAtTime(0, end);
-        this.retire(previous, previousGain, end);
+        gain.gain.linearRampToValueAtTime(1, drainOutgoing ? start + 0.012 : end);
+        if (drainOutgoing) this.retire(previous, previousGain, start + 3);
+        else {
+          previousGain.gain.setValueAtTime(1, start);
+          previousGain.gain.linearRampToValueAtTime(0, end);
+          this.retire(previous, previousGain, end);
+        }
       }
       this.currentKey = this.projectKey(project);
       this.mixerKey = "";

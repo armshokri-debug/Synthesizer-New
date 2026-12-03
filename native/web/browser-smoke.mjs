@@ -184,7 +184,10 @@ try{
        await verify(()=>clock?.cycle>=2&&clock.beat>=15&&clock.beat<18&&diagnostics?.outputPeak>0);
        await send({beat:3.1,playing:true});
        await verify(()=>clock?.beat>5&&clock.beat<9&&diagnostics?.outputPeak>0);
-       reports.push({rate,tracks:100,bytes:graph.report.bytes,renderedStems:graph.report.rendered,pageChanges});
+       if(crossOriginIsolated&&diagnostics.sharedPageCommits<=8)
+         throw Error('Shared Worker did not publish seek and refill pages');
+       reports.push({rate,tracks:100,bytes:graph.report.bytes,renderedStems:graph.report.rendered,pageChanges,
+         sharedPageCommits:diagnostics.sharedPageCommits,frameGaps:diagnostics.frameGaps});
      } finally {
        session?.dispose();
        await context.close();

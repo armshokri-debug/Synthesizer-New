@@ -23,10 +23,10 @@ struct StudioFrozenAudio {
   // Four resident pages are independent of arrangement duration. The web
   // worklet publishes a page only after both channels have been copied.
   static constexpr int pageFrames = 16384, slots = 4;
-  static constexpr int banks = 2, residentSlots = slots*banks;
+  static constexpr int banks = 2, bankSlots = slots+1, residentSlots = bankSlots*banks;
   int duration = 0;
   std::unique_ptr<float[]> pagedLeft,pagedRight;
-  std::array<int,residentSlots> pages{{-1,-1,-1,-1,-1,-1,-1,-1}};
+  std::array<int,residentSlots> pages{{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}};
   size_t frames() const noexcept { return duration ? size_t(duration) : left.size(); }
   const float* channel(bool rightChannel) const noexcept {
     if(duration)return (rightChannel?pagedRight:pagedLeft).get();
@@ -35,7 +35,7 @@ struct StudioFrozenAudio {
   int offset(int frame,int bank=0) const noexcept {
     if (!duration) return frame;
     const int page=frame/pageFrames;
-    for(int slot=bank*slots;slot<(bank+1)*slots;++slot) if(pages[slot]==page)
+    for(int slot=bank*bankSlots;slot<(bank+1)*bankSlots;++slot) if(pages[slot]==page)
       return slot*pageFrames + frame%pageFrames;
     return -1;
   }
@@ -288,6 +288,25 @@ class StudioPlayback {
         right[start+i]+=gain*(tail.mix.rl*scratchL_[i]+tail.mix.rr*scratchR_[i]);
       }
       tail.elapsed+=count;tail.remaining-=count;start+=count;
+    }
+  }
+  // An outgoing Web arena keeps its own engines. Render their existing voices
+  // and effects without scheduling any more events or touching frozen pages.
+  void renderOutgoingEffects(float* left,float* right,int frames,int elapsed) noexcept {
+    std::fill_n(left,frames,0.f);std::fill_n(right,frames,0.f);
+    const int fade=std::max(1,int(rate_*.012));
+    const int end=int(rate_*3);
+    const int n=std::min(frames,std::max(0,end-elapsed));
+    for(size_t i=0;i<count_&&n>0;++i){
+      auto& track=tracks_[i];
+      const auto m=mixCurrent_[i];
+      if(!track.engine||!mixReady_[i]||m==MixMatrix{})continue;
+      track.engine->renderRetiring(scratchL_.data(),scratchR_.data(),n,elapsed,fade);
+      for(int j=0;j<n;++j){
+        const auto gain=std::min(1.f,float(end-elapsed-j)/std::max(1,int(rate_*.1)));
+        left[j]+=gain*(m.ll*scratchL_[j]+m.lr*scratchR_[j]);
+        right[j]+=gain*(m.rl*scratchL_[j]+m.rr*scratchR_[j]);
+      }
     }
   }
   StudioMacroBlock::Bindings& focusedMacros() noexcept {return tracks_[focus_].macros;}

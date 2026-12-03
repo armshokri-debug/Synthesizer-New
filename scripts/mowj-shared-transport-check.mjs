@@ -38,6 +38,9 @@ try {
       await SY1_STUDIO.ready;
       SY1_STUDIO.open();
       const engine = SY1_STUDIO.engine;
+      const design = engine.exportProject();
+      const firstTrack = design.tracks[0];
+      await engine.loadProject({...design,tracks:[firstTrack],focusedTrackId:firstTrack.id});
       const snapshot = () => engine.getTransportSnapshot();
       const click = action => document.querySelector('[data-st-action="' + action + '"]').click();
       engine.setBars(2);
@@ -53,6 +56,10 @@ try {
       const playingPeak = engine.getSharedAudioDiagnostics().outputPeak;
       const transport = engine.sharedTransport;
       const originalGraph = transport.graph;
+      let retiredFrame = null;
+      originalGraph.node.port.addEventListener('message', ({data}) => {
+        if(data.type==='retiredAt')retiredFrame=data.frame;
+      });
       engine.liveNoteOn(67, .5);
       check(engine.addTrack(), 'add track while playing');
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -62,6 +69,9 @@ try {
       const cutover = transport.cutoverFrame;
       check(Number.isSafeInteger(cutover) && cutover > 0, 'sample-addressed graph cutover');
       await wait(() => transport.position.frame >= cutover && transport.retired.size === 0, 'finish graph crossfade');
+      check(retiredFrame===cutover, 'outgoing DSP must enter its tail at the cutover sample '+JSON.stringify({
+        retiredFrame,cutover,from:originalGraph.report.live,to:transport.graph.report.live
+      }));
       check(snapshot().playing, 'transport stays running across replacement');
       engine.seekToTick(3100);
       await wait(() => snapshot().currentTick >= 3100, 'seek');

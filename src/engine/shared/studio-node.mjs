@@ -26,13 +26,13 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');
   await context.audioWorklet.addModule(base+'studio-worklet.mjs');
   if(!canPrepare())throw Error('AudioContext changed state during preparation');
-  const pager=createStudioPager(project,context.sampleRate);
+  const pager=createStudioPager(project,context.sampleRate,!!prepareShared);
   const initialTransport=playbackOptions.initialTransport;
   const bpm=project.tracks?.find(t=>t.frozen?.paged)?.frozen.bpm;
   const initialPages=pager?await pager.preparePosition(initialTransport??{beat:0,bpm,playing:false}):null;
   const processorProject=pager?.processorProject??project;
-  const shared=prepareShared?await prepareShared(processorProject,initialPages?.freezePages??[]):null;
-  if(!canPrepare())throw Error('AudioContext changed state during preparation');
+  const shared=prepareShared?await prepareShared(processorProject,initialPages?.freezePages??[],pager?.sources??[]):null;
+  if(!canPrepare()){shared?.dispose();throw Error('AudioContext changed state during preparation');}
   // The attachment needs routing and page descriptors only. The Worker has
   // already decoded events, instantiated instruments and copied resident PCM.
   const renderProject=shared?{
@@ -42,12 +42,14 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
       trackId,midiChannel,frozen:frozen?{paged:frozen.paged,frames:frozen.frames,backing:frozen.backing}:undefined
     }))
   }:processorProject;
-  const node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
+  let node;
+  try { node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
     numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
     processorOptions:{...playbackOptions,module:shared?.module??module,project:renderProject,
       sharedMemory:shared?.memory,sharedOwner:shared?.owner,
       freezePages:shared?undefined:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}
-  });
+  }); }catch(error){shared?.dispose();pager?.dispose();throw error;}
+  if(shared?.pagePort)node.port.postMessage({type:'sharedPagePort',port:shared.pagePort},[shared.pagePort]);
   // AudioWorklet initialization may require the context to resume; caller
   // must await ready before connecting output or issuing commands.
   let closed=false,settled=false,resolveReady,rejectReady,readyTimer;
@@ -64,11 +66,14 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
     if(!settled){settled=true;rejectReady(Error(reason));}
     close();notify(reason);listeners.clear();
   };
-  const close=()=>{if(closed)return;closed=true;clearTimeout(readyTimer);pager?.dispose();node.port.close();node.disconnect();};
+  const close=()=>{if(closed)return;closed=true;clearTimeout(readyTimer);pager?.dispose();shared?.dispose();node.port.close();node.disconnect();};
   node.port.onmessage=({data})=>{
     if(closed)return;
     if(data?.type==='ready'&&!settled){settled=true;clearTimeout(readyTimer);resolveReady(data.setup);}
-    else if(data?.type==='pagePosition')pager?.position(data,(m,buffers)=>node.port.postMessage(m,buffers),fail);
+    else if(data?.type==='pagePosition'){
+      if(shared?.pagePort)node.port.postMessage({type:'pageWake'});
+      pager?.position(data,(m,buffers)=>node.port.postMessage(m,buffers),fail);
+    }
     else if(data?.type==='rendered' && data.frames===playbackOptions.renderFrames)resolveFinished();
     else if(data?.type==='error')fail(data.reason??'Shared Studio error');
   };
@@ -131,12 +136,16 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         const isolated=sharedPreparation&&globalThis.crossOriginIsolated===true&&typeof SharedArrayBuffer==='function';
         if(!isolated && prepareTables && !tables && result.report.live) tables=await worker.tables();
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
-        const prepareShared=isolated?async(p,pages)=>{
+        const prepareShared=isolated?async(p,pages,sources)=>{
           sharedModules??=loadSharedModules(base);
           const [initializer,attachment]=await sharedModules;
           if(closed)throw Error('Scalable Studio preparation cancelled');
-          const prepared=await worker.prepareGraph(initializer,p,rate,liveBudget,pages);
-          return {...prepared,module:attachment};
+          const channel=sources.length?new MessageChannel():null;
+          try{
+            const prepared=await worker.prepareGraph(initializer,p,rate,liveBudget,pages,sources,channel?.port1);
+            return {...prepared,module:attachment,pagePort:channel?.port2,
+              dispose(){channel?.port2.close();worker.releaseGraph(prepared.graphId);}};
+          }catch(error){channel?.port1.close();channel?.port2.close();throw error;}
         }:undefined;
         const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}

@@ -9,12 +9,17 @@ import { once } from 'node:events';
 import { waitForCdp,CdpClient,sleep } from '../../scripts/studio-cdp.mjs';
 const assets=process.argv[2]??'public/shared-studio',fixture=process.argv[3];
 const [kind,order,rateArg,mode='cold']=process.argv.slice(4);
+const isolated=process.env.SY1_ISOLATED==='1';
 if(!['cold','warm'].includes(mode)||kind==='control'&&mode==='warm')throw Error('Invalid startup mode');
 const rate=Number(rateArg);
 if(!['control','studio','live1','live4'].includes(kind)||!['early','prepared'].includes(order)||![44100,48000].includes(rate))throw Error('Usage: startup-compare.mjs assets fixture control|live1|live4|studio early|prepared 44100|48000');
 if(!fixture)throw Error('Usage: browser-smoke.mjs <WASM directory> <V12 payload JSON>');
 const files=new Map([['/', ['text/html',Buffer.from('<!doctype html><title>SY-1 validation</title>')]],['/project.json',['application/json',readFileSync(fixture)]]]);
 for(const name of ['studio.wasm','studio-worklet.mjs','studio-output.mjs','studio-wasm.mjs','studio-offline.mjs','studio-node.mjs','studio-pager.mjs','studio-freeze-plan.mjs','studio-freeze-worker.mjs'])files.set('/'+name,[name.endsWith('.wasm')?'application/wasm':'text/javascript',readFileSync(join(assets,name))]);
+if(isolated)for(const mode of ['prepare','attach']){
+ const name='studio-shared-'+mode+'.wasm';
+ files.set('/'+name,['application/wasm',readFileSync(join(assets,name))]);
+}
 files.set('/startup-control.mjs',['text/javascript',Buffer.from(`
 class StartupControl extends AudioWorkletProcessor {
  constructor(){super();this.previous=null;this.frames=0;this.gaps=0;this.firstExpected=null;this.firstActual=null;this.firstGapTime=null;this.port.onmessage=()=>this.port.postMessage({frames:this.frames,gaps:this.gaps,firstExpected:this.firstExpected,firstActual:this.firstActual,firstGapTime:this.firstGapTime});}
@@ -22,7 +27,8 @@ class StartupControl extends AudioWorkletProcessor {
 }
 registerProcessor('startup-control',StartupControl);
 `)]);
-const server=createServer((req,res)=>{const f=files.get(req.url);if(!f){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':f[0],'Cache-Control':'no-store'}).end(f[1]);});
+const isolationHeaders=isolated?{'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'}:{};
+const server=createServer((req,res)=>{const f=files.get(req.url);if(!f){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':f[0],'Cache-Control':'no-store',...isolationHeaders}).end(f[1]);});
 server.listen(0,'127.0.0.1');await once(server,'listening');
 const dir=mkdtempSync(join(tmpdir(),'sy1-shared-browser-')),port=Number(process.env.SY1_CDP_PORT??19284);
 const origin = 'http://127.0.0.1:' + server.address().port;
@@ -46,8 +52,9 @@ try{
   const phases=[];
   const phase=label=>phases.push({label,epochMs:Date.now(),contextFrame:Math.round(context.currentTime*rate)});
   let audible=false;
-  const report=()=>({kind,order,rate,mode,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases});
+  const report=()=>({kind,order,rate,mode,isolated:crossOriginIsolated,contextState:context.state,baseLatency:context.baseLatency,outputLatency:context.outputLatency??null,controlStats,clock,diagnostics,pageChanges,audible,setup,phases});
   try {
+    if(crossOriginIsolated!==${isolated})throw Error('Incorrect isolation for startup comparison');
     await context.suspend();
     if(context.sampleRate!==rate)throw Error('Requested rate mismatch');
     if(order==='early')await context.resume();
@@ -72,7 +79,7 @@ try{
       const paged=kind==='studio', count=paged?100:kind==='live1'?1:4;
       const tracks=Array.from({length:count},(_,i)=>({...template,trackId:'startup-'+i,midiChannel:0,volume:paged?(i<4?0:.006):.15,events:paged&&i<4?[]:events}));
       const project={...fixture,editableProject:{...fixture.editableProject,bars:5,bpm,tracks:[]},focusedTrackIndex:0,tracks};
-      session=await createScalableStudioSession(context,'/',{allowRunning:order==='early',prepareTables:mode==='warm'});
+      session=await createScalableStudioSession(context,'/',{allowRunning:order==='early',prepareTables:mode==='warm',sharedPreparation:crossOriginIsolated});
       const initial={beat:0,bpm,playing:false,endBeat:20};
       phase('sessionLoaded');
       graph=await session.prepare(project,bpm,frames,{paged:true},{initialTransport:initial,monitor:true,profileStartup:true});
@@ -87,7 +94,9 @@ try{
       setup=await graph.ready;
       phase('nodeReady');
       if(!Array.isArray(setup)||setup.at(-1)?.label!=='ready')throw Error('Missing setup phase evidence');
-      if(setup.some(x=>x.label==='tablesInstalled')!==(mode==='warm'))throw Error('Wrong oscillator table preparation path');
+      if(setup.some(x=>x.label==='sharedGraphAttached')!==crossOriginIsolated||
+          setup.some(x=>x.label==='tablesInstalled')!==(!crossOriginIsolated&&mode==='warm'))
+        throw Error('Wrong startup preparation path');
       if(paged?(graph.report.frozen!==96||!graph.report.paged||graph.report.bytes<=128*1024*1024):graph.report.frozen!==0)throw Error('Not the expected fixture');
       phase('studioBeforeConnect');
       graph.node.connect(context.destination);

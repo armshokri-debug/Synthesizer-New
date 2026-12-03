@@ -1,4 +1,4 @@
-import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,MAX_WEB_LIVE} from './studio-freeze-plan.mjs';
+import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,FREEZE_BANK_SLOTS,MAX_WEB_LIVE} from './studio-freeze-plan.mjs';
 const PAGE_BANKS = 2;
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
@@ -99,7 +99,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
         source.frames!==f.frames||source.bpm!==f.bpm||source.rate!==f.rate)throw Error('Invalid shared freeze page backing');
       continue;
     }
-    cachedBytes+=f.paged?FREEZE_PAGE_FRAMES*FREEZE_PAGE_SLOTS*PAGE_BANKS*8:f.left.byteLength+f.right.byteLength;
+    cachedBytes+=f.paged?FREEZE_PAGE_FRAMES*FREEZE_BANK_SLOTS*PAGE_BANKS*8:f.left.byteLength+f.right.byteLength;
     if(cachedBytes>128*1024*1024)throw Error('Freeze cache exceeds fixed memory budget');
   }
   mark?.('preflight');
@@ -161,7 +161,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
 }
 
 function getPageChannels(e,memory,index) {
-  return Array.from({length:FREEZE_PAGE_SLOTS*PAGE_BANKS},(_,slot)=>[
+  return Array.from({length:FREEZE_BANK_SLOTS*PAGE_BANKS},(_,slot)=>[
     new Float32Array(memory,e.sy1_web_page_channel(index,slot,0),FREEZE_PAGE_FRAMES),
     new Float32Array(memory,e.sy1_web_page_channel(index,slot,1),FREEZE_PAGE_FRAMES)
   ]);
@@ -181,10 +181,16 @@ function createRenderer(e,memory,project,pageChannels) {
     pageMissed(){return !!e.sy1_web_page_missed();},
     pageBeat(){return e.sy1_web_clock_frame();},
     selectPageBank(bank){return !!e.sy1_web_select_page_bank(bank);},
+    pageLayout(){return pageChannels;},
+    labelPage(slot,page){
+      for(let index=0;index<pageChannels.length;index++)
+        if(pageChannels[index]&&!e.sy1_web_page_publish(index,slot,page))return false;
+      return true;
+    },
     publishPages(batch,bank=0){
       const {slot,page,tracks}=batch;
       if(!integer(bank,0,PAGE_BANKS-1)||!integer(slot,0,FREEZE_PAGE_SLOTS-1)||!Number.isSafeInteger(page)||page<0)return false;
-      const residentSlot=bank*FREEZE_PAGE_SLOTS+slot;
+      const residentSlot=bank*FREEZE_BANK_SLOTS+slot;
       for(const entry of tracks){
         const {index,left,right}=entry;
         const channels=pageChannels[index]?.[residentSlot];
@@ -231,6 +237,11 @@ function createRenderer(e,memory,project,pageChannels) {
     renderClocked(left,right,start,n,panic,outputMonitor){
       if(!e.sy1_web_render_clocked(n,+panic))return false;
       if(outputMonitor)return outputMonitor.copy(l,r,left,right,start,n);
+      for(let i=0;i<n;i++){left[start+i]=l[i];right[start+i]=r[i];}return true;
+    },
+    renderOutgoing(left,right,start,n,elapsed,monitor){
+      if(!e.sy1_web_render_outgoing(n,elapsed))return false;
+      if(monitor)return monitor.copy(l,r,left,right,start,n);
       for(let i=0;i<n;i++){left[start+i]=l[i];right[start+i]=r[i];}return true;
     },
     render(left,right,start,n,position,bpm,playing,panic){

@@ -1,6 +1,6 @@
 import { FREEZE_PAGE_FRAMES as PAGE_FRAMES, FREEZE_PAGE_SLOTS as PAGE_SLOTS } from './studio-freeze-plan.mjs';
 
-export function createStudioPager(project, rate) {
+export function createStudioPager(project, rate, shared=false) {
   const sources = [];
   const byAsset = new Map();
   const processorProject = {...project, tracks:(project.tracks??[]).map((track,index)=>{
@@ -44,6 +44,7 @@ export function createStudioPager(project, rate) {
   }
 
   async function loadPage(page, slot) {
+    if(shared)return {page,slot};
     const start = page * PAGE_FRAMES;
     const tracks = await Promise.all(sources.map(async ({index, frames, file}) => {
       const count = Math.min(PAGE_FRAMES, frames - start);
@@ -73,7 +74,7 @@ export function createStudioPager(project, rate) {
           if (closed || active !== state) break;
           next.set(page, slot);
           state.slots = next;
-          const buffers = [...new Set(batch.tracks.map(track => track.left.buffer))];
+          const buffers = shared?[]:[...new Set(batch.tracks.map(track => track.left.buffer))];
           post({type:'freezePage', pageEpoch, ...batch}, buffers);
         }
       }
@@ -84,6 +85,7 @@ export function createStudioPager(project, rate) {
 
   return {
     processorProject,
+    sources,
     async preparePosition(transport) {
       if (closed) throw Error('Freeze pager disposed');
       if (transport.bpm !== bpm) throw Error('Unfreeze tracks before changing tempo');

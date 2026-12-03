@@ -123,7 +123,7 @@ static void pageBankSwap(double rate){
  assert(sy1_web_init(rate));
  assert(sy1_web_paged_begin(128,120,1,0,0,0)&&sy1_web_frozen_commit()&&sy1_web_ready(0,0));
  for(int bank=0;bank<2;++bank){
-  const int slot=bank*StudioFrozenAudio::slots;
+  const int slot=bank*StudioFrozenAudio::bankSlots;
   for(int channel=0;channel<2;++channel)
    std::fill_n(sy1_web_page_channel(0,slot,channel),128,bank?.25f:.125f);
   assert(sy1_web_page_publish(0,slot,0));
@@ -138,4 +138,19 @@ static void pageBankSwap(double rate){
  rt=false;
  sy1_web_destroy();
 }
-int main(){for(double r:{44100.,48000.}){pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, four tracks, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+static void outgoingTail(double rate){
+ assert(sy1_web_init(rate)&&sy1_web_track(0,.5,0,0,0,1)&&sy1_web_number("revMix",.8));
+ assert(sy1_web_event(0,0x90,60,104)&&sy1_web_event(48,0x80,60,0));
+ assert(sy1_web_commit_track()&&sy1_web_ready(0,0)&&sy1_web_transport(0,120,1,0,0,0));
+ rt=true;
+ for(int i=0;i<12000;i+=64)assert(sy1_web_render_clocked(64,0));
+ float peak=0;
+ for(int i=0;i<8192;i+=64){
+  assert(sy1_web_render_outgoing(64,i));
+  if(i>=1024)for(int j=0;j<64;j++)peak=std::max(peak,std::abs(sy1_web_left()[j]));
+ }
+ assert(peak>1e-5f&&sy1_web_render_outgoing(64,int(rate*3))&&sy1_web_left()[0]==0);
+ rt=false;
+ sy1_web_destroy();
+}
+int main(){for(double r:{44100.,48000.}){outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
