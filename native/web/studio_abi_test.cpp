@@ -209,4 +209,45 @@ static Audio scoreContinuity(double rate,int block,bool edit){
  sy1_web_destroy();
  return result;
 }
-int main(){for(double r:{44100.,48000.}){outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+
+static void arpCapture(double rate){
+ for(const char* machine:{"sy1","yazd","tabriz","baku","merv","isfahan","shiraz","kashan","konya","nishapur","bam"}){
+  const int program=sy1_web_program(machine,"","");
+  assert(program>=0);
+  for(const int division:{5,6,7}){
+   assert(sy1_web_init_budget(rate,1));
+   assert(sy1_web_track(program,.5,0,0,0,0));
+   assert(sy1_web_choice("arpOn","on"));assert(sy1_web_choice("arpMode","up"));
+   assert(sy1_web_choice("hold","off"));assert(sy1_web_number("arpRate",division));
+   assert(sy1_web_number("arpGate",.5));assert(sy1_web_number("arpSwing",0));assert(sy1_web_number("arpOct",1));
+   assert(sy1_web_commit_track());assert(sy1_web_ready(0,0));assert(sy1_web_capture_enable(1));
+   assert(sy1_web_transport_end(0,120,1,0,0,0,8));
+   const int total=int(rate*.85),off=int(rate*.7);
+   std::vector<double> starts,ends;
+   for(int pos=0;pos<total;){
+    const int n=std::min(128,total-pos);
+    if(!pos)assert(sy1_web_live_track(0,144,60,100,1,0));
+    if(off>=pos&&off<pos+n)assert(sy1_web_live_track(off-pos,128,60,0,1,0));
+    rt=true;assert(sy1_web_render_clocked(n,0));rt=false;
+    const auto* events=sy1_web_capture_data();
+    for(int k=0;k<sy1_web_capture_count();++k){
+     const auto* v=events+k*8;
+     assert(v[0]==0&&v[2]==0&&v[3]>=0&&v[3]<n&&v[5]==60&&v[7]==1);
+     assert(std::abs(v[1]-(pos+v[3])*960/rate)<1e-5);
+     if(v[4]==144)starts.push_back(v[1]);else if(v[4]==128)ends.push_back(v[1]);else assert(false);
+    }
+    pos+=n;
+   }
+   const double step=division==5?160:division==6?120:80;
+   assert(starts.size()>=4&&starts.size()==ends.size());
+   for(size_t i=0;i<starts.size();++i){
+    assert(std::abs(starts[i]-step*i)<.05);
+    assert(ends[i]>starts[i]&&ends[i]-starts[i]<=step*.49+.05);
+   }
+   sy1_web_destroy();
+  }
+ }
+ std::printf("PASS actual ABI ARP trace 11 synths, 3 divisions, %.0f Hz; exact note gates and no raw key duplication\\n",rate);
+}
+
+int main(){for(double r:{44100.,48000.}){arpCapture(r);outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}

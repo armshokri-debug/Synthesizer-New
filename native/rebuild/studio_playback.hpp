@@ -352,6 +352,8 @@ class StudioPlayback {
     uint32_t mask=0;
     bool replace=false;
     uint64_t frameBase=0;
+    bool webTrace=false;
+    bool preserveArpBoundary=false;
   };
   // Host/UI live input is supplied sorted by sample offset, from bounded
   // processor-owned storage. Timeline events and live events share the audio
@@ -364,13 +366,22 @@ class StudioPlayback {
     if (!std::isfinite(position) || position<0 || !std::isfinite(bpm) || bpm<20 || bpm>400 || position>512*4+1 || !std::isfinite(rate_) || rate_<=0) playing=false;
     if(playing&&!acceptsTempo(bpm))return; // callers must reject tempo changes until re-render
     bool restartPattern=false;
+    bool resetAtSeek=false;
+    const bool preserveArp=playing&&recording&&recording->preserveArpBoundary;
+    const auto resetTrack=[&](Engine& engine) noexcept {
+      if(preserveArp&&engine.productArpEnabled())engine.studioArpBoundary(bpm,position);
+      else engine.productPanic();
+    };
     if (playing) {
       const double framesPerBeat=rate_*60/bpm;
       const double expected=anchor_+double(elapsed_)*(bpm_>0?bpm_:bpm)/(rate_*60);
       const bool seek=forceSeek || !playing_ || std::abs(position-expected)*framesPerBeat>.5;
       restartPattern=seek || bpm!=bpm_;
       if (restartPattern) {
-        if (seek) for(size_t i=0;i<count_;++i) if(tracks_[i].engine)tracks_[i].engine->productPanic();
+        if (seek) {
+          for(size_t i=0;i<count_;++i) if(tracks_[i].engine)resetTrack(*tracks_[i].engine);
+          resetAtSeek=true;
+        }
         anchor_=position; elapsed_=0; bpm_=bpm;
         if(seek) for(size_t i=0;i<count_;++i) {
           const auto& events=tracks_[i].events;
@@ -384,7 +395,10 @@ class StudioPlayback {
       for(size_t i=0;i<count_;++i) if(tracks_[i].engine)tracks_[i].engine->productPanic();
     }
     playing_=playing;
-    if(resetLive)panic();
+    if(resetLive) {
+      if(!preserveArp)panic();
+      else if(!resetAtSeek)for(size_t i=0;i<count_;++i)if(tracks_[i].engine)resetTrack(*tracks_[i].engine);
+    }
     const auto recordingMask = playing && recording && recording->take ? recording->mask : 0u;
     // Shared frozen tracks use one sample anchor per span, not one conversion per track.
     const int64_t frozenFirst=(playing&&frozenCount_)?std::llround(anchor_*rate_*60/bpm_)+elapsed_:int64_t(-1);
@@ -477,7 +491,8 @@ class StudioPlayback {
         h.capture->queue->push({h.capture->generation,h.capture->take,h.tick+double(frame-h.frame)*h.ticksPerFrame,
           h.track,{0x90,notes[pad],static_cast<uint8_t>(std::clamp(std::lround(vel*127),1l,127l))},h.capture->cycle,true,false,false,MidiOrigin::sequencer,h.capture->frameBase+frame-h.frame});
       });
-      const bool observeArp=playing&&track.engine->productArpEnabled()&&recording&&recording->queue&&recording->take&&i<32&&(recording->mask&(uint32_t(1)<<i));
+      const bool observeArp=playing&&track.engine->productArpEnabled()&&recording&&recording->queue&&recording->take&&
+        (recording->webTrace||(i<32&&(recording->mask&(uint32_t(1)<<i))));
       if(observeArp)track.engine->observeProductArp(&hits,+[](void* raw,uint64_t frame,int note,double vel,bool on) noexcept {
         auto& h=*static_cast<HitContext*>(raw);
         if(frame<h.frame||note<0||note>127){h.capture->queue->invalidate(h.capture->take);return;}
@@ -503,6 +518,17 @@ class StudioPlayback {
             if(e.offset-liveOffset<start||!routesTo(i,e,recordingMask))continue;
             const int offset=e.offset-liveOffset-start;
             applyThrough(offset);renderBefore(offset);
+            // In Web Studio, capture the actual accepted event at its sample
+            // position. ARP input gates are not sounding notes; the observer
+            // above supplies their real output instead. Never trace timeline.
+            if(playing&&recording&&recording->webTrace&&recording->queue&&recording->take){
+              const auto type=e.midi[0]&0xf0;
+              if(!(track.engine->productArpEnabled()&&(type==0x90||type==0x80)))
+                recording->queue->push({recording->generation,recording->take,
+                  (position+double(start+offset)*bpm/(rate_*60))*ppq,
+                  static_cast<unsigned>(i),e.midi,recording->cycle,false,false,e.fromUi(),e.origin,
+                  recording->frameBase+static_cast<uint64_t>(start+offset)});
+            }
             // Separate the timeline, host performance and WebView gates.
             if (e.fromUi()) track.engine->productUiInput(e.midi.data());
             else {

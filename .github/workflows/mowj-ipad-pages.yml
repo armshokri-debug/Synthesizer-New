@@ -31,6 +31,10 @@ jobs:
       - run: bun test --preload ./tests/vite-worklet-preload.js tests
       - name: Audit every factory synth preset in the actual WebAudio kernels
         run: bun --preload ./tests/vite-worklet-preload.js scripts/mowj-preset-lifecycle-audit.ts
+      - name: Verify native sample-clock capture and existing ABI parity
+        run: |
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread native/web/studio_abi.cpp native/web/studio_abi_test.cpp -o "$RUNNER_TEMP/studio-abi-test"
+          "$RUNNER_TEMP/studio-abi-test"
       - name: Compile the actual Studio DSP
         shell: bash
         run: |
@@ -57,6 +61,7 @@ jobs:
           node scripts/mowj-shared-transport-check.mjs
           node scripts/mowj-drum-record-check.mjs
           node scripts/mowj-focus-continuity-check.mjs
+          node scripts/mowj-arp-record-check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-ipad-web

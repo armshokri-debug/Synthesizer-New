@@ -375,6 +375,17 @@ class Engine {
     return drumMode_ && drumSeq_.start(pattern, bpm, swing, accent, clock_.frame, 1, ppq);
   }
 
+  // Only the Web transport calls this at a musical loop/start boundary.
+  // Retain ARP input ownership, but never carry a generated gate into the
+  // next pass. Existing effects decay naturally.
+  void studioArpBoundary(double bpm,double ppq) noexcept {
+    if(!productArpEnabled()){productPanic();return;}
+    resetMono();
+    arp_.tempo(bpm);
+    arp_.restartAt(ppq,clock_.frame,[&](int id){active([&](auto& synth){synth.noteOff(id,0,true);});});
+    active([](auto& synth){synth.allOff();});
+    for(auto& channel:channels_)channel={};
+  }
   void productPanic() noexcept {
     resetMono();
     arpOwners_.fill(0);

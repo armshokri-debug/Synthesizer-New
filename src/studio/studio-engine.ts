@@ -310,6 +310,7 @@ export class SY1StudioEngine {
   private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
   private sharedRecordingCycle = 0;
+  private sharedArpOpen=new Map<string,Set<number>>();
   private sharedDrumRecordOrigin: number | null = null;
   private sharedDrumTake: SharedDrumTake | null = null;
   private sharedDrumBatch = false;
@@ -394,6 +395,7 @@ export class SY1StudioEngine {
     const epoch = this.transportEpoch;
     const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
     this.sharedRecordingCycle = 0;
+    this.sharedArpOpen.clear();
     try {
       await context.resume();
       if (epoch !== this.transportEpoch) return;
@@ -432,7 +434,30 @@ export class SY1StudioEngine {
   private finishSharedRecordingCycle(cycle: number): void {
     if (!this.recording || cycle <= this.sharedRecordingCycle) return;
     this.sharedRecordingCycle = cycle;
-    this.closeLiveRecordedNotes(this.getLoopEndTick(), this.getLoopStartTick());
+    this.closeLiveRecordedNotes(this.getLoopEndTick(), this.getLoopStartTick(),true);
+  }
+
+  /** Render-confirmed direct and generated MIDI. The raw key receipt is
+   * intentionally not a recording source for the shared engine. */
+  captureSharedPerformance(batch:readonly {trackId:string;tick:number;cycle:number;frame:number;status:number;a:number;b:number;arp:boolean}[],rate:number):void {
+    for(const event of batch){
+      const track=this.getTrack(event.trackId),at=event.frame/rate;
+      if(!track?.armed||!this.canCapturePerformanceAt(at))continue;
+      this.finishSharedRecordingCycle(event.cycle);
+      const tick=Math.round(event.tick);
+      if(event.status===0x90&&event.b>0){
+        this.recordNoteOn(track,event.a,event.b/127,tick,at);
+        if(event.arp){
+          let pitches=this.sharedArpOpen.get(track.id);
+          if(!pitches){pitches=new Set();this.sharedArpOpen.set(track.id,pitches);}
+          pitches.add(event.a);
+        }
+      }else if(event.status===0x80||(event.status===0x90&&event.b===0)){
+        this.recordNoteOff(track,event.a,tick,at);
+        this.sharedArpOpen.get(track.id)?.delete(event.a);
+      }else if(event.status===0xe0)this.addRecordedEvent(track,{type:"pitchBend",tick,value:((event.b<<7|event.a)-8192)/8192},at);
+      else if(event.status===0xb0)this.addRecordedEvent(track,{type:"cc",tick,cc:event.a,value:event.b},at);
+    }
   }
 
   private sharedMidi(track: SY1TrackEngine, status: number, a: number, b: number): void {
@@ -447,17 +472,9 @@ export class SY1StudioEngine {
       window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail: "Unfreeze the track before playing live MIDI" }));
       return;
     }
-    const rate = transport.output.context.sampleRate;
-    transport.midi(track.id, status, a, b, this.recording && track.armed ? position => {
-      const at = position.frame / rate;
-      if (transport !== this.sharedTransport || !this.canCapturePerformanceAt(at)) return;
-      this.finishSharedRecordingCycle(position.cycle);
-      const tick = Math.round(position.beat * STUDIO_PPQ);
-      if (status === 0x90) this.recordNoteOn(track, a, b / 127, tick, at);
-      else if (status === 0x80) this.recordNoteOff(track, a, tick, at);
-      else if (status === 0xe0) this.addRecordedEvent(track, { type: "pitchBend", tick, value: ((b << 7 | a) - 8192) / 8192 }, at);
-      else this.addRecordedEvent(track, { type: "cc", tick, cc: a, value: b }, at);
-    } : undefined);
+    // Keep acknowledgement ordering for input/control diagnostics; record
+    // only the renderer's performance trace (which substitutes ARP output).
+    transport.midi(track.id,status,a,b,this.recording&&track.armed?()=>{}:undefined);
   }
   setNativeSession(session:NativeStudioSession):void { if(this.active||this.playing)throw Error("Studio must be closed");this.nativeSession=session; }
   isNativeSession():boolean{return this.nativeSession!==null;}
@@ -1445,6 +1462,10 @@ export class SY1StudioEngine {
         }
       }
       const epoch = this.transportEpoch;
+      if(shared&&this.playing){
+        await this.sharedTransport!.prepareArpCapture();
+        if(epoch!==this.transportEpoch)return;
+      }
       if (shared&&this.playing&&drumTargets.length) {
         // Keep the already playing score, including its exact chance draws.
         // For a new pattern, publish only future events in the active graph.
@@ -1493,6 +1514,11 @@ export class SY1StudioEngine {
       this.performanceCaptureTimes = new WeakMap();
       this.pendingRecordingStart = options.onStart ?? null;
       this.liveRecordedOpenNotes.clear();
+      this.sharedArpOpen.clear();
+      if(shared&&this.sharedTransport){
+        this.sharedRecordingCycle=this.sharedTransport.position.cycle;
+        this.sharedTransport.setCapture(true);
+      }
       // Only recording targets return to the existing capture/overdub path.
       // Backing tracks retain their audio-clock scores during punch-in.
       if(this.playing)this.fallbackRecordingScores();
@@ -1580,6 +1606,7 @@ export class SY1StudioEngine {
 
     if (wasRecording) {
       this.closeLiveRecordedNotes(stopTick);
+      this.sharedArpOpen.clear();
       const previous = new Map<string, MidiRegion[]>();
       for (const track of this.tracks) {
         const regions = track.finishRegionTake(this.getTotalTicks());
@@ -2167,13 +2194,17 @@ export class SY1StudioEngine {
     if (this.recording) this.closeLiveRecordedNotes(wrap.end, wrap.start);
   }
 
-  private closeLiveRecordedNotes(closeTick: number, reopenAt?: number): void {
+  private closeLiveRecordedNotes(closeTick: number, reopenAt?: number,skipGeneratedReopen=false): void {
     for (const [trackId, notes] of this.liveRecordedOpenNotes) {
       const track = this.getTrack(trackId);
       if (!track) continue;
       for (const [midi, note] of notes) {
         track.addEvent({ type: "noteOff", tick: Math.max(note.tick + 1, Math.round(closeTick)), midi });
-        if (reopenAt !== undefined) {
+        if(skipGeneratedReopen&&this.sharedArpOpen.get(trackId)?.delete(midi)){
+          // The renderer starts the next generated gate itself; don't invent
+          // a held note at the seam as for a physical key.
+          notes.delete(midi);
+        }else if (reopenAt !== undefined) {
           track.addEvent({ type: "noteOn", tick: reopenAt, midi, velocity: note.velocity });
           notes.set(midi, { ...note, tick: reopenAt });
         }

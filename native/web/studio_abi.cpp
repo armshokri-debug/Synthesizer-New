@@ -25,6 +25,13 @@ struct State {
   size_t scoreEvents=0;
   std::array<StudioLiveEvent,liveCapacity> live{};
   size_t liveCount=0;
+  StudioCaptureQueue<> captured;
+  // Packed event trace: track, tick, cycle, relative frame, status, a, b, ARP.
+  // Bounded storage, drained once per render by the owning worklet.
+  static constexpr size_t captureCapacity=4096;
+  std::array<double,captureCapacity*8> trace{};
+  size_t traceCount=0;
+  bool traceEnabled=false;
   bool ready=false, overflow=false, pageMiss=false;
   std::array<float,capacity> left{}, right{};
 };
@@ -208,9 +215,17 @@ int sy1_web_render_outgoing(int frames,int elapsed){
  state->playback.renderOutgoingEffects(state->left.data(),state->right.data(),frames,elapsed);
  return 1;
 }
+int sy1_web_capture_enable(int enabled){
+ if(!state||!state->ready||!boolean(enabled))return 0;
+ state->traceEnabled=bool(enabled);state->traceCount=0;
+ return 1;
+}
+int sy1_web_capture_count(){return state?int(state->traceCount):0;}
+const double* sy1_web_capture_data(){return state?state->trace.data():nullptr;}
 int sy1_web_render_clocked(int frames,int panic){
  if(!state||!state->ready||frames<1||frames>capacity||!boolean(panic))return 0;
  auto& s=*state;
+ s.traceCount=0;
  if(s.overflow||(s.liveCount&&s.live[s.liveCount-1].offset>=frames)){
    s.playback.panic();s.left.fill(0);s.right.fill(0);s.liveCount=0;s.overflow=false;return 0;
  }
@@ -221,10 +236,22 @@ int sy1_web_render_clocked(int frames,int panic){
      auto e=s.live[cursor++];e.offset-=start;s.spanLive[count++]=e;
    }
    const bool reset=s.clock.takeReset();
-   s.playback.render(s.left.data()+start,s.right.data()+start,n,s.clock.beat(),s.clock.bpm(),s.clock.playing(),s.spanLive.data(),count,reset||(panic&&start==0));
+   const StudioPlayback::PatternCapture capture{
+     s.traceEnabled?&s.captured:nullptr,1,s.traceEnabled?1u:0u,s.clock.cycle(),0,false,
+     static_cast<uint64_t>(start),true,reset&&s.clock.playing()&&!panic};
+   s.playback.render(s.left.data()+start,s.right.data()+start,n,s.clock.beat(),s.clock.bpm(),s.clock.playing(),s.spanLive.data(),count,
+      reset||(panic&&start==0),0,false,&capture);
    s.clock.advance(n);start+=n;
  }
- s.liveCount=0;s.pageMiss=s.playback.takePageMiss();return !s.pageMiss;
+ StudioCapturedMidi event;
+ bool traceOk=s.captured.overflowTake()==0;
+ while(s.captured.pop(event)){
+   if(s.traceCount>=State::captureCapacity){traceOk=false;continue;}
+   auto* out=s.trace.data()+8*s.traceCount++;
+   out[0]=event.track;out[1]=event.tick;out[2]=double(event.cycle);out[3]=double(event.sampleFrame);
+   out[4]=event.midi[0]&0xf0;out[5]=event.midi[1];out[6]=event.midi[2];out[7]=event.arpGenerated?1:0;
+ }
+ s.liveCount=0;s.pageMiss=s.playback.takePageMiss();return traceOk&&!s.pageMiss;
 }
 const float* sy1_web_left(){return state?state->left.data():nullptr;}
 const float* sy1_web_right(){return state?state->right.data():nullptr;}

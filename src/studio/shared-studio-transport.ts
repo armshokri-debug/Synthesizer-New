@@ -102,6 +102,34 @@ export class SharedStudioTransport {
       command.loop,command.bpm*STUDIO_PPQ/(60*this.context.sampleRate),position?.cycle??0);
   }
 
+  setCapture(enabled:boolean):void {
+    this.graph?.node.port.postMessage({type:"capture",enabled});
+  }
+
+  // A fast ARP edit followed by Record must not pin the stale pre-edit graph.
+  async prepareArpCapture():Promise<void>{
+    const matches=()=>{
+      const project=this.currentProject,graph=this.graph;
+      if(!project||!graph||this.syncing||this.isPausing||this.disposed)return false;
+      const armed=this.engine.getTracks().filter(t=>t.armed);
+      const targets=armed.length?armed:[this.engine.getFocusedTrack()];
+      const keys=(patch:Record<string,unknown>)=>Object.entries(patch)
+        .filter(([key])=>key.startsWith("arp")||key.startsWith("euc")||key==="hold");
+      return targets.every(t=>{
+        if(t.isDrumTrack())return true;
+        const current=project.tracks.find(x=>x.trackId===t.id);
+        return !!current&&JSON.stringify(keys(current.nativePatch.patch))===JSON.stringify(keys(t.patch));
+      });
+    };
+    this.requestSync();
+    for(let i=0;i<200;i++){
+      if(matches())return;
+      if(this.disposed||this.isPausing)break;
+      await new Promise<void>(resolve=>setTimeout(resolve,20));
+    }
+    throw Error("The live ARP settings have not reached the audio engine; release the keys before recording.");
+  }
+
   async confirmPosition():Promise<RenderPosition> {
     return this.controlReceipt({type:"clock"},"clock");
   }
@@ -251,6 +279,7 @@ export class SharedStudioTransport {
     if (this.disposed) return;
     await beforePlay?.();
     if (this.disposed) return;
+    this.setCapture(this.engine.isRecording()&&!this.preview);
     await this.seek(tick, true, delaySeconds);
     if (!this.startFrame) this.startFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
     if (this.disposed) return;
@@ -361,6 +390,26 @@ export class SharedStudioTransport {
         } else if (data?.type === "transportApplied" && data.id === 0) {
           this.position = { ...data, playing: false };
           this.pauseReceipt?.(this.position);
+        } else if (data?.type === "performanceCaptured") {
+          if(!(data.data instanceof Float64Array)||data.data.length%8||!Number.isFinite(data.firstFrame)){
+            this.onError(Error("Malformed Studio performance trace"));return;
+          }
+          if(!this.engine.isRecording())return;
+          const byIndex=new Map<number,string>();
+          for(const [id,index] of next.liveIndices)byIndex.set(index,id);
+          const batch=[];
+          for(let i=0;i<data.data.length;i+=8){
+            const [index,tick,cycle,offset,status,a,b,arp]=data.data.subarray(i,i+8);
+            const trackId=byIndex.get(index);
+            if(trackId===undefined||![tick,cycle,offset,status,a,b,arp].every(Number.isFinite)){
+              this.onError(Error("Invalid Studio performance trace"));return;
+            }
+            batch.push({trackId,tick,cycle,frame:data.firstFrame+offset,status,a,b,arp:arp===1});
+          }
+          // Native rendering visits tracks in track order. Sort by the actual
+          // sample so loop seams and cross-track input are committed in order.
+          batch.sort((a,b)=>a.frame-b.frame);
+          this.engine.captureSharedPerformance(batch,this.context.sampleRate);
         } else if (data?.type === "midiApplied") {
           const receipt = this.receipts.get(data.id);
           this.receipts.delete(data.id);

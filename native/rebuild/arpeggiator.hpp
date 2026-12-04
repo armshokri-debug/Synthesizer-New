@@ -66,17 +66,7 @@ class Arpeggiator {
     if(count_==held_.size()) return;
     held_[count_++]={note,vel,true};
     if(!running_) {
-      running_=true; pos_=-1; dir_=1; step_=0;
-      nextBase_=double(frame)+.02*rate_;
-      if(hostSynced_ && frame>=hostFrame_) {
-        const double beat=division();
-        const double now=hostPpq_+double(frame-hostFrame_)*bpm_/(60*rate_);
-        const double grid=std::ceil(now/beat-1e-9);
-        if(std::isfinite(grid) && grid>=0 && grid<1e12) {
-          nextBase_=double(frame)+std::max(0.,(grid*beat-now)*60*rate_/bpm_);
-          step_=static_cast<uint64_t>(grid);
-        }
-      }
+      beginPhrase(frame);
     }
   }
   void noteOff(int note) noexcept {
@@ -88,6 +78,13 @@ class Arpeggiator {
   template<class Off> void clear(Off off,uint64_t frame=0) noexcept {
     for(auto& v:voices_) if(v.id) {off(v.id);if(observer_)observer_(context_,frame,v.note,0,false);}
     reset();
+  }
+  // A loop/start boundary resets generated gates, not the held chord.
+  template<class Off> void restartAt(double ppq,uint64_t frame,Off off) noexcept {
+    for(auto& v:voices_)if(v.id){off(v.id);v={};}
+    hostPosition(ppq,true,frame);
+    running_=false;
+    if(count_)beginPhrase(frame);
   }
   // First sample offset with any scheduled event, or the end of this span.
   uint64_t nextEvent(uint64_t frame,uint64_t end) const noexcept {
@@ -141,6 +138,19 @@ class Arpeggiator {
   uint64_t step_=0,hostFrame_=0; uint32_t random_=0x39a7d27b;
   int division_=6,eucDivision_=6,octaves_=1,pos_=-1,dir_=1;
   Mode mode_=Mode::Up; bool enabled_=false,latch_=false,running_=false,hostSynced_=false;
+  void beginPhrase(uint64_t frame) noexcept {
+      running_=true; pos_=-1; dir_=1; step_=0;
+      nextBase_=double(frame)+.02*rate_;
+      if(hostSynced_ && frame>=hostFrame_) {
+        const double beat=division();
+        const double now=hostPpq_+double(frame-hostFrame_)*bpm_/(60*rate_);
+        const double grid=std::ceil(now/beat-1e-9);
+        if(std::isfinite(grid) && grid>=0 && grid<1e12) {
+          nextBase_=double(frame)+std::max(0.,(grid*beat-now)*60*rate_/bpm_);
+          step_=static_cast<uint64_t>(grid);
+        }
+      }
+  }
   double division() const noexcept {constexpr double d[]={4,2,1,.5,1./3,.25,1./6,.125};return d[(mode_==Mode::Euclid?eucDivision_:division_)-1];}
   uint64_t eventFrame() const noexcept {return static_cast<uint64_t>(std::llround(nextBase_+(step_%2?swing_*60*rate_/bpm_*division():0)));}
   bool anyVoice() const noexcept {for(const auto& v:voices_)if(v.id)return true;return false;}

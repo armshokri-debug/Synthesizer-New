@@ -118,6 +118,8 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     } else if (message?.type === 'transport'||message?.type==='retire') {
       if(this.pagePort&&message.freezePages)this.requestPageJob(message);
       else this.queueTransport(message);
+    } else if (message?.type === 'capture') {
+      if(!this.engine.setCapture(message.enabled===true))return this.error('Invalid Studio capture state');
     } else if (message?.type === 'panic') {
       this.head = this.tail;
       this.panic = true;
@@ -281,6 +283,13 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     }
     if (!this.engine.renderClocked(left, right, start, count, this.panic, this.monitor)) return false;
     this.panic = false;
+    const captured=this.engine.captureCount();
+    if(captured){
+      // Send only nonempty, bounded batches; timestamps are relative to this
+      // actual audio span, not a main-thread timer or a guessed note grid.
+      const data=this.engine.captureData.slice(0,captured*8);
+      this.port.postMessage({type:'performanceCaptured',firstFrame,data},[data.buffer]);
+    }
     for (let i = startEvent; i !== this.head; i = (i + 1) % queueSize) {
       if (this.ids[i] >= 0) this.port.postMessage({type:'midiApplied', id:this.ids[i],
         frame:this.frames[i], beat:this.beats[i], cycle:this.cycles[i]});

@@ -183,6 +183,7 @@ function createRenderer(e,memory,project,pageChannels) {
     typeof t.mute==='boolean'&&typeof t.solo==='boolean';
   const ids=project.tracks.map(t=>t.trackId);
   const l=new Float32Array(memory,e.sy1_web_left(),256), r=new Float32Array(memory,e.sy1_web_right(),256);
+  const captureData=new Float64Array(memory,e.sy1_web_capture_data(),4096*8);
   let focus=project.focusedTrackIndex;
   const liveChannels=new Uint8Array(17),liveTracks=new Uint8Array(ids.length);
   for(let i=0;i<ids.length;i++){const t=project.tracks[i];if(!t.frozen){liveTracks[i]=1;liveChannels[t.midiChannel]=1;}}
@@ -253,6 +254,9 @@ function createRenderer(e,memory,project,pageChannels) {
     },
     applyParameter(p){return !!e.sy1_web_set_parameter(p.track,p.parameter,p.value);},
     live(offset,status,a,b,ui,track=-1){return !!e.sy1_web_live_track(offset,status,a,b,+ui,track);},
+    setCapture(enabled){return !!e.sy1_web_capture_enable(+enabled);},
+    captureCount(){return e.sy1_web_capture_count();},
+    captureData,
     retime(bpm){return !!e.sy1_web_retime(bpm);},
     beatAt(offset=0){return e.sy1_web_beat_at(offset);},
     cycleAt(offset=0){return e.sy1_web_cycle_at(offset);},
