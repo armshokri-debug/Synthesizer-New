@@ -17,7 +17,7 @@ const p=fixture();
 p.queueTransport({...play,frame:90000});assert.equal(p.messages.at(-1).accepted,false);
 // Relative startup is anchored by the owner, with precise count-in length.
 p.queueTransport({...play,relativeFrames:96000+5760});
-assert.deepEqual(p.messages.at(-1),{type:'transportQueued',id:37,frame:201760,accepted:true});
+assert.deepEqual(p.messages.at(-1),{type:'transportQueued',id:37,frame:201760,queuedAtFrame:100000,accepted:true});
 assert.equal(p.transportQueue[0].frame,201760);
 // Pause is scheduled behind pending input and transport; strict explicit
 // cross-graph cutovers must still reject late frames.
@@ -26,4 +26,12 @@ q.queueTransport({type:'transport',playing:false,useCurrentBeat:true,id:0,relati
 assert.equal(q.transportQueue[0].frame,105001);
 q.queueTransport({...play,frame:99999});assert.equal(q.messages.at(-1).accepted,false);
 const r=fixture();r.queueTransport({...play,relativeFrames:-1});assert.equal(r.messages.at(-1).accepted,false);
+const fast=fixture();fast.queueTransport({...play,relativeFrames:480});
+assert.equal(fast.transportQueue[0].frame,100480);
+assert.equal(fast.messages.at(-1).queuedAtFrame,100000);
+// A parked graph performs no DSP work until its first transport is queued.
+const parked=fixture();parked.parked=true;parked.engine={render(){throw Error('parked DSP must not render');}};
+const out=[[new Float32Array(128).fill(1),new Float32Array(128).fill(1)]];
+assert.equal(parked.process([],out),true);assert.ok(out[0].every(ch=>ch.every(s=>s===0)));
+assert.equal(parked.renderedEnd,100128);
 console.log('PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering');

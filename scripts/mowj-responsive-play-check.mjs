@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {CdpClient,sleep,waitForCdp} from './studio-cdp.mjs';
+const dir=await mkdtemp(join(tmpdir(),'mowj-responsive-')),port=19333;
+const chrome=spawn(process.env.SY1_CHROME_BIN??'chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required','--user-data-dir='+dir,'--remote-debugging-port='+port,'about:blank'],{stdio:'ignore'});
+const exited=once(chrome,'exit');let cdp;
+try{
+ cdp=new CdpClient(await waitForCdp(port));await cdp.connect();await cdp.send('Page.enable');
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width:1194,height:834,deviceScaleFactor:1,mobile:false});
+ await cdp.send('Page.navigate',{url:'http://127.0.0.1:4178/?studio=1'});
+ for(let i=0;i<200&&!await cdp.evaluate('!!window.SY1_STUDIO');i++)await sleep(50);
+ await cdp.evaluate(`(async()=>{
+   await SY1_STUDIO.ready;SY1_STUDIO.open();const e=SY1_STUDIO.engine;
+   window.faults=[];window.addEventListener('sy1-studio-take-error',ev=>faults.push(ev.detail));
+   const p=e.exportProject(),first=p.tracks[0];
+   await e.loadProject({...p,bars:8,tracks:[{...first,id:'edit',regions:undefined,events:[{type:'noteOn',tick:120,midi:60,velocity:.75},{type:'noteOff',tick:600,midi:60}]}],focusedTrackId:'edit'});
+   e.setTrackMachine('edit','tabriz');e.regions.clearSelection();
+   document.querySelector('[data-st-action="mowj-edit-midi"]').click();
+ })()`);
+ await sleep(200);
+ const geom=await cdp.evaluate(`(()=>{
+   const note=document.querySelector('#st-pr-notes [data-pr-note-idx]');
+   note.scrollIntoView({block:'center',inline:'nearest'});
+   const b=note.getBoundingClientRect(),root=document.querySelector('#st-piano-roll');
+   const x=b.right-2,y=b.top+b.height/2,dx=Number(root.dataset.prWidth)/Number(root.dataset.prTotalTicks)*960;
+   return {x,y,dx,hit:!!document.elementFromPoint(x,y)?.closest('[data-pr-note-idx]'),source:b.toJSON()};
+ })()`);
+ assert.ok(geom.hit,JSON.stringify(geom));
+ const mouse=(type,x,y,buttons,modifiers=1)=>cdp.send('Input.dispatchMouseEvent',{type,x,y,button:type==='mouseMoved'?'none':'left',buttons,modifiers,clickCount:1});
+ await mouse('mouseMoved',geom.x,geom.y,0);
+ await mouse('mousePressed',geom.x,geom.y,1);
+ await mouse('mouseMoved',geom.x+geom.dx,geom.y,1);
+ await sleep(150);
+ // A normal engine state notification while the pointer is held must not
+ // replace the note grid or erase the preview.
+ await cdp.evaluate('SY1_STUDIO.engine.setTrackVolume("edit",.83)');
+ await sleep(250);
+ const visual=await cdp.evaluate(`(()=>{
+   const g=document.querySelector('#st-pr-notes .st-edit-ghost.is-copy'),n=document.querySelector('#st-pr-notes [data-pr-note-idx]');
+   if(!g)return {missing:true,notes:document.querySelectorAll('#st-pr-notes [data-pr-note-idx]').length,faults};
+   const b=g.getBoundingClientRect(),s=getComputedStyle(g),old=n.getBoundingClientRect();
+   return {box:b.toJSON(),original:old.toJSON(),background:s.backgroundColor,outline:s.outlineStyle,
+     opacity:s.opacity,display:s.display,visibility:s.visibility,notes:SY1_STUDIO.engine.regions.wholeTrackNotes('edit'),faults};
+ })()`);
+ assert.ok(!visual.missing&&visual.box.width>1&&visual.box.height>1,JSON.stringify(visual));
+ assert.equal(visual.outline,'dashed');assert.equal(visual.opacity,'1');assert.equal(visual.notes.length,1);
+ assert.ok(Math.abs(visual.box.left-visual.original.left-geom.dx)<3,JSON.stringify(visual));
+ if(process.env.RUNNER_TEMP){const shot=await cdp.send('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.RUNNER_TEMP,'mowj-piano-ghost.png'),Buffer.from(shot.data,'base64'));}
+ await mouse('mouseReleased',geom.x+geom.dx,geom.y,0);
+ await sleep(150);
+ const notes=await cdp.evaluate("SY1_STUDIO.engine.regions.wholeTrackNotes('edit')");
+ assert.deepEqual(notes.map(n=>[n.startTick,n.endTick]),[[120,600],[1080,1560]]);
+ console.log('PASS real pointer Option-copy ghost survives held drag and state render',JSON.stringify(visual));
+ const evidence=await cdp.evaluate(`(async()=>{
+   const e=SY1_STUDIO.engine,wait=async(fn,label)=>{for(let i=0;i<500;i++){if(faults.length)throw Error(label+JSON.stringify(faults));if(fn())return;await new Promise(r=>setTimeout(r,10));}throw Error('timeout '+label);};
+   await e.stop();const p=e.exportProject(),first=p.tracks[0];
+   await e.loadProject({...p,bars:8,tracks:[{...first,regions:undefined,events:[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:1920,midi:60}]}]});
+   e.setRecordingSettings({countIn:false,metronome:false});e.setLoopEnabled(false);e.seekToTick(0);
+   const play=async(label)=>{
+     const start=performance.now();
+     document.querySelector('[data-st-action="play"]').click();
+     await wait(()=>e.getSharedStartDiagnostics()?.appliedMs!==null&&e.getSharedStartDiagnostics()?.appliedMs!==undefined,label+' applied');
+     const observedMs=performance.now()-start,diag={...e.getSharedStartDiagnostics()};
+     await wait(()=>e.getSharedAudioDiagnostics()?.outputPeak>.00001,label+' PCM');
+     const peak=e.getSharedAudioDiagnostics().outputPeak;
+     await e.stop();return {...diag,observedMs,peak};
+   };
+   // Immediate Play after editing exercises cold preparation; idle preparation
+   // then provides a single parked, exact graph for repeat Play.
+   const cold=await play('cold'),warm=[];
+   for(let i=0;i<3;i++){
+     await wait(()=>e.isSharedStandbyReady(),'standby '+i);
+     const result=await play('warm '+i);
+     if(!result.warm||Math.abs(result.leadMs-10)>1||result.appliedMs>150)
+       throw Error('warm startup '+JSON.stringify(result));
+     warm.push(result);
+   }
+   // A changed patch cannot reuse a stale prepared graph.
+   await wait(()=>e.isSharedStandbyReady(),'standby before edit');
+   const t=e.getTracks()[0];e.setTrackVolume(t.id,.31);
+   const changed=await play('edited');
+   if(changed.warm)throw Error('stale standby reused');
+   return {cold,warm,changed,faults};
+ })()`);
+ console.log('PASS normal Play startup render acknowledgement and nonzero PCM',JSON.stringify(evidence));
+}finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}

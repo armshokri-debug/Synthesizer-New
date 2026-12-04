@@ -93,7 +93,8 @@ export class SharedStudioTransport {
       // The acknowledgement becomes the only count-in / MIDI / WAV anchor.
       const queued = await this.controlReceipt({
         ...prepared, confirmQueue:true,
-        relativeFrames:Math.max(128,Math.ceil((delaySeconds+(this.engine.isRecording()||this.engine.getRecordingSettings().metronome||delaySeconds>0?.12:.010))*this.context.sampleRate)),
+        relativeFrames:Math.max(128,Math.ceil((delaySeconds+
+          (this.engine.isRecording()||this.engine.getRecordingSettings().metronome||delaySeconds>0 ? .12 : .010))*this.context.sampleRate)),
         notBeforeFrame:this.cutoverFrame
       },"transportQueued");
       if(this.disposed||this.isPausing||graph!==this.graph||revision!==this.transportRevision)return null;
@@ -289,7 +290,10 @@ export class SharedStudioTransport {
   }
 
   private signature(project:PlaybackProject,tick:number):string{
-    return JSON.stringify([tick,this.controlKey(),project]);
+    // exportProject includes a fresh wall-clock save timestamp each time.
+    // Compare all other prepared content, including mixer and routing.
+    const {savedAt: _savedAt,...editableProject}=project.editableProject;
+    return JSON.stringify([tick,this.controlKey(),{...project,editableProject}]);
   }
   matchesPrepared(project:PlaybackProject,tick:number):boolean{
     return !this.disposed&&!!this.graph&&this.preparedSignature===this.signature(project,tick);

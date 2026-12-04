@@ -324,7 +324,7 @@ export class SY1StudioEngine {
       if(!ctx||ctx.state!=="running"||!this.active||this.playing||this.recording||this.preparingRecord||
          this.sharedTransport||this.sharedPreparing||this.sharedStopping||this.sharedDrumPreview||
          this.tracks.length>4||this.tracks.some(t=>t.freezeMode==="frozen")||this.liveDrums.size||
-         this.liveHeldTracksByMidi.size)return;
+         this.liveHeldTracksByMidi.size){this.clearSharedStandby();return;}
       let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
       try{project=this.exportSharedPlayback();}catch{return;}
       const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
@@ -334,7 +334,7 @@ export class SY1StudioEngine {
       const transport=this.makeSharedTransport(ctx),entry={transport,ready:false,context:ctx};
       this.sharedStandby=entry;
       void transport.prepareStandby(project,tick).then(()=>{
-        if(this.sharedStandby===entry)entry.ready=true;
+        if(this.sharedStandby===entry){entry.ready=true;this.scheduleSharedStandby();}
       }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
     },650);
   }
@@ -1484,6 +1484,7 @@ export class SY1StudioEngine {
     // Keep already scheduled live hits so punch-in captures those that sound
     // after the recording boundary, not just hits scheduled after Record.
     this.preparingRecord = true;
+    this.clearSharedStandby();
     const shared = this.sharedTransportActive();
     this.sharedCaptureMix = shared && !options.midiOnly;
     const patternTrackId = options.patternTrackId ?? this.drumPreview?.track.id ?? this.sharedDrumPreview?.id;
@@ -1867,6 +1868,7 @@ export class SY1StudioEngine {
     const track = this.getTrack(id);
     if (!track?.isDrumTrack()) throw new Error("Choose a drum track.");
     this.stopDrumPreview();
+    this.clearSharedStandby();
     if (this.sharedTransportActive()) {
       this.allNotesOff();
       unlockAudio();
