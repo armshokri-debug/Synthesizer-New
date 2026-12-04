@@ -18,13 +18,13 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
-      CANDIDATE_SHA: 'a7516f0c78ef8bbd972bfe95cd503579de183c07'
+      CANDIDATE_SHA: 'a4c064e2e1e8a9b2308641dee88cb8cc3079db68'
     steps:
       - name: Restore the previously verified composite Pages artifact
         shell: bash
         run: |
           set -euo pipefail
-          gh run download 47312658468 --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/verified"
+          gh run download 47318407818 --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/verified"
           test -s "$RUNNER_TEMP/verified/artifact.tar"
           mkdir "$RUNNER_TEMP/site"
           tar -xf "$RUNNER_TEMP/verified/artifact.tar" -C "$RUNNER_TEMP/site"
@@ -49,7 +49,7 @@ jobs:
       - name: Verify exact public iPad preview and WASM
         shell: bash
         env:
-          CANDIDATE_SHA: 'a7516f0c78ef8bbd972bfe95cd503579de183c07'
+          CANDIDATE_SHA: 'a4c064e2e1e8a9b2308641dee88cb8cc3079db68'
         run: |
           set -euo pipefail
           url='https://armshokri-debug.github.io/Synthesizer-New/ipad'
