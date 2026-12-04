@@ -1561,7 +1561,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       }
 
       noteDrag = {
-        mode: state.velMode ? "velocity" : resizeEl ? "resize" : "move",
+        mode: e.altKey ? "move" : state.velMode ? "velocity" : resizeEl ? "resize" : "move",
         index: idx,
         pointerId: e.pointerId,
         startClientX: e.clientX,
@@ -1589,7 +1589,10 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       syncSelectionDOM(origSpans);
       // Keep capture on the stable editor host rather than a note DOM node.
       try { container.setPointerCapture(e.pointerId); } catch (err) {}
-      if (!resizeEl) previewNote(origSpans[idx].midi, origSpans[idx].velocity, 160);
+      // Option-copy is an edit preview, not a second live performance.
+      // Defer audition until movement changes pitch; avoid mounting an audio
+      // engine on the very first pointerdown of a copy gesture.
+      if (!resizeEl&&!e.altKey) previewNote(origSpans[idx].midi, origSpans[idx].velocity, 160);
       return;
     }
 
@@ -1657,7 +1660,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         }
       }
     }
-  });
+  },true);
 
   const updateVelocityFromLanePointer = (clientY: number) => {
     if (!velDrag) return;
@@ -1675,7 +1678,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     syncVelocityDOM(velDrag.workingSpans, velDrag.selectedSet);
   };
 
-  container.addEventListener("pointermove", (e) => {
+  window.addEventListener("pointermove", (e) => {
     if (e.pointerType === "touch" && activeTouchPointers.has(e.pointerId)) {
       activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pinchZoom && activeTouchPointers.size >= 2) {
@@ -1816,7 +1819,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         }
       }
     }
-  });
+  },{capture:true,passive:false});
 
   const endPointerOps = (e?: PointerEvent) => {
     if (e && e.pointerType === "touch") {
@@ -1872,7 +1875,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       noteDrag = null;noteGestureActive=false;
       drag.el.classList.remove("is-dragging");
       clearNoteGhosts(drag);
-      if (!e || e.type === "pointercancel") { requestRender(); return; }
+      if (!e || e.type !== "pointerup") { requestRender(); return; }
 
       if (drag.mode === "velocity") {
         if (!drag.moved || drag.lastDeltaMidi === 0) {
@@ -1980,8 +1983,8 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     { passive: false }
   );
 
-  container.addEventListener("pointerup", endPointerOps);
-  container.addEventListener("pointercancel", endPointerOps);
+  window.addEventListener("pointerup", endPointerOps,true);
+  window.addEventListener("pointercancel", endPointerOps,true);
   // Capture may be lost when a render replaces the key; no live note is owned
   // by this gesture, but always clear its temporary pressed appearance.
   container.addEventListener("lostpointercapture", (e) => {

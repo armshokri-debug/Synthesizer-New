@@ -23,25 +23,37 @@ try{
  })()`);
  await sleep(200);
  const geom=await cdp.evaluate(`(()=>{
+   window.pointerTrace=[];
+   for(const type of ['pointerdown','pointermove','pointerup','pointercancel','gotpointercapture','lostpointercapture','blur','dragstart']){
+     window.addEventListener(type,e=>{
+       const t=e.target;
+       pointerTrace.push({type,id:e.pointerId,x:e.clientX,y:e.clientY,alt:e.altKey,buttons:e.buttons,target:t?.id||t?.className?.baseVal||t?.className||'',ghosts:document.querySelectorAll('.st-edit-ghost').length,invalid:!!document.querySelector('.st-invalid-drop')});
+     },true);
+   }
    const note=document.querySelector('#st-pr-notes [data-pr-note-idx]');
    note.scrollIntoView({block:'center',inline:'nearest'});
    const b=note.getBoundingClientRect(),root=document.querySelector('#st-piano-roll');
    const x=b.right-2,y=b.top+b.height/2,dx=Number(root.dataset.prWidth)/Number(root.dataset.prTotalTicks)*960;
-   return {x,y,dx,hit:!!document.elementFromPoint(x,y)?.closest('[data-pr-note-idx]'),source:b.toJSON()};
+   const sc=document.querySelector('#st-pr-scroll').getBoundingClientRect(),grid=document.querySelector('#st-pr-grid').getBoundingClientRect();
+   return {x,y,dx,hit:!!document.elementFromPoint(x,y)?.closest('[data-pr-note-idx]'),source:b.toJSON(),scroll:sc.toJSON(),grid:grid.toJSON(),viewport:[innerWidth,innerHeight]};
  })()`);
  assert.ok(geom.hit,JSON.stringify(geom));
  const mouse=(type,x,y,buttons,modifiers=1)=>cdp.send('Input.dispatchMouseEvent',{type,x,y,button:type==='mouseMoved'?'none':'left',buttons,modifiers,clickCount:1});
+ assert.ok(geom.x+geom.dx<Math.min(geom.scroll.right,geom.grid.right,geom.viewport[0])&&geom.y>=Math.max(geom.scroll.top,geom.grid.top)&&geom.y<Math.min(geom.scroll.bottom,geom.grid.bottom),JSON.stringify(geom));
+ await cdp.send('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Alt',code:'AltLeft',windowsVirtualKeyCode:18,modifiers:1});
  await mouse('mouseMoved',geom.x,geom.y,0);
  await mouse('mousePressed',geom.x,geom.y,1);
- await mouse('mouseMoved',geom.x+geom.dx,geom.y,1);
+ for(let i=1;i<=8;i++){await mouse('mouseMoved',geom.x+geom.dx*i/8,geom.y,1);await sleep(12);}
  await sleep(150);
+ const pre=await cdp.evaluate("({ghosts:document.querySelectorAll('#st-pr-notes .st-edit-ghost.is-copy').length,trace:pointerTrace})");
+ console.log('pointer preview before notification',JSON.stringify({geom,pre}));
  // A normal engine state notification while the pointer is held must not
  // replace the note grid or erase the preview.
  await cdp.evaluate('SY1_STUDIO.engine.setTrackVolume("edit",.83)');
  await sleep(250);
  const visual=await cdp.evaluate(`(()=>{
    const g=document.querySelector('#st-pr-notes .st-edit-ghost.is-copy'),n=document.querySelector('#st-pr-notes [data-pr-note-idx]');
-   if(!g)return {missing:true,notes:document.querySelectorAll('#st-pr-notes [data-pr-note-idx]').length,faults};
+   if(!g)return {missing:true,notes:document.querySelectorAll('#st-pr-notes [data-pr-note-idx]').length,faults,trace:pointerTrace};
    const b=g.getBoundingClientRect(),s=getComputedStyle(g),old=n.getBoundingClientRect();
    return {box:b.toJSON(),original:old.toJSON(),background:s.backgroundColor,outline:s.outlineStyle,
      opacity:s.opacity,display:s.display,visibility:s.visibility,notes:SY1_STUDIO.engine.regions.wholeTrackNotes('edit'),faults};
@@ -51,6 +63,7 @@ try{
  assert.ok(Math.abs(visual.box.left-visual.original.left-geom.dx)<3,JSON.stringify(visual));
  if(process.env.RUNNER_TEMP){const shot=await cdp.send('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.RUNNER_TEMP,'mowj-piano-ghost.png'),Buffer.from(shot.data,'base64'));}
  await mouse('mouseReleased',geom.x+geom.dx,geom.y,0);
+ await cdp.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Alt',code:'AltLeft',windowsVirtualKeyCode:18,modifiers:0});
  await sleep(150);
  const notes=await cdp.evaluate("SY1_STUDIO.engine.regions.wholeTrackNotes('edit')");
  assert.deepEqual(notes.map(n=>[n.startTick,n.endTick]),[[120,600],[1080,1560]]);

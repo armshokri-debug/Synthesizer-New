@@ -5,6 +5,10 @@ on:
     paths:
       - 'src/ui/studio*'
       - 'scripts/mowj-edit-gestures-check.mjs'
+      - 'scripts/mowj-responsive-play-check.mjs'
+      - 'src/studio/shared-studio-transport.ts'
+      - 'src/studio/studio-engine.ts'
+      - 'src/engine/shared/**'
       - '.github/workflows/mowj-edit-ui.yml'
 permissions:
   contents: read
@@ -24,16 +28,17 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - name: Verify unchanged audio source and restore approved WASM
+      - name: Verify unchanged native DSP and restore approved WASM
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git diff --exit-code c818acd208e97247974b28f60a71285b4df57912 HEAD -- native src/engine src/dsp
-          gh run download 47298626272 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/audio"
-          test "$(cat "$RUNNER_TEMP/audio/source-commit.txt")" = c818acd208e97247974b28f60a71285b4df57912
+          git diff --exit-code e2d4b808d84eee34622de6e522bf73ac731d8e48 HEAD -- native src/dsp
+          gh run download 47307002720 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/audio"
+          test "$(cat "$RUNNER_TEMP/audio/source-commit.txt")" = e2d4b808d84eee34622de6e522bf73ac731d8e48
           mkdir -p public/shared-studio
           cp -a "$RUNNER_TEMP/audio/shared-studio/." public/shared-studio/
+          cp src/engine/shared/*.mjs public/shared-studio/
       - name: Build and test editing gestures
         run: |
           set -euo pipefail
@@ -45,3 +50,4 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsSL http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
           node scripts/mowj-edit-gestures-check.mjs
+          node scripts/mowj-responsive-play-check.mjs

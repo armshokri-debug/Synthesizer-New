@@ -1309,6 +1309,7 @@ let studioRenderRevision = 0;
 export function renderStudioPanel(): void {
   const container = document.getElementById("sy1-studio");
   if(!container||!studioEngine.isActive())return;
+  if(isPianoRollNoteGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
   if(container.hidden)return;
   studioRenderRevision++;
