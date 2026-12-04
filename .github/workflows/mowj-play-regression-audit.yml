@@ -1,0 +1,94 @@
+name: Compare exact iPad Play releases without autoplay bypass
+on:
+  push:
+    branches: [audit/play-regression-2026-12-04]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  real-gesture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [webkit, chromium]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore and verify both exact built releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/compare/baseline/ipad" "$RUNNER_TEMP/compare/regression/ipad"
+          gh run download 47318407818 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/compare/baseline/ipad"
+          gh run download 47323636791 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/compare/regression/ipad"
+          test "$(cat "$RUNNER_TEMP/compare/baseline/ipad/source-commit.txt")" = a4c064e2e1e8a9b2308641dee88cb8cc3079db68
+          test "$(cat "$RUNNER_TEMP/compare/regression/ipad/source-commit.txt")" = cccae80ed45e784b1de6a07c7ba8dfc977664495
+      - name: Install pinned browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps ${{ matrix.browser }}
+      - name: Trusted Play taps, actual PCM and transport clock on both artifacts
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4179 --bind 127.0.0.1 --directory "$RUNNER_TEMP/compare/baseline" > "$RUNNER_TEMP/baseline.log" 2>&1 &
+          a=$!
+          python3 -m http.server 4180 --bind 127.0.0.1 --directory "$RUNNER_TEMP/compare/regression" > "$RUNNER_TEMP/regression.log" 2>&1 &
+          b=$!
+          trap 'kill "$a" "$b" 2>/dev/null || true' EXIT
+          for port in 4179 4180; do
+            for i in $(seq 1 30); do curl -fsS "http://127.0.0.1:$port/ipad/source-commit.txt" && break; sleep 1; done
+          done
+          cat > "$RUNNER_TEMP/compare-play.cjs" <<'JS'
+          const assert=require('node:assert/strict');
+          const {webkit,chromium,devices}=require(process.env.PW_ROOT);
+          const engine=process.env.BROWSER==='webkit'?webkit:chromium;
+          (async()=>{
+            const browser=await engine.launch({headless:true});
+            const results=[];
+            try{
+              for(const [label,url] of [['baseline','http://127.0.0.1:4179/ipad'],['regression','http://127.0.0.1:4180/ipad'],['live-rollback','https://armshokri-debug.github.io/Synthesizer-New/ipad']]){
+                const ctx=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834}});
+                const page=await ctx.newPage();
+                const errors=[];page.on('pageerror',e=>errors.push(e.message));
+                page.on('requestfailed',r=>console.log(label,'REQUEST FAILED',r.url(),r.failure()));
+                try{
+                  const rev=(await (await ctx.request.get(url+'/source-commit.txt?audit=play')).text()).trim();
+                  assert.equal(rev,label==='regression'?'cccae80ed45e784b1de6a07c7ba8dfc977664495':'a4c064e2e1e8a9b2308641dee88cb8cc3079db68');
+                  await page.addInitScript(()=>{
+                    window.auditContexts=[];window.auditFaults=[];window.auditTaps=[];
+                    const Original=window.AudioContext||window.webkitAudioContext;
+                    if(Original){const observed=new Proxy(Original,{construct(t,a,n){const c=Reflect.construct(t,a,n);auditContexts.push(c);return c;}});if(window.AudioContext)window.AudioContext=observed;else window.webkitAudioContext=observed;}
+                    window.addEventListener('sy1-studio-take-error',e=>auditFaults.push(String(e.detail)));
+                    window.addEventListener('unhandledrejection',e=>auditFaults.push(String(e.reason)));
+                    document.addEventListener('pointerup',e=>{if(e.target.closest?.('#st-play-btn'))auditTaps.push({trusted:e.isTrusted,time:performance.now(),activation:navigator.userActivation?.isActive});},true);
+                  });
+                  await page.goto(url+'/?studio=1');await page.waitForFunction(()=>!!window.SY1_STUDIO);
+                  await page.evaluate(async()=>{await SY1_STUDIO.ready;SY1_STUDIO.open();const e=SY1_STUDIO.engine,p=e.exportProject(),first=p.tracks[0];await e.loadProject({...p,bars:8,tracks:[{...first,id:'audit-play',regions:undefined,events:[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:7680,midi:60}]}],focusedTrackId:'audit-play'});e.setTrackMachine('audit-play','tabriz');e.setLoopEnabled(false);e.setRecordingSettings({countIn:false,metronome:false});e.seekToTick(0);});
+                  const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,status:document.querySelector('#st-status')?.textContent};});
+                  const samples=[];
+                  for(let i=0;i<3;i++){
+                    const button=page.locator('#st-play-btn:visible').first();
+                    await button.tap({timeout:5000});
+                    await page.waitForFunction(()=>{const e=SY1_STUDIO.engine;return e.isPlaying()&&e.getSharedStartDiagnostics()?.firstPcmMs!=null&&e.getSharedAudioDiagnostics()?.outputPeak>0&&e.getTransportSnapshot().currentTick>0;},{},{timeout:12000});
+                    const s=await status();samples.push(s);assert.ok(s.taps.at(-1)?.trusted);assert.deepEqual(s.faults,[]);assert.equal(s.contexts.length,1);assert.ok(s.start.firstPcmMs>=0);
+                    if(i<2){await page.evaluate(()=>SY1_STUDIO.engine.stop());await page.waitForFunction(()=>!SY1_STUDIO.engine.isPlaying());}
+                  }
+                  assert.deepEqual(errors,[]);results.push({label,rev,ok:true,samples});
+                }catch(e){let status=null;try{status=await page.evaluate(()=>{const e=window.SY1_STUDIO?.engine;return {playing:e?.isPlaying(),start:e?.getSharedStartDiagnostics(),audio:e?.getSharedAudioDiagnostics(),contexts:window.auditContexts?.map(c=>({state:c.state,time:c.currentTime})),faults:window.auditFaults,taps:window.auditTaps,status:document.querySelector('#st-status')?.textContent};});}catch{}results.push({label,ok:false,error:String(e),status,errors});}
+                finally{await ctx.close();}
+              }
+              for(const result of results)console.log('PLAY_COMPARISON',JSON.stringify(result));
+              assert.ok(results.every(r=>r.ok),'One or more exact releases failed trusted-gesture PCM acceptance');
+            }finally{await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
+          node "$RUNNER_TEMP/compare-play.cjs"
