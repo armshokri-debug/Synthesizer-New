@@ -13,8 +13,9 @@
     "build:studio": "vite build --mode candidate",
     "test": "bun test --preload ./tests/vite-worklet-preload.js tests",
     "test:controls": "node native/web/studio-node-control-test.mjs && node native/web/freeze-plan-test.mjs && node scripts/mowj-transport-queue-check.mjs",
+    "test:wasm": "bash scripts/test-studio-wasm.sh",
     "test:native": "bash native/rebuild/tests/run-tests.sh",
-    "test:acceptance": "npm run lint && npm test && npm run test:controls && npm run test:native"
+    "test:acceptance": "npm run lint && npm test && npm run test:controls && npm run test:wasm && npm run test:native"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

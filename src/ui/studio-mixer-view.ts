@@ -76,7 +76,7 @@ export function fmtPan(pan: number): string {
   return pan < 0 ? `L${Math.round(-pan * 100)}` : `R${Math.round(pan * 100)}`;
 }
 
-export function midiChannelOptionsHtml(selected: number): string {
+function midiChannelOptionsHtml(selected: number): string {
   let html = `<option value="0"${selected === 0 ? " selected" : ""}>Ch All</option>`;
   for (let ch = 1; ch <= 16; ch++) {
     html += `<option value="${ch}"${selected === ch ? " selected" : ""}>Ch ${ch}</option>`;

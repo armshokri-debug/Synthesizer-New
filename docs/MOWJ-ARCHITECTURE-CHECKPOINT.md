@@ -12,3 +12,55 @@
 - JUCE 8.0.15 is an external pinned native build dependency. Review the license files from that exact upstream version and the distribution terms applicable to binaries.
 - JavaScript dependencies and resolved versions are recorded in [package-lock.json](../package-lock.json). Their individual license terms apply.
 - City artwork, UI artwork, and factory content need a per-asset provenance and distribution-rights review. The inventory does not establish ownership or grant distribution rights.
+
+## Rendering paths and qualification
+
+| Path | Current ownership and resource lifecycle | Qualification boundary |
+| --- | --- | --- |
+| Web Studio candidate | The C++ Studio ABI owns playback frames and C++ DSP. Non-realtime workers qualify live capacity and render frozen tracks. The isolated backend prepares WASM memory on a Worker and attaches it in the AudioWorklet. The compatible backend uses private WASM memory in the Worklet. | Worklet and shared-WASM fixture tests cover compatible live score and mixer edits. Continuous PCM through arbitrary instrument/topology changes, private-memory startup budgets, and physical iPad latency remain open. |
+| Web individual instruments and legacy Studio audition | The TypeScript/Web Audio engines still implement audition, the original faceplates and legacy playback/export routes. | Six representative HQ Studio/standalone patches have exact internal parity. This coverage does not replace per-preset and per-engine parity between TypeScript/Web Audio and C++. Preserve these engines pending that coverage. |
+| Native JUCE VST3 | The prepared C++ core handles product and Studio rendering. The control bundle handles state projection. The host retains `Sy1x`, `SY1STATE1` and the existing parameter mapping. | Linux host/bridge and scoped-allocation evidence covers the tested paths. A JUCE/Steinberg harness and physical Ableton each exercise separate boundaries. |
+| Standalone validation | Native offline tests and WASM probes use the C++ core. | This validates the DSP core, rather than a standalone product/host package. |
+
+The editor refactor moves registry/preset resolution, master-bus ownership, MIDI note editing and mixer rendering into independent modules with re-exports at existing import locations. The source files for Studio orchestration and panel interactions still contain stateful coordination. The milestone does not consolidate their transport or event ownership.
+
+The WASM regression command uses the actual Studio export, all four supported block sizes at 44.1/48 kHz, direct and looped PCM comparisons, compatible edits, and prepared playback for 100 editable tracks. The project fixture includes four engine families and uses shared frozen assets where the fixture permits reuse. Full preset and hardware coverage still requires independent acceptance tests.
+
+## Measured during this milestone
+
+- Web behavior suite: 183 of 183, the same count as the prior Main baseline. Vite development candidate and production builds are separate targets in the browser gate.
+- Native code passed its functional suites. The 4,096-block six-note sustain sweep reported the following timings at 32 samples while other builds ran on the same virtual executor. The thread CPU and wall columns count separate deadline violations. This run cannot attribute the outliers to a particular DSP operation, and its functional result does not qualify the audio deadline.
+
+| Rate | Instances | CPU mean | CPU peak | CPU late | Wall late |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 44.1 kHz | 1 | 16.66 µs | 753.49 µs | 1 | 1 |
+| 44.1 kHz | 8 | 187.11 µs | 3,164.07 µs | 18 | 18 |
+| 48 kHz | 1 | 15.43 µs | 249.73 µs | 0 | 0 |
+| 48 kHz | 8 | 211.16 µs | 18,852.46 µs | 55 | 56 |
+
+A trusted tap, the first nonzero audio frame recorded by the worklet, the main-thread receipt of that frame, and the device output delay are separate measures. The browser script reports the main-thread observation separately from the worklet's startup result and the latency values reported by the AudioContext. On-device speaker/headphone timing requires loopback or external capture.
+
+## Browser startup checkpoint
+
+The candidate preloads the WebAssembly binary when the Studio view opens, before Play and without creating or resuming an AudioContext. Shared preparation siblings are preloaded only on the enabled, cross-origin-isolated path. The graph and device still require separate readiness. The public iPad source marker returned the original checkpoint during this milestone.
+
+One paired Chromium laboratory run used the same project, production configuration and a 1.25 s wait after Studio setup. The earlier revision requested the binary after the trusted tap. The revised build reports one resource-timing entry for the preload, completed around 1.57 s before the tap. The local timing comparison includes browser and system variance.
+
+| Build | First Play to PCM | Repeat 1 | Repeat 2 | Browser-reported output latency |
+| --- | ---: | ---: | ---: | ---: |
+| Before preload | 201 ms | 9 ms | 5 ms | 32 ms |
+| With preload | 173 ms | 5 ms | 2 ms | 32 ms |
+
+The repeat samples are individual successful runs below 20 ms, rather than a release percentile or physical-device result. Browser-reported base latency was 10 ms in this run.
+
+## Physical acceptance runs
+
+Use the verified source marker with the exact deployed revision or plugin package checksum. Record OS, browser/host, audio device, sample rate, buffer, output route and battery/power mode. Retain the rendered WAV or loopback, browser diagnostics, and plugin/host load and dropout counters.
+
+| Bench | Perform | Acceptance to record |
+| --- | --- | --- |
+| iPad Safari and Chrome | Open from a fresh navigation, tap Play from the stopped project, then alternate Stop/Play, Pause/Play, seek and loop. Repeat with a single track, several active synths and a 100-track project. Repeat after interruption and with available isolated hosting. | Gesture to first nonzero PCM and physical output delay separately. Record distribution, capacity, memory, frame gaps, page underruns and audio artifacts during a 30-minute play/edit session. |
+| iPad editor and project | Edit parameters and automation, switch instruments, record MIDI, enter drum patterns, change mixer/effects, freeze and unfreeze. Save/reopen, then validate WAV and MIDI exports. | Original timing and sound, no lost notes, expected effect decay, and intact project and export data. |
+| Mac with Ableton | Load the identified VST3, reopen an existing set, exercise host transport and automation, then run 44.1/48 kHz at 32/64/128/256 where offered. Compare sustained and transient loads and edit the active arrangement. | Keep `Sy1x`, `SY1STATE1`, existing parameter IDs, sample-accurate automation, and the agreed CPU/deadline and audio continuity criteria. Preserve logs and measured physical I/O latency. |
+
+Use the [existing audio-engine acceptance criteria](MOWJ-AUDIO-ENGINE-ACCEPTANCE.md) for all thresholds.

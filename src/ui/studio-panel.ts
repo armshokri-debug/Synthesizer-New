@@ -1,4 +1,4 @@
-import { fmtDb, fmtPan, midiChannelOptionsHtml, renderMixerHtml } from "./studio-mixer-view";
+import { fmtDb, fmtPan, renderMixerHtml } from "./studio-mixer-view";
 import { stIcon } from "./studio-icons";
 import {cityView,cityMidiVisible,webCityUI,setCityNotice} from "./city-performance";
 import {readBushehrLevel,syncBushehrLevel} from "./drum-steps-view";

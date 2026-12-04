@@ -13,7 +13,7 @@ npm run test:acceptance
 npm run build:studio
 ```
 
-Use Node 22, Bun 1.3.3 and a C++17 compiler. The acceptance command runs the unit, web control and standalone native suites. Browser playback, visual checks, real plugin-host validation and physical-device tests have separate prerequisites and evidence.
+Use Node 22, Bun 1.3.3 and a C++17 compiler. The acceptance command runs the unit, web control, WASM PCM and standalone native suites. Browser playback, visual checks, real plugin-host validation and physical-device tests have separate prerequisites and evidence.
 
 Gemini AI Studio uses `main` and reads the checked-in assets under `public/shared-studio`. Preserve these resources as a coherent set. For the build recipe and promotion checks, see the [documentation index](docs/README.md).
 
