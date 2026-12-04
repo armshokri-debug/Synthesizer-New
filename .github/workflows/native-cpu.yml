@@ -1,7 +1,7 @@
 name: Build CPU optimized Mac VST3
 on:
   push:
-    branches: [main]
+    branches: [main, dev/mowj-architecture]
     paths: ['native/**', 'plugin/**', '.github/workflows/native-cpu.yml']
   workflow_dispatch:
 permissions:
