@@ -1,0 +1,38 @@
+name: MOWJ ARP and preserved feature WebKit acceptance
+on:
+  push:
+    branches: [audit/arp-webkit-render-clock]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47298626272 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/candidate"
+          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = 'c818acd208e97247974b28f60a71285b4df57912'
+      - name: Install supported WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Verify ARP, focus continuity and drum recording
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:4178/source-commit.txt && break; sleep 1; done
+          node scripts/mowj-focus-webkit-check.mjs
+          node scripts/mowj-drum-webkit-check.mjs
+          node scripts/mowj-arp-webkit-check.mjs
