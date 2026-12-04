@@ -25,7 +25,7 @@ import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport } from "./shared-studio-transport";
-import { preloadStudioWasm } from "./studio-web-resources";
+import { prepareStudioModules } from "../engine/shared/studio-node.mjs";
 import { MAX_WEB_LIVE } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
 import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
@@ -654,7 +654,13 @@ export class SY1StudioEngine {
       this.playing=false;this.recording=false;this.notify();return;
     }
     if (on) {
-      if (this.sharedTransportActive()) preloadStudioWasm();
+      if (this.sharedTransportActive()) {
+        // Compilation does not need an audio gesture. Play reuses this
+        // promise, and a failed prefetch is retried by the normal loader.
+        void prepareStudioModules("./shared-studio/", {
+          sharedPreparation: import.meta.env?.VITE_MOWJ_SHARED_PREPARATION === "1"
+        }).catch(() => {});
+      }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
       if (this.hasRestoredBpmPending && !this.isolatedTempo) {
         this.hasRestoredBpmPending = false;

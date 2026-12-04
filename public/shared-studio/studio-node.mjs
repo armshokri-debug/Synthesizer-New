@@ -50,6 +50,15 @@ async function loadSharedModules(base){
     throw Error('Studio shared module revisions do not match');
   return modules;
 }
+/** Fetch and compile the renderer without constructing an AudioContext or graph. */
+export async function prepareStudioModules(base='./shared-studio/', {sharedPreparation=false}={}) {
+  base=sharedStudioBase(base);
+  if (sharedPreparation && globalThis.crossOriginIsolated===true && typeof SharedArrayBuffer==='function') {
+    await Promise.all([loadModule(base),loadSharedModules(base)]);
+    return;
+  }
+  await loadModule(base);
+}
 async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');

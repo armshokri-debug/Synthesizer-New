@@ -42,16 +42,18 @@ A trusted tap, the first nonzero audio frame recorded by the worklet, the main-t
 
 ## Browser startup checkpoint
 
-The candidate preloads the WebAssembly binary when the Studio view opens, before Play and without creating or resuming an AudioContext. Shared preparation siblings are preloaded only on the enabled, cross-origin-isolated path. The graph and device still require separate readiness. The public iPad source marker returned the original checkpoint during this milestone.
+Opening Studio starts fetching and compiling the renderer with the same cached promise used by Play. This needs no AudioContext. The shared-memory siblings are compiled only when shared preparation is enabled and the page is cross-origin isolated. A rejected fetch is removed from the cache so Play can retry. The qualified WASM bytes are unchanged. The JavaScript adapter is verified against its source and checked into the Gemini resource set.
 
-One paired Chromium laboratory run used the same project, production configuration and a 1.25 s wait after Studio setup. The earlier revision requested the binary after the trusted tap. The revised build reports one resource-timing entry for the preload, completed around 1.57 s before the tap. The local timing comparison includes browser and system variance.
+A paired laboratory run used the same project, production configuration and a 1.25 s wait after Studio setup. Each revised build recorded one WASM request, completed before the tap. The earlier build requested WASM after the tap. The graph and device still require separate readiness. These samples include system and browser variability.
 
-| Build | First Play to PCM | Repeat 1 | Repeat 2 | Browser-reported output latency |
-| --- | ---: | ---: | ---: | ---: |
-| Before preload | 201 ms | 9 ms | 5 ms | 32 ms |
-| With preload | 173 ms | 5 ms | 2 ms | 32 ms |
+| Browser | Build | First Play to PCM | Repeat 1 | Repeat 2 | Reported output latency |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Chromium | Before | 210 ms | 7 ms | 2 ms | 32 ms |
+| Chromium | After | 149 ms | 7 ms | 11 ms | 32 ms |
+| WebKit | Before | 315 ms | 31 ms | 13 ms | 0 ms reported |
+| WebKit | After | 398 ms | 18 ms | 13 ms | 0 ms reported |
 
-The repeat samples are individual successful runs below 20 ms, rather than a release percentile or physical-device result. Browser-reported base latency was 10 ms in this run.
+The early compilation removes work from the first Play request. The paired WebKit result shows no cold-start improvement for that sample. The repeat samples do not qualify a latency percentile, and WebKit's reported zero gives no physical output-latency measurement.
 
 ## Physical acceptance runs
 
@@ -68,7 +70,10 @@ Use the [existing audio-engine acceptance criteria](MOWJ-AUDIO-ENGINE-ACCEPTANCE
 ### Additional observations
 
 - The recorded published iPad baseline (`a4c064e`) played the fixture in headless Chromium over HTTPS with trusted Play taps. PCM started at 669 ms on first Play and at 11/9 ms on repeat clicks. Browser-reported output latency was 32 ms. There were no reported frame gaps in those observation windows. This is measured against the live artifact. The paired local production builds run under different network conditions.
-- The isolated production build, served with COOP/COEP, rendered the same fixture in laboratory Chromium at 159 ms on first Play and 6/5 ms on repeat clicks. The short sample cannot qualify sustained playback or browser support breadth.
+- The same published artifact played the fixture in laboratory WebKit over HTTPS. PCM started at 3,590 ms cold and 20/16 ms on repeats. The touch input was trusted. Proxy and network conditions are part of the cold result.
+- The previous preload checkpoint's isolated production build, served with COOP/COEP, rendered the fixture at 159 ms cold and 6/5 ms on repeats in laboratory Chromium. The short sample cannot qualify sustained playback or browser support breadth.
+- Before the final resource-cache change, all nine Chrome screenshots of arrangement, note editor and mixer matched the initial Main checkpoint pixel for pixel across desktop and emulated iPad portrait and landscape. The later change concerns resource preparation and has no visual markup or styling changes.
+- The existing WebAudio preset audit exercised all 269 synth presets at both sample rates (538 cases), with no failures. This verifies the actual legacy kernels' lifecycle and finite PCM, rather than complete cross-implementation PCM parity.
 - A separate pinned-CPU Linux grid at 44.1/48 kHz, 32/64/128/256 frames and 1/4/6/8 engines exceeded the deadline in 23 of 32 cases on both clock measures. The four-engine subset exceeded it in five of eight cases. These are native synthesized load results. The cause of the outliers still requires profiling, and the measurements are independent of macOS and Ableton behavior.
 - The fixed-arithmetic control uses identical loop work per block, independent of Studio. On the same pinned CPU and 48 kHz/32-sample deadline, it reported 8/4,096 violations on each clock, with a 2.70 ms CPU peak and a 121 µs mean. This confirms that timing outliers can occur without MOWJ DSP in this executor. The native DSP deadline failures remain open.
 - The browser tab uses MOWJ STUDIO while the Studio workspace is open. The standalone instrument view restores its original title. This does not change plugin identifiers, city faceplates or project state.
