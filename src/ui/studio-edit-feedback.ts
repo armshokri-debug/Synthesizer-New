@@ -26,9 +26,10 @@ export function studioMenuPositioner(menu:HTMLElement){
   window.addEventListener("blur",close);
   document.addEventListener("sy1-view-change",close);
   document.addEventListener("scroll",event=>{
-    // Internal menu scrolling must not dismiss the menu.
+    // Restoring the arrangement's scroll position during a render also
+    // emits scroll. Keep the portal open and re-clamp its viewport position.
     if(event.target instanceof Node&&menu.contains(event.target))return;
-    close();
+    update();
   },true);
   return {open(x:number,y:number){anchor={x,y};menu.hidden=false;menu.scrollTop=0;update();},close,update};
 }

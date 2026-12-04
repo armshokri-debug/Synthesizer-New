@@ -23,12 +23,24 @@ try{
    e.regions.create('a',0);e.regions.create('a',1920);e.regions.clearSelection();await settle();
    let clip=document.querySelector('[data-region-id]');
    check(clip,'region visible');
-   const box=clip.getBoundingClientRect(),x=box.left+20,y=box.top+25;
-   clip.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:innerWidth-12,clientY:innerHeight-12}));
+   const box=clip.getBoundingClientRect();
+   // Open from a genuine point on the clip; then exercise the actual shared
+   // positioning function at the lower-right viewport edge separately.
+   clip.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:box.left+box.width/2,clientY:box.top+box.height/2}));
    await settle();
-   const menu=document.querySelector('.st-region-menu:not([hidden])');check(menu,'menu visible');
+   const menu=document.querySelector('.st-region-menu:not([hidden])');check(menu,'menu visible '+JSON.stringify({active:e.isActive(),clips:document.querySelectorAll('[data-region-id]').length,menus:[...document.querySelectorAll('.st-region-menu')].map(m=>({hidden:m.hidden,buttons:m.querySelectorAll('button').length}))}));
+   // A render/scroll restoration must not dismiss the menu.
+   document.querySelector('#st-arr-scroll').dispatchEvent(new Event('scroll'));
+   await settle();check(!menu.hidden,'menu survives scroll restoration');
    menu.querySelector('summary').click();await settle();
    const m=menu.getBoundingClientRect();
+   // Repeat near the bottom-right edge to verify expansion clamps there too.
+   const again=document.querySelector('[data-region-id]');
+   again.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:innerWidth-12,clientY:innerHeight-12}));
+   await settle();check(!menu.hidden,'edge menu visible');
+   menu.querySelector('summary').click();await settle();
+   const edge=menu.getBoundingClientRect();
+   check(edge.top>=0&&edge.left>=0&&edge.bottom<=innerHeight+1&&edge.right<=innerWidth+1,'edge menu fully visible '+JSON.stringify(edge.toJSON()));
    check(m.top>=0&&m.left>=0&&m.bottom<=innerHeight+1&&m.right<=innerWidth+1,'expanded menu inside viewport '+JSON.stringify(m.toJSON()));
    (document.activeElement??menu).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await settle();
    check(menu.hidden,'Escape closes menu');
@@ -38,6 +50,7 @@ try{
    check(e.regions.regions('a').length===3,'Cmd D duplicates region');
    e.regions.undo();await settle();
    check(e.regions.regions('a').length===2,'undo duplicate');
+   e.regions.clearSelection();await settle();
    const src=document.querySelector('[data-region-id]'),rect=src.getBoundingClientRect();
    const lane=document.querySelector('[data-st-lane][data-track-id="b"]'),dest=lane.getBoundingClientRect();
    const px=rect.left+Math.min(rect.width/2,40),py=rect.top+25,tx=px+dest.width/8,ty=dest.top+dest.height/2;

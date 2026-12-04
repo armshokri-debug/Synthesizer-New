@@ -502,7 +502,13 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   document.addEventListener("keydown", event => {
     if (!studioEngine.isActive()||container.hidden) { closeMenu(); return; }
     if(event.key==="Escape"&&box){endBox(false);event.preventDefault();return;}
-    if (event.key === "Escape" && (!menu.hidden || multiSelect)) { closeMenu(); multiSelect = false; event.preventDefault();return; }
+    if (event.key === "Escape" && (!menu.hidden || multiSelect)) {
+      closeMenu();multiSelect=false;
+      const primary=editor.selection().at(-1);
+      if(primary)Array.from(container.querySelectorAll<HTMLElement>("[data-region-id]"))
+        .find(el=>el.dataset.regionId===primary)?.focus({preventScroll:true});
+      event.preventDefault();return;
+    }
     if (!(event.target instanceof HTMLElement)) return;
     const target = event.target;
     if (target.closest("input, select, textarea, [contenteditable]")) return;
