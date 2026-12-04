@@ -320,6 +320,9 @@ export class SharedStudioTransport {
     try{await this.controlReceipt({type:"park"},"parked");}catch{return false;}
     if(this.disposed||graph!==this.graph)return false;
     this.startFrame=0;this.previousCommand=null;this.cutoverFrame=0;
+    // The parked acknowledgement follows all previous diagnostic replies.
+    // Do not expose the prior playback's peak as evidence of a new start.
+    this.diagnostics=null;
     this.preparedSignature=this.signature(project,tick);this.mixerKey="";
     return true;
   }
@@ -337,6 +340,7 @@ export class SharedStudioTransport {
     requestedAt=performance.now(),requestedEpoch=Date.now()): Promise<void> {
     this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
+    this.diagnostics=null;
     this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,
       firstPcmMs:null,firstPcmFrame:null,firstPcmReceiptMs:null,baseLatencyMs:this.context.baseLatency*1000,
       outputLatencyMs:Number.isFinite(this.context.outputLatency)?this.context.outputLatency*1000:null};
