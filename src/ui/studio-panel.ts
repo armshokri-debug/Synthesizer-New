@@ -1,3 +1,5 @@
+import { fmtDb, fmtPan, midiChannelOptionsHtml, renderMixerHtml } from "./studio-mixer-view";
+import { stIcon } from "./studio-icons";
 import {cityView,cityMidiVisible,webCityUI,setCityNotice} from "./city-performance";
 import {readBushehrLevel,syncBushehrLevel} from "./drum-steps-view";
 import { setInstrumentSessionReader } from "./instrument-session";
@@ -303,17 +305,6 @@ function fmtSavedTime(ts: number): string {
   }
 }
 
-function fmtDb(vol: number): string {
-  if (vol <= 0.001) return "-∞ dB";
-  const db = 20 * Math.log10(vol);
-  return `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`;
-}
-
-function fmtPan(pan: number): string {
-  if (Math.abs(pan) < 0.04) return "C";
-  return pan < 0 ? `L${Math.round(-pan * 100)}` : `R${Math.round(pan * 100)}`;
-}
-
 function trackColor(idx: number): string {
   return TRACK_COLORS[idx % TRACK_COLORS.length];
 }
@@ -527,14 +518,6 @@ function presetGroupsHtml(machineId: string, selectedId: string): string {
   return html;
 }
 
-function midiChannelOptionsHtml(selected: number): string {
-  let html = `<option value="0"${selected === 0 ? " selected" : ""}>Ch All</option>`;
-  for (let ch = 1; ch <= 16; ch++) {
-    html += `<option value="${ch}"${selected === ch ? " selected" : ""}>Ch ${ch}</option>`;
-  }
-  return html;
-}
-
 // ------------------------------------------------------------ Instrument Browser ----
 
 function renderInstrumentBrowserHtml(focused: SY1TrackEngine): string {
@@ -675,92 +658,7 @@ function renderTrackIconHtml(isDrum: boolean): string {
   return `<svg class="st-trk-svg" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 9.5L4 4.5l3 7 3-6 2.5 4h2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-function renderMixerHtml(tracks: readonly SY1TrackEngine[], focused: SY1TrackEngine): string {
-  const masterVol = getMasterVolume();
-  const strips = tracks
-    .map((t, idx) => {
-      const color = trackColor(idx);
-      const isFocused = t.id === focused.id;
-      const mDef = getStudioMachineDef(t.machineId);
-      const panStr = fmtPan(t.pan);
-      return `<div class="st-mix-strip${isFocused ? " is-focused" : ""}" data-mix-track="${escapeHtml(t.id)}" style="--trk-color:${color}">
-        <div class="st-mix-top">
-          <button type="button" class="st-mix-name" data-st-action="focus-track" data-track-id="${escapeHtml(t.id)}">${escapeHtml(mDef.name)}</button>
-          <span class="st-mix-sub" title="${escapeHtml(t.name)} · ${escapeHtml(t.presetName)}">${escapeHtml(t.name)}</span>
-        </div>
-        <div class="st-mix-pan">
-          <span class="st-mix-lbl" data-st-pan-lbl="${escapeHtml(t.id)}">${panStr}</span>
-          <input type="range" class="st-range" min="-1" max="1" step="0.02" value="${t.pan.toFixed(2)}" data-st-range="pan" data-track-id="${escapeHtml(t.id)}" aria-label="${escapeHtml(t.name)} mixer pan" />
-        </div>
-        <div class="st-mix-btns">
-          <button type="button" class="st-btn st-mini-btn is-mute${t.mute ? " is-active" : ""}" data-st-action="toggle-mute" data-track-id="${escapeHtml(t.id)}" aria-pressed="${t.mute}" title="Mute">M</button>
-          <button type="button" class="st-btn st-mini-btn is-solo${t.solo ? " is-active" : ""}" data-st-action="toggle-solo" data-track-id="${escapeHtml(t.id)}" aria-pressed="${t.solo}" title="Solo">S</button>
-          <button type="button" class="st-btn st-mini-btn is-rec${t.armed ? " is-active" : ""}" data-st-action="toggle-arm" data-track-id="${escapeHtml(t.id)}" aria-pressed="${t.armed}" title="Record Arm">R</button>
-        </div>
-        <div class="st-mix-fader-row">
-          <div class="st-mix-meter" aria-hidden="true">
-            <div class="st-mix-meter-fill" data-st-meter="${escapeHtml(t.id)}" style="transform:scaleY(0)"></div>
-          </div>
-          <div class="st-mix-vfader-wrap">
-            <input type="range" class="st-vrange" min="0" max="1" step="0.01" value="${t.volume.toFixed(2)}" data-st-range="volume" data-track-id="${escapeHtml(t.id)}" aria-label="${escapeHtml(t.name)} mixer fader" />
-          </div>
-        </div>
-        <div class="st-mix-db" data-st-db-lbl="${escapeHtml(t.id)}">${fmtDb(t.volume)}</div>
-        <select class="st-select st-mix-ch-sel" data-st-select="channel" data-track-id="${escapeHtml(t.id)}" aria-label="${escapeHtml(mDef.name)} MIDI input channel">${midiChannelOptionsHtml(t.midiChannel)}</select>
-      </div>`;
-    })
-    .join("");
-
-  return `
-    <div class="st-mixer" id="st-mixer">
-      <div class="st-mix-channels">${strips}</div>
-      <div class="st-mix-strip is-master">
-        <div class="st-mix-top">
-          <span class="st-mix-name">Master</span>
-          <span class="st-mix-sub" id="st-master-preclip" title="Recent pre-clip stereo sample peak">Out</span>
-        </div>
-        <div class="st-mix-fader-row">
-          <div class="st-mix-meter is-master" aria-hidden="true">
-            <div class="st-mix-meter-fill" data-st-meter="master" style="transform:scaleY(0)"></div>
-          </div>
-          <div class="st-mix-vfader-wrap">
-            <input type="range" class="st-vrange" min="0" max="1" step="0.01" value="${masterVol.toFixed(2)}" data-st-master-vol="1" aria-label="Master output volume" />
-          </div>
-        </div>
-        <div class="st-mix-db" id="st-master-db">${fmtDb(masterVol * masterVol)}</div>
-        <select class="st-select st-mix-ch-sel" id="st-master-trim" aria-label="Master pre-clip trim" title="Master pre-clip trim (dB)">${[...new Set([0,-3,-6,-9,-12,-18,-24,studioEngine.getMasterTrimDb()])].sort((a,b)=>b-a).map(db=>`<option value="${db}"${db===studioEngine.getMasterTrimDb()?" selected":""}>Trim ${db} dB</option>`).join("")}</select>
-      </div>
-    </div>`;
-}
-
 // ------------------------------------------------------------ Full Studio Shell ----
-
-// Small, consistent line icons for the Studio shell; no icon font or dependency.
-const STUDIO_ICONS = {
-  instrument: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v14M12 5v14M16 5v14M6 5v8M10 5v8M14 5v8"/>',
-  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-  rewind: '<path d="M5 5v14"/><path d="m19 5-11 7 11 7z" fill="currentColor" stroke="none"/>',
-  stop: '<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/>',
-  play: '<path d="M8 4.5v15L20 12z" fill="currentColor" stroke="none"/>',
-  pause: '<path d="M8 5v14M16 5v14" stroke-width="3.5"/>',
-  record: '<circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/>',
-  loop: '<path d="M17 2l4 4-4 4M21 6H7a4 4 0 0 0-4 4M7 22l-4-4 4-4M3 18h14a4 4 0 0 0 4-4"/>',
-  metronome: '<path d="M8 4h8l5 16H3L8 4zM12 16l7-11M12 8v3"/><circle cx="12" cy="16" r="1" fill="currentColor"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="7"/>',
-  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
-  save: '<path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 3v6h8V3M7 21v-7h10v7"/>',
-  undo: '<path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12"/>',
-  redo: '<path d="m15 5 5 5-5 5m5-5H10a6 6 0 0 0 0 12"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  browser: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5 8h2M5 12h2"/>',
-  mixer: '<path d="M5 3v18M12 3v18M19 3v18"/><path d="M2 8h6M9 15h6M16 10h6" stroke-width="3"/>',
-  notes: '<path d="M4 5h9v3H4zM10 11h10v3H10zM4 17h7v3H4z"/>',
-  edit: '<path d="m4 16 12-12 4 4L8 20H4v-4zM13 7l4 4"/>',
-  keys: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14M15 5v14"/>'
-} as const;
-function stIcon(name: keyof typeof STUDIO_ICONS): string {
-  return `<svg class="st-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${STUDIO_ICONS[name]}</svg>`;
-}
 
 export function renderStudioHtml(): string {
   const audioContext=getAudioCtxIfAny();
@@ -818,7 +716,7 @@ export function renderStudioHtml(): string {
   let dockContent="";
   if(!dockCollapsed){
     if(activeDockTab==="piano-roll")dockContent=renderPianoRollHtml();
-    else if(activeDockTab==="mixer")dockContent=renderMixerHtml(tracks,focused);
+    else if(activeDockTab==="mixer")dockContent=renderMixerHtml(tracks, focused, getMasterVolume(), studioEngine.getMasterTrimDb(), trackColor);
   }
 
   const canUndo = studioEngine.regions.canUndo() && !tr.recording;
