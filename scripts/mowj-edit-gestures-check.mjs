@@ -30,7 +30,7 @@ try{
    menu.querySelector('summary').click();await settle();
    const m=menu.getBoundingClientRect();
    check(m.top>=0&&m.left>=0&&m.bottom<=innerHeight+1&&m.right<=innerWidth+1,'expanded menu inside viewport '+JSON.stringify(m.toJSON()));
-   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await settle();
+   (document.activeElement??menu).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await settle();
    check(menu.hidden,'Escape closes menu');
    clip=document.querySelector('[data-region-id]');
    clip.click();await settle();clip=document.querySelector('[data-region-id].is-selected');clip.focus();
@@ -49,8 +49,22 @@ try{
    send(src,'pointerup',tx,ty,true);await settle();
    check(e.regions.regions('a').length===2&&e.regions.regions('b').length===1,'copy preserves original');
    check(!document.querySelector('.st-edit-ghost'),'ghost removed');
-   const header=document.querySelector('.st-track-focus[data-track-id="a"]');header.click();await settle();
-   check(e.regions.selectedRegions().length===2,'track selects all content');
+   await new Promise(r=>setTimeout(r,350));
+   const header=document.querySelector('.st-track-focus[data-track-id="a"]');
+   const hb=header.getBoundingClientRect(),laneB=document.querySelector('[data-st-lane][data-track-id="b"]'),lb=laneB.getBoundingClientRect();
+   send(header,'pointerdown',hb.left+hb.width/2,hb.top+hb.height/2,true);
+   send(header,'pointermove',lb.left+lb.width*.5,lb.top+lb.height/2,true);
+   check(laneB.querySelectorAll('.st-edit-ghost.is-copy').length===2,'whole-track ghost group');
+   send(header,'pointerup',lb.left+lb.width*.5,lb.top+lb.height/2,true);await settle();
+   check(e.regions.regions('a').length===2&&e.regions.regions('b').length===3,'whole-track copy preserves both originals');
+   check(e.regions.selectedRegions().length===2,'new group selected');
+   check(!document.querySelector('.st-edit-ghost'),'group ghosts removed');
+   // Cancel a move outside the arrangement, without committing any edit.
+   const before=JSON.stringify(e.exportProject().tracks.map(t=>t.regions));
+   const selected=document.querySelector('[data-region-id].is-selected'),sb=selected.getBoundingClientRect();
+   send(selected,'pointerdown',sb.left+20,sb.top+25);
+   send(selected,'pointermove',5,5);send(selected,'pointerup',5,5);await settle();
+   check(JSON.stringify(e.exportProject().tracks.map(t=>t.regions))===before,'invalid drop did not move data');
    return {menu:m.toJSON(),regions:e.regions.regions('a').length,copies:e.regions.regions('b').length,selected:e.regions.selectedRegions().length};
  })()`);
  console.log('PASS arrangement context menu, duplicate, cross-track Option ghost and whole-track selection',JSON.stringify(result));

@@ -737,6 +737,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     lastDeltaMidi: number;
     el: HTMLElement;
     ghosts:Map<number,HTMLElement>;
+    validDrop:boolean;
   } | null = null;
   let velDrag: {
     index: number;
@@ -831,7 +832,9 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   const clearNoteGhosts=(d:NonNullable<typeof noteDrag>)=>{
     for(const g of d.ghosts.values())g.remove();
     d.ghosts.clear();
-    container.querySelectorAll(".st-edit-source-dim").forEach(el=>el.classList.remove("st-edit-source-dim"));
+    const root=container.querySelector("#st-pr-notes");
+    for(const i of d.selectedList)root?.querySelector(`[data-pr-note-idx="${i}"]`)?.classList.remove("st-edit-source-dim");
+    root?.classList.remove("st-invalid-drop");
   };
 
   const runQuantize = (allNotes: boolean) => {
@@ -1574,7 +1577,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         lastAuditionMidi: origSpans[idx].midi,
         lastDeltaMidi: 0,
         el: noteEl,
-        ghosts:new Map()
+        ghosts:new Map(),validDrop:true
       };
       noteEl.classList.add("is-dragging");
       syncSelectionDOM(origSpans);
@@ -1754,8 +1757,6 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     const deltaTicksRaw = (dx / noteDrag.gridWidth) * noteDrag.totalTicks;
     const snap = state.snapTicks;
     const notesRoot = container.querySelector<HTMLElement>("#st-pr-notes");
-    const velLane = container.querySelector<HTMLElement>("#st-pr-vel-lane");
-
     if (noteDrag.mode === "resize") {
       const minDur = Math.max(1, snap);
       for (const si of noteDrag.selectedList) {
@@ -1770,6 +1771,12 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         if (el) el.style.width = `${widthPx.toFixed(1)}px`;
       }
     } else {
+      const grid=container.querySelector("#st-pr-grid"),scroll=container.querySelector("#st-pr-scroll");
+      const b=grid?.getBoundingClientRect(),v=scroll?.getBoundingClientRect();
+      noteDrag.validDrop=!!b&&!!v&&e.clientX>=Math.max(b.left,v.left)&&e.clientX<Math.min(b.right,v.right)&&
+        e.clientY>=Math.max(b.top,v.top)&&e.clientY<Math.min(b.bottom,v.bottom);
+      if(!noteDrag.validDrop){clearNoteGhosts(noteDrag);notesRoot?.classList.add("st-invalid-drop");return;}
+      notesRoot?.classList.remove("st-invalid-drop");
       const { tickShift, rowShift: deltaRows } = boundedNoteMove(
         noteDrag.origSpans, noteDrag.selectedList, noteDrag.index, noteDrag.origRowIndices,
         noteDrag.rowMidis.length, deltaTicksRaw, Math.round(dy / noteDrag.rowHeight), snap, noteDrag.totalTicks
@@ -1791,8 +1798,6 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
           ghost.classList.toggle("is-copy",e.altKey);
           el.classList.toggle("st-edit-source-dim",!e.altKey);
         }
-        const stemEl = velLane?.querySelector<HTMLElement>(`[data-pr-vel-idx="${si}"]`);
-        if (stemEl&&!e.altKey) stemEl.style.left = `${leftPx.toFixed(1)}px`;
         if (si === noteDrag.index) {
           const nextMidi = noteDrag.rowMidis[nextRow];
           if (nextMidi !== noteDrag.lastAuditionMidi) {
@@ -1892,6 +1897,12 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       const snap = state.snapTicks;
       const nextSpans = drag.origSpans.map((s) => ({ ...s }));
 
+      if(drag.mode==="move"){
+        const b=container.querySelector("#st-pr-grid")?.getBoundingClientRect();
+        const v=container.querySelector("#st-pr-scroll")?.getBoundingClientRect();
+        if(!b||!v||e.clientX<Math.max(b.left,v.left)||e.clientX>=Math.min(b.right,v.right)||
+          e.clientY<Math.max(b.top,v.top)||e.clientY>=Math.min(b.bottom,v.bottom)){requestRender();return;}
+      }
       if (drag.mode === "resize") {
         const minDur = Math.max(1, snap);
         for (const i of drag.selectedList) {
@@ -1971,6 +1982,18 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     }
   });
   window.addEventListener("blur", () => endPointerOps());
+  const updateCopyModifier=(e:KeyboardEvent)=>{
+    if(e.key!=="Alt"||!noteDrag?.moved||noteDrag.mode!=="move")return;
+    const copy=e.type==="keydown";
+    for(const ghost of noteDrag.ghosts.values())ghost.classList.toggle("is-copy",copy);
+    const root=container.querySelector("#st-pr-notes");
+    for(const i of noteDrag.selectedList)root?.querySelector(`[data-pr-note-idx="${i}"]`)?.classList.toggle("st-edit-source-dim",!copy&&noteDrag.validDrop);
+  };
+  document.addEventListener("keydown",updateCopyModifier,true);
+  document.addEventListener("keyup",updateCopyModifier,true);
+  container.addEventListener("lostpointercapture",event=>{
+    if(noteDrag?.pointerId===event.pointerId)endPointerOps();
+  });
 
   document.addEventListener("keydown", (e) => {
     if (!studioEngine.isActive() || container.hidden || !container.querySelector('#st-piano-roll')) return;

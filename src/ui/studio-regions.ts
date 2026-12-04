@@ -406,7 +406,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       if(change.header)editor.selectMany(change.movingRegions.map(r=>r.id));
       else if (!editor.has(region.id)) editor.select(region.id);
       if (change.edge) editor.resize(region.id, change.edge, (change.edge === "left" ? region.startTick : region.startTick + region.length) + delta);
-      else editor.move(delta,destination,event.altKey);
+      else if(!event.altKey||delta!==0||destination!==0)editor.move(delta,destination,event.altKey);
     });
   }
   container.addEventListener("pointerup", event => finish(event, true), true);
@@ -435,10 +435,6 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       event.stopImmediatePropagation(); return;
     }
     if (!element) {
-      const trackButton=target.closest<HTMLElement>(".st-track-focus");
-      if(trackButton?.dataset.trackId){
-        event.stopImmediatePropagation();run(()=>editor.selectAll(trackButton.dataset.trackId));return;
-      }
       if (target.closest("[data-st-lane], [data-st-action='focus-track']") && editor.selection().length) {
         editor.clearSelection();
         if (target.closest("[data-st-action='focus-track']")) setTimeout(controls.render, 0);
@@ -505,10 +501,10 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   });
   document.addEventListener("keydown", event => {
     if (!studioEngine.isActive()||container.hidden) { closeMenu(); return; }
+    if(event.key==="Escape"&&box){endBox(false);event.preventDefault();return;}
+    if (event.key === "Escape" && (!menu.hidden || multiSelect)) { closeMenu(); multiSelect = false; event.preventDefault();return; }
     if (!(event.target instanceof HTMLElement)) return;
     const target = event.target;
-    if(event.key==="Escape"&&box){endBox(false);event.preventDefault();return;}
-    if (event.key === "Escape" && (!menu.hidden || multiSelect)) { closeMenu(); multiSelect = false; event.preventDefault(); return; }
     if (target.closest("input, select, textarea, [contenteditable]")) return;
     const modifier = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
@@ -522,6 +518,9 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     else if(!noteEditor&&modifier&&key==="a")action=()=>editor.selectAll();
     else if(!noteEditor&&key==="escape"&&selected)action=()=>editor.clearSelection();
     else if (!noteEditor && modifier && key === "v" && editor.canPaste()) action = () => event.shiftKey ? editor.pasteInPlace(studioEngine.getFocusedTrack().id) : editor.paste(studioEngine.getFocusedTrack().id, studioEngine.getCurrentTick());
+    else if(!noteEditor&&modifier&&key==="d"&&target.closest<HTMLElement>(".st-track-focus")?.dataset.trackId){
+      action=()=>{editor.selectAll(target.closest<HTMLElement>(".st-track-focus")!.dataset.trackId!);editor.duplicate();};
+    }
     else if (!noteEditor && selected) {
       if (modifier && key === "c") action = () => editor.copy();
       if (modifier && key === "x") action = () => editor.cut();
