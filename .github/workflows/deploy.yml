@@ -30,6 +30,8 @@ jobs:
           path: dist
 
   deploy:
+    # Gemini source pushes must not overwrite the separately qualified iPad preview.
+    if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     environment:
