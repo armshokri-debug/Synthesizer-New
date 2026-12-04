@@ -305,6 +305,39 @@ export class SY1StudioEngine {
   getFiniteDrumTrackIds():string[]{return [...this.finiteDrumCursors.keys()];}
   private nativeSession: NativeStudioSession | null = null;
   private sharedTransport: SharedStudioTransport | null = null;
+  private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext}|null=null;
+  private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
+  getSharedStartDiagnostics(){return this.sharedTransport?.startDiagnostics??null;}
+  isSharedStandbyReady(){return !!this.sharedStandby?.ready;}
+  private clearSharedStandby(){
+    if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
+    const old=this.sharedStandby;this.sharedStandby=null;old?.transport.dispose();
+  }
+  private scheduleSharedStandby(){
+    if(!this.sharedTransportActive()||!this.active||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
+    if(this.sharedStandbyTimer!==null)clearTimeout(this.sharedStandbyTimer);
+    this.sharedStandbyTimer=setTimeout(()=>{
+      this.sharedStandbyTimer=null;
+      const ctx=getAudioCtxIfAny();
+      // Bound standby memory to one small, entirely live arrangement. Frozen
+      // stems and large sessions keep the proven on-demand preparation path.
+      if(!ctx||ctx.state!=="running"||!this.active||this.playing||this.recording||this.preparingRecord||
+         this.sharedTransport||this.sharedPreparing||this.sharedStopping||this.sharedDrumPreview||
+         this.tracks.length>4||this.tracks.some(t=>t.freezeMode==="frozen")||this.liveDrums.size||
+         this.liveHeldTracksByMidi.size)return;
+      let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
+      try{project=this.exportSharedPlayback();}catch{return;}
+      const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
+      if(this.sharedStandby&&!this.sharedStandby.ready)return;
+      if(this.sharedStandby?.ready&&this.sharedStandby.context===ctx&&this.sharedStandby.transport.matchesPrepared(project,tick))return;
+      this.clearSharedStandby();
+      const transport=this.makeSharedTransport(ctx),entry={transport,ready:false,context:ctx};
+      this.sharedStandby=entry;
+      void transport.prepareStandby(project,tick).then(()=>{
+        if(this.sharedStandby===entry)entry.ready=true;
+      }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
+    },650);
+  }
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
   private sharedPreparing = false;
   private capturingSharedEvent = false;
@@ -352,21 +385,7 @@ export class SY1StudioEngine {
     void this.stop(true);
   }
 
-  private async playShared(countInSeconds: number): Promise<void> {
-    if (this.playing || this.finalizingRecord || this.sharedPreparing || this.sharedStopping) return;
-    this.stopDrumPreview();
-    this.allNotesOff();
-    // Audition uses the legacy WebAudio track graphs while stopped. They must
-    // not continue consuming render time beside the shared Studio engine.
-    for (const track of this.tracks) if (track.isAudioAttached()) track.detachAudio();
-    disposeStudioMasterBus(this.masterBus);
-    this.masterBus = null;
-    this.unsubMasterVol?.();
-    this.unsubMasterVol = null;
-    this.sharedPreparing = true;
-    unlockAudio();
-    const context = getAudioCtx();
-    if (!context) { this.sharedPreparing = false; this.sharedError("AudioContext unavailable"); return; }
+  private makeSharedTransport(context:AudioContext):SharedStudioTransport{
     let started = false;
     const transport = new SharedStudioTransport(this, context, position => {
       if (this.sharedTransport !== transport || this.sharedPreparing) return;
@@ -385,15 +404,42 @@ export class SY1StudioEngine {
       }
     }, reason => {
       if (this.sharedTransport === transport) this.sharedError(reason);
+      else if(this.sharedStandby?.transport===transport)this.clearSharedStandby();
     }, undefined, reason => {
       if (this.sharedTransport === transport) {
         const detail = reason instanceof Error ? reason.message : String(reason);
         window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail }));
       }
     });
+    return transport;
+  }
+
+  private async playShared(countInSeconds: number): Promise<void> {
+    if (this.playing || this.finalizingRecord || this.sharedPreparing || this.sharedStopping) return;
+    this.stopDrumPreview();
+    this.allNotesOff();
+    // Audition uses the legacy WebAudio track graphs while stopped. They must
+    // not continue consuming render time beside the shared Studio engine.
+    for (const track of this.tracks) if (track.isAudioAttached()) track.detachAudio();
+    disposeStudioMasterBus(this.masterBus);
+    this.masterBus = null;
+    this.unsubMasterVol?.();
+    this.unsubMasterVol = null;
+    this.sharedPreparing = true;
+    unlockAudio();
+    const context = getAudioCtx();
+    if (!context) { this.sharedPreparing = false; this.sharedError("AudioContext unavailable"); return; }
+    const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
+    const standby=this.sharedStandby;
+    let warm=false;
+    if(standby?.ready&&standby.context===context&&!this.recording&&!countInSeconds){
+      try{warm=standby.transport.matchesPrepared(this.exportSharedPlayback(),tick);}catch{}
+    }
+    const transport=warm?standby!.transport:this.makeSharedTransport(context);
+    if(warm)this.sharedStandby=null;
+    this.clearSharedStandby();
     this.sharedTransport = transport;
     const epoch = this.transportEpoch;
-    const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
     this.sharedRecordingCycle = 0;
     this.sharedArpOpen.clear();
     try {
@@ -610,6 +656,8 @@ export class SY1StudioEngine {
     }
     this.unsubAudioState = onAudioContextStateChange((state, ctx) => {
       this.handleAudioContextStateChange(state, ctx.currentTime);
+      if(state==="running")this.scheduleSharedStandby();
+      else this.clearSharedStandby();
     });
   }
 
@@ -662,6 +710,7 @@ export class SY1StudioEngine {
   private notify(): void {
     if (this.sharedDrumBatch) return;
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
+    this.scheduleSharedStandby();
     this.stateListeners.forEach((cb) => cb());
   }
 
@@ -673,6 +722,7 @@ export class SY1StudioEngine {
   setActive(on: boolean): void {
     if (this.active === on) return;
     this.active = on;
+    if(!on)this.clearSharedStandby();
     if (this.nativeSession) {
       try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
       this.playing=false;this.recording=false;this.notify();return;
@@ -838,7 +888,7 @@ export class SY1StudioEngine {
   }
 
   /** Synchronous kick for immediate audio unlock + bus attachment inside a user gesture. */
-  prepareAudioSync(): AudioContext | null {
+  prepareAudioSync(onlyTrack?:SY1TrackEngine): AudioContext | null {
     if(this.nativeSession)return null;
     if(this.sharedTransport || this.sharedDrumPreview)return getAudioCtxIfAny();
     if (typeof window === "undefined") return null;
@@ -855,11 +905,12 @@ export class SY1StudioEngine {
         }
       });
     }
-    for (const t of this.tracks) {
+    for (const t of onlyTrack?[onlyTrack]:this.tracks) {
       if (!t.isAudioAttached()) {
         void t.attachAudio(ctx, this.masterBus.sum);
       }
     }
+    this.scheduleSharedStandby();
     return ctx;
   }
 
@@ -1556,6 +1607,7 @@ export class SY1StudioEngine {
   async pause(): Promise<void> { await this.stop(true); }
 
   async stop(preservePosition = false): Promise<void> {
+    this.clearSharedStandby();
     const shared = this.sharedTransport;
     if (!shared) return this.finishStop(preservePosition);
     if (!this.sharedStopping) {
@@ -3221,6 +3273,7 @@ export class SY1StudioEngine {
   }
 
   dispose(): void {
+    this.clearSharedStandby();
     this.metronome.dispose();
     void this.stop();
     this.nativeSession?.dispose();

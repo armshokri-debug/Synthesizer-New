@@ -704,13 +704,16 @@ export function syncPianoRollScroll(container: HTMLElement): void {
 
 function previewNote(midi: number, velocity = 0.82, durationMs = 220): void {
   if (!state.audition) return;
-  studioEngine.prepareAudioSync();
   const track = studioEngine.getFocusedTrack();
+  studioEngine.prepareAudioSync(track);
   track.auditionNote(midi, velocity, durationMs);
 }
 
 /** Attach Piano Roll delegated events once on the Studio root container. */
 import { studioMenuPositioner, dragGhost } from "./studio-edit-feedback";
+
+let noteGestureActive=false;
+export function isPianoRollNoteGestureActive():boolean{return noteGestureActive;}
 
 export function bindPianoRollEvents(container: HTMLElement, requestRender: () => void, onError: (message: string) => void): void {
   let heldAuditionKey: { midi: number; pointerId: number; el: HTMLElement } | null = null;
@@ -1423,7 +1426,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         if (noteDrag) {
           noteDrag.el.classList.remove("is-dragging");
           clearNoteGhosts(noteDrag);
-          noteDrag = null;
+          noteDrag = null;noteGestureActive=false;
         }
         const pts = Array.from(activeTouchPointers.values());
         const scrollEl = container.querySelector<HTMLElement>("#st-pr-scroll");
@@ -1508,7 +1511,9 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       return;
     }
 
-    const resizeEl = state.velMode ? null : target.closest<HTMLElement>("[data-pr-resize]");
+    // Option takes precedence over the tiny resize hit area, particularly on
+    // short drum hits and narrow notes at low zoom.
+    const resizeEl = state.velMode || e.altKey ? null : target.closest<HTMLElement>("[data-pr-resize]");
     const noteEl = target.closest<HTMLElement>(".st-pr-note");
     if (noteEl) {
       e.preventDefault();
@@ -1579,9 +1584,11 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         el: noteEl,
         ghosts:new Map(),validDrop:true
       };
+      noteGestureActive=true;
       noteEl.classList.add("is-dragging");
       syncSelectionDOM(origSpans);
-      try { noteEl.setPointerCapture(e.pointerId); } catch (err) {}
+      // Keep capture on the stable editor host rather than a note DOM node.
+      try { container.setPointerCapture(e.pointerId); } catch (err) {}
       if (!resizeEl) previewNote(origSpans[idx].midi, origSpans[idx].velocity, 160);
       return;
     }
@@ -1793,8 +1800,10 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         const el = si === noteDrag.index ? noteDrag.el : notesRoot?.querySelector<HTMLElement>(`[data-pr-note-idx="${si}"]`);
         if (el&&notesRoot) {
           let ghost=noteDrag.ghosts.get(si);
-          if(!ghost){ghost=dragGhost(el,notesRoot);noteDrag.ghosts.set(si,ghost);}
+          if(!ghost||!ghost.isConnected){ghost=dragGhost(el,notesRoot);noteDrag.ghosts.set(si,ghost);}
           ghost.style.left=leftPx.toFixed(1)+"px";ghost.style.top=topPx+"px";
+          ghost.style.width=Math.max(2,(s.endTick-s.startTick)/noteDrag.totalTicks*noteDrag.gridWidth)+"px";
+          ghost.style.height=(noteDrag.rowHeight-4)+"px";
           ghost.classList.toggle("is-copy",e.altKey);
           el.classList.toggle("st-edit-source-dim",!e.altKey);
         }
@@ -1860,7 +1869,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
 
     if (noteDrag && (!e || e.pointerId === noteDrag.pointerId)) {
       const drag = noteDrag;
-      noteDrag = null;
+      noteDrag = null;noteGestureActive=false;
       drag.el.classList.remove("is-dragging");
       clearNoteGhosts(drag);
       if (!e || e.type === "pointercancel") { requestRender(); return; }
@@ -1992,7 +2001,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   document.addEventListener("keydown",updateCopyModifier,true);
   document.addEventListener("keyup",updateCopyModifier,true);
   container.addEventListener("lostpointercapture",event=>{
-    if(noteDrag?.pointerId===event.pointerId)endPointerOps();
+    if(noteDrag?.pointerId===event.pointerId&&event.target===container)endPointerOps();
   });
 
   document.addEventListener("keydown", (e) => {

@@ -56,7 +56,7 @@ import {
   updateStudioInstrumentKnobDOM,
   updateStudioVectorPadDOM
 } from "./studio-instrument";
-import { bindPianoRollEvents, renderPianoRollHtml, syncPianoRollScroll } from "./studio-piano-roll";
+import { bindPianoRollEvents, renderPianoRollHtml, syncPianoRollScroll, isPianoRollNoteGestureActive } from "./studio-piano-roll";
 
 export type StudioDockTab = "piano-roll" | "mixer" | "instrument";
 type StatusTone = "info" | "ok" | "error";
@@ -1658,7 +1658,9 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     renderQueued = true;
     const render = () => {
       renderQueued = false;
-      if (studioEngine.isActive() && requestedRenderRevision === studioRenderRevision) renderStudioPanel();
+      // Audition/worklet readiness can notify while a real pointer is held.
+      // Do not replace the note grid or its live destination preview mid-drag.
+      if (studioEngine.isActive() && requestedRenderRevision === studioRenderRevision && !isPianoRollNoteGestureActive()) renderStudioPanel();
     };
     if (studioEngine.isPlaying()) requestAnimationFrame(render);
     else queueMicrotask(render);

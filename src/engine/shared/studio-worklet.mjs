@@ -27,6 +27,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.targets = new Int16Array(queueSize);
     this.head = this.tail = 0;
     this.renderedEnd = null;
+    this.parked=options.parked===true;
     this.retiredSamples=null;
     this.transportQueue = new Array(64);
     this.transportHead = this.transportTail = 0;
@@ -167,7 +168,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       }
       this.transportQueue[replace ? previousSlot : this.transportTail] = entry;
       if (!replace) this.transportTail = next;
-      if (message.confirmQueue) this.port.postMessage({type:'transportQueued',id:message.id,frame,accepted:true});
+      if (message.confirmQueue) this.port.postMessage({type:'transportQueued',id:message.id,frame,queuedAtFrame:Math.max(currentFrame,this.renderedEnd??currentFrame),accepted:true});
   }
 
   requestPageJob(message) {
@@ -316,6 +317,12 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     if (!out || out.length !== 2) return true;
     const left = out[0], right = out[1];
     if (this.failed||this.disposed) { left.fill(0); right.fill(0); return false; }
+    // Prepared standby retains the one initialized graph without running
+    // synthesis or advancing the musical clock while the user edits.
+    if(this.parked&&this.transportHead===this.transportTail){
+      left.fill(0);right.fill(0);this.renderedEnd=currentFrame+left.length;return true;
+    }
+    this.parked=false;
     const startTime = this.monitor?.clock();
     const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
     for (let start = 0; start < length;) {

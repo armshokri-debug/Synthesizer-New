@@ -3328,3 +3328,21 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
 .st-edit-source-dim{opacity:.32!important;}
 .st-invalid-drop,.st-invalid-drop *{cursor:no-drop!important;}
 .st-track-focus{touch-action:none;cursor:grab;}
+
+/* Piano Roll destination preview must be distinguishable from a normal
+   amber note, including at the smallest zoom and on a dark piano key. */
+#sy1-studio .st-pr-note.st-edit-ghost,
+.st-pr-note.st-edit-ghost{
+  background:rgba(72,210,229,.28)!important;
+  border:1px solid #a5f3ff!important;
+  outline:1px dashed #d4fcff!important;
+  outline-offset:1px!important;
+  box-shadow:0 0 0 1px #081721,0 0 7px #59def9a0!important;
+  color:#ddfbff!important;opacity:1!important;overflow:visible!important;
+  z-index:40!important;
+}
+#sy1-studio .st-pr-note.st-edit-ghost.is-copy::after,
+.st-pr-note.st-edit-ghost.is-copy::after{
+  right:auto;left:0;top:-12px;width:11px;height:11px;line-height:11px;
+  font-size:10px;background:#a5f3ff;color:#06202a;
+}

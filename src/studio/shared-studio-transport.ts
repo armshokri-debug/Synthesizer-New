@@ -40,6 +40,10 @@ export class SharedStudioTransport {
   position: RenderPosition = { beat: 0, frame: 0, cycle: 0, playing: false };
   diagnostics: Diagnostics | null = null;
   startFrame = 0;
+  startDiagnostics:{preparedMs:number;leadMs:number;queuedMs:number;appliedMs:number|null;warm:boolean}|null=null;
+  private startRequestedAt=0;
+  private startCommandId=0;
+  private preparedSignature:string|null=null;
   private readonly unsubscribeVolume: () => void;
 
   constructor(
@@ -89,10 +93,16 @@ export class SharedStudioTransport {
       // The acknowledgement becomes the only count-in / MIDI / WAV anchor.
       const queued = await this.controlReceipt({
         ...prepared, confirmQueue:true,
-        relativeFrames:Math.ceil((delaySeconds+.12)*this.context.sampleRate)
+        relativeFrames:Math.max(128,Math.ceil((delaySeconds+(this.engine.isRecording()||this.engine.getRecordingSettings().metronome||delaySeconds>0?.12:.010))*this.context.sampleRate)),
+        notBeforeFrame:this.cutoverFrame
       },"transportQueued");
       if(this.disposed||this.isPausing||graph!==this.graph||revision!==this.transportRevision)return null;
       this.startFrame=queued.frame;
+      if(this.startDiagnostics){
+        this.startDiagnostics.queuedMs=performance.now()-this.startRequestedAt;
+        this.startDiagnostics.leadMs=(queued.frame-(queued as RenderPosition & {queuedAtFrame?:number}).queuedAtFrame!)/this.context.sampleRate*1000;
+        if(!Number.isFinite(this.startDiagnostics.leadMs))this.startDiagnostics.leadMs=delaySeconds*1000+(this.engine.isRecording()||this.engine.getRecordingSettings().metronome||delaySeconds>0?120:10);
+      }
     }else{
       const earliest = Math.max(this.startFrame, this.cutoverFrame);
       graph.node.port.postMessage(earliest > nowFrame ? { ...prepared, frame: earliest } : prepared);
@@ -148,6 +158,7 @@ export class SharedStudioTransport {
     const graph=this.graph;
     if(!graph||this.disposed||this.isPausing)return Promise.reject(Error("Shared Studio transport unavailable"));
     const id=++this.commandId;
+    if(type==="transportQueued")this.startCommandId=id;
     return new Promise((resolve,reject)=>{
       const receive=({data}:MessageEvent)=>{
         if(data?.type!==type||data.id!==id)return;
@@ -277,15 +288,34 @@ export class SharedStudioTransport {
     });
   }
 
-  async start(tick: number, delaySeconds: number, beforePlay?: () => Promise<void>): Promise<void> {
+  private signature(project:PlaybackProject,tick:number):string{
+    return JSON.stringify([tick,this.controlKey(),project]);
+  }
+  matchesPrepared(project:PlaybackProject,tick:number):boolean{
+    return !this.disposed&&!!this.graph&&this.preparedSignature===this.signature(project,tick);
+  }
+  async prepareStandby(project:PlaybackProject,tick:number):Promise<void>{
+    const signature=this.signature(project,tick);
+    await this.prepareGraph(project,tick,true);
+    if(!this.disposed&&this.graph)this.preparedSignature=signature;
+  }
+  private async prepareGraph(project:PlaybackProject,tick:number,parked=false):Promise<void>{
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
       allowRunning: true, measureCapacity: true,
       reusePreparation: import.meta.env.VITE_MOWJ_IPAD_PREVIEW === "1",
       sharedPreparation: import.meta.env.VITE_MOWJ_SHARED_PREPARATION === "1"
     });
-    if (this.disposed) { session.dispose(); return; }
-    this.session = session;
-    await this.replace(this.preview ?? this.engine.exportSharedPlayback(), tick);
+    if(this.disposed){session.dispose();return;}
+    this.session=session;
+    await this.replace(project,tick,parked);
+  }
+  async start(tick: number, delaySeconds: number, beforePlay?: () => Promise<void>): Promise<void> {
+    this.startRequestedAt=performance.now();
+    const warm=!!this.graph&&!!this.preparedSignature;
+    this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm};
+    if(!warm)await this.prepareGraph(this.preview??this.engine.exportSharedPlayback(),tick);
+    this.preparedSignature=null;
+    this.startDiagnostics.preparedMs=performance.now()-this.startRequestedAt;
     if (this.disposed) return;
     await beforePlay?.();
     if (this.disposed) return;
@@ -348,7 +378,7 @@ export class SharedStudioTransport {
     });
   }
 
-  private async replace(project: PlaybackProject, tick: number): Promise<boolean> {
+  private async replace(project: PlaybackProject, tick: number, parked=false): Promise<boolean> {
     const session = this.session;
     if (!session) return false;
     const revision = this.transportRevision;
@@ -359,7 +389,7 @@ export class SharedStudioTransport {
     const liveIds = tracks.filter(track => track.freezeMode === "live").map(track => track.id);
     const freezeIds = tracks.filter(track => track.freezeMode === "frozen").map(track => track.id);
     const next = await session.prepare(project, command.bpm, frames, { paged: true, liveIds, freezeIds },
-      { initialTransport: command, monitor: true });
+      { initialTransport: command, monitor: true, parked });
     try {
       await next.ready;
       if (this.disposed || this.isPausing) return false;
@@ -397,6 +427,8 @@ export class SharedStudioTransport {
           if (data.frame < cutover) return;
           this.position = data;
           if (!this.isPausing) this.onClock(data);
+        } else if(data?.type==="transportApplied"&&data.id===this.startCommandId&&data.playing){
+          if(this.startDiagnostics)this.startDiagnostics.appliedMs=performance.now()-this.startRequestedAt;
         } else if (data?.type === "transportApplied" && data.id === 0) {
           this.position = { ...data, playing: false };
           this.pauseReceipt?.(this.position);
