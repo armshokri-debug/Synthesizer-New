@@ -47,6 +47,8 @@ jobs:
       - run: npm run test:controls
       - run: npm run test:wasm
       - run: npm run build:studio
+        env:
+          VITE_MOWJ_IPAD_PREVIEW: '1'
       - name: Confirm production output contains identical audio resources
         run: diff -r public/shared-studio dist/shared-studio
       - name: Install pinned Chromium and WebKit
@@ -70,7 +72,16 @@ jobs:
           BROWSER=chromium node scripts/gemini-engine-parity.mjs
           BROWSER=webkit node scripts/gemini-engine-parity.mjs
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
-          node scripts/mowj-responsive-play-check.mjs
+          for check in mowj-shared-transport-check mowj-drum-record-check mowj-focus-continuity-check mowj-arp-record-check mowj-edit-gestures-check mowj-responsive-play-check; do
+            node "scripts/$check.mjs"
+          done
+      - name: Stamp the verified Studio artifact
+        run: printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-studio-architecture-candidate
+          path: dist
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: verified-gemini-audio-resources
