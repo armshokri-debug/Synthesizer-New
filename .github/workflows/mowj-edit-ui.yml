@@ -1,0 +1,47 @@
+name: MOWJ focused edit UI acceptance
+on:
+  push:
+    branches: [dev/mowj-ipad-web]
+    paths:
+      - 'src/ui/studio*'
+      - 'scripts/mowj-edit-gestures-check.mjs'
+      - '.github/workflows/mowj-edit-ui.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VITE_MOWJ_SHARED_PREPARATION: '0'
+      VITE_MOWJ_IPAD_PREVIEW: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Verify unchanged audio source and restore approved WASM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code c818acd208e97247974b28f60a71285b4df57912 HEAD -- native src/engine src/dsp
+          gh run download 47298626272 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/audio"
+          test "$(cat "$RUNNER_TEMP/audio/source-commit.txt")" = c818acd208e97247974b28f60a71285b4df57912
+          mkdir -p public/shared-studio
+          cp -a "$RUNNER_TEMP/audio/shared-studio/." public/shared-studio/
+      - name: Build and test editing gestures
+        run: |
+          set -euo pipefail
+          npm run lint
+          npm run build -- --mode candidate
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          npm run preview -- --host 127.0.0.1 --port 4178 > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsSL http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          node scripts/mowj-edit-gestures-check.mjs

@@ -173,6 +173,8 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   let drag: {
     element: HTMLElement;
     laneEl: HTMLElement;
+    sourceTrackId:string;
+    sourceLaneLeft:number;
     id: string;
     edge: "left" | "right" | "loop" | null;
     start: number;
@@ -239,7 +241,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   // Invalid lanes never silently fall back to the source track.
   function laneShift(d:NonNullable<typeof drag>,x:number,y:number):number|null{
     const lanes=[...container.querySelectorAll<HTMLElement>("[data-st-lane]")];
-    const source=lanes.indexOf(d.laneEl),dest=lanes.findIndex(el=>{
+    const source=lanes.findIndex(el=>el.dataset.trackId===d.sourceTrackId),dest=lanes.findIndex(el=>{
       const b=el.getBoundingClientRect(),clip=el.closest(".st-arr-scroll")?.getBoundingClientRect();
       return x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom&&(!clip||
         (x>=clip.left&&x<clip.right&&y>=clip.top&&y<clip.bottom));
@@ -248,9 +250,13 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const ids=studioEngine.getTracks().map(t=>t.id),shift=dest-source;
     return d.movingRegions.every(region=>!!ids[ids.indexOf(region.trackId)+shift])?shift:null;
   }
-  const rawDelta=(d:NonNullable<typeof drag>,x:number)=>d.header?
-    (x-d.laneEl.getBoundingClientRect().left)*d.tickScale-Math.min(...d.movingRegions.map(r=>r.startTick)):
-    (x-d.start)*d.tickScale;
+  const sourceLane=(d:NonNullable<typeof drag>)=>[...container.querySelectorAll<HTMLElement>("[data-st-lane]")]
+    .find(el=>el.dataset.trackId===d.sourceTrackId);
+  const rawDelta=(d:NonNullable<typeof drag>,x:number)=>{
+    const left=sourceLane(d)?.getBoundingClientRect().left??d.sourceLaneLeft;
+    return d.header?(x-left)*d.tickScale-Math.min(...d.movingRegions.map(r=>r.startTick)):
+      (x-d.start+d.sourceLaneLeft-left)*d.tickScale;
+  };
   function clearGhosts(d:NonNullable<typeof drag>){
     for(const ghost of d.ghosts.values())ghost.remove();
     d.ghosts.clear();
@@ -266,7 +272,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const lanes=[...container.querySelectorAll<HTMLElement>("[data-st-lane]")];
     const ids=studioEngine.getTracks().map(t=>t.id);
     for(const region of d.movingRegions){
-      const el=d.movingElements.find(item=>item.dataset.regionId===region.id);
+      const el=[...container.querySelectorAll<HTMLElement>("[data-region-id]")].find(item=>item.dataset.regionId===region.id);
       const lane=lanes[ids.indexOf(region.trackId)+shift],host=lane?.querySelector<HTMLElement>(".st-lane-notes");
       if(!el||!host)continue;
       let ghost=d.ghosts.get(region.id);
@@ -276,8 +282,9 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       ghost.style.width=region.length/d.totalTicks*100+"%";
       ghost.classList.toggle("is-copy",copy);
       el.classList.toggle("st-edit-source-dim",!copy);
+      if(!d.movingElements.includes(el))d.movingElements.push(el);
     }
-    showSnapGuide(lanes[lanes.indexOf(d.laneEl)+shift]??d.laneEl,preview.guideTick,d.totalTicks,editor.grid);
+    showSnapGuide(lanes[lanes.findIndex(el=>el.dataset.trackId===d.sourceTrackId)+shift]??d.laneEl,preview.guideTick,d.totalTicks,editor.grid);
   }
   let lastTap: { id: string; at: number; x: number; y: number } | null = null;
 
@@ -327,6 +334,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     drag = {
       element,
       laneEl: position.lane,
+      sourceTrackId:position.trackId,sourceLaneLeft:position.lane.getBoundingClientRect().left,
       id,
       edge: edge ?? null,
       start: event.clientX,
@@ -399,8 +407,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const delta = rawDelta(change,event.clientX);
     const destination=change.edge?0:laneShift(change,event.clientX,event.clientY);
     if(destination===null)return;
-    const lane = change.element.closest<HTMLElement>("[data-st-lane]");
-    const region = lane?.dataset.trackId && editor.regions(lane.dataset.trackId).find(item => item.id === change.id);
+    const region=editor.regions(change.sourceTrackId).find(item=>item.id===change.id);
     if (!region) return;
     run(() => {
       if(change.header)editor.selectMany(change.movingRegions.map(r=>r.id));

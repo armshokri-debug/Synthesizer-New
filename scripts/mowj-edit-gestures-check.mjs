@@ -20,6 +20,12 @@ try{
    const project=e.exportProject(),first=project.tracks[0];
    await e.loadProject({...project,bars:8,tracks:[{...first,id:'a',regions:[],events:[]},{...first,id:'b',regions:[],events:[]}],focusedTrackId:'a'});
    e.setLoopEnabled(false);e.regions.grid=120;
+   // Explicitly collapse the dock and fit the timeline; the fixture must
+   // expose both destination lanes, rather than dragging into clipped content.
+   const dock=document.querySelector('#st-dock-collapse');
+   if(dock?.getAttribute('aria-pressed')==='false')dock.click();
+   document.querySelector('[data-st-action="arr-zoom-fit"]')?.click();
+   await settle();
    e.regions.create('a',0);e.regions.create('a',1920);e.regions.clearSelection();await settle();
    let clip=document.querySelector('[data-region-id]');
    check(clip,'region visible');
@@ -53,10 +59,14 @@ try{
    e.regions.clearSelection();await settle();
    const src=document.querySelector('[data-region-id]'),rect=src.getBoundingClientRect();
    const lane=document.querySelector('[data-st-lane][data-track-id="b"]'),dest=lane.getBoundingClientRect();
-   const px=rect.left+Math.min(rect.width/2,40),py=rect.top+25,tx=px+dest.width/8,ty=dest.top+dest.height/2;
+   const scroll=document.querySelector('#st-arr-scroll').getBoundingClientRect();
+   const px=rect.left+Math.min(rect.width/2,40),py=(Math.max(rect.top,scroll.top)+Math.min(rect.bottom,scroll.bottom))/2;
+   const tx=Math.min(px+dest.width/8,scroll.right-16),ty=(Math.max(dest.top,scroll.top)+Math.min(dest.bottom,scroll.bottom))/2;
+   const geometry={source:rect.toJSON(),destination:dest.toJSON(),scroll:scroll.toJSON(),px,py,tx,ty};
+   check(Math.max(rect.top,scroll.top)<Math.min(rect.bottom,scroll.bottom)&&Math.max(dest.top,scroll.top)<Math.min(dest.bottom,scroll.bottom)&&tx>=dest.left&&tx<dest.right,'fixture lanes visible '+JSON.stringify(geometry));
    const send=(target,type,xx,yy,alt=false)=>target.dispatchEvent(new PointerEvent(type,{pointerId:41,pointerType:'mouse',button:0,buttons:1,bubbles:true,cancelable:true,clientX:xx,clientY:yy,altKey:alt}));
    send(src,'pointerdown',px,py,true);send(src,'pointermove',tx,ty,true);
-   const ghost=lane.querySelector('.st-edit-ghost.is-copy');check(ghost,'destination ghost before drop');
+   const ghost=lane.querySelector('.st-edit-ghost.is-copy');check(ghost,'destination ghost before drop '+JSON.stringify({...geometry,invalid:!!document.querySelector('.st-invalid-drop'),ghosts:document.querySelectorAll('.st-edit-ghost').length,connected:src.isConnected}));
    check(!src.classList.contains('st-edit-source-dim'),'original unchanged in copy preview');
    check(e.regions.regions('b').length===0,'preview not committed');
    send(src,'pointerup',tx,ty,true);await settle();
@@ -65,10 +75,11 @@ try{
    await new Promise(r=>setTimeout(r,350));
    const header=document.querySelector('.st-track-focus[data-track-id="a"]');
    const hb=header.getBoundingClientRect(),laneB=document.querySelector('[data-st-lane][data-track-id="b"]'),lb=laneB.getBoundingClientRect();
+   const sc=document.querySelector('#st-arr-scroll').getBoundingClientRect(),gx=Math.min(lb.left+lb.width*.5,sc.right-16),gy=(Math.max(lb.top,sc.top)+Math.min(lb.bottom,sc.bottom))/2;
    send(header,'pointerdown',hb.left+hb.width/2,hb.top+hb.height/2,true);
-   send(header,'pointermove',lb.left+lb.width*.5,lb.top+lb.height/2,true);
+   send(header,'pointermove',gx,gy,true);
    check(laneB.querySelectorAll('.st-edit-ghost.is-copy').length===2,'whole-track ghost group');
-   send(header,'pointerup',lb.left+lb.width*.5,lb.top+lb.height/2,true);await settle();
+   send(header,'pointerup',gx,gy,true);await settle();
    check(e.regions.regions('a').length===2&&e.regions.regions('b').length===3,'whole-track copy preserves both originals');
    check(e.regions.selectedRegions().length===2,'new group selected');
    check(!document.querySelector('.st-edit-ghost'),'group ghosts removed');
