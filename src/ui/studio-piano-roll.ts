@@ -1587,8 +1587,11 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       noteGestureActive=true;
       noteEl.classList.add("is-dragging");
       syncSelectionDOM(origSpans);
-      // Keep capture on the stable editor host rather than a note DOM node.
-      try { container.setPointerCapture(e.pointerId); } catch (err) {}
+      // Mouse/pen editing is owned by the window-level pointer session.
+      // Do not capture on the shell: WebKit/Chromium may release it during
+      // focus or layout transitions even while the button remains down.
+      // Touch keeps its browser-provided implicit capture.
+      noteEl.draggable=false;
       // Option-copy is an edit preview, not a second live performance.
       // Defer audition until movement changes pitch; avoid mounting an audio
       // engine on the very first pointerdown of a copy gesture.
@@ -1741,6 +1744,9 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       return;
     }
     if (!noteDrag || e.pointerId !== noteDrag.pointerId) return;
+    if(e.pointerType==="mouse"&&e.isTrusted&&!(e.buttons&1)){
+      endPointerOps();return;
+    }
     e.preventDefault();
 
     const dx = e.clientX - noteDrag.startClientX;
@@ -2003,9 +2009,12 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   };
   document.addEventListener("keydown",updateCopyModifier,true);
   document.addEventListener("keyup",updateCopyModifier,true);
-  container.addEventListener("lostpointercapture",event=>{
-    if(noteDrag?.pointerId===event.pointerId&&event.target===container)endPointerOps();
-  });
+  // Capture loss is not an up/cancel. Continue the window-owned gesture
+  // until the actual pointerup, pointercancel, Escape or window blur.
+  // Suppress browser-native HTML dragging only for an active MIDI edit.
+  window.addEventListener("dragstart",event=>{
+    if(noteDrag)event.preventDefault();
+  },true);
 
   document.addEventListener("keydown", (e) => {
     if (!studioEngine.isActive() || container.hidden || !container.querySelector('#st-piano-roll')) return;

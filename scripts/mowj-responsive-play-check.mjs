@@ -38,7 +38,7 @@ try{
    return {x,y,dx,hit:!!document.elementFromPoint(x,y)?.closest('[data-pr-note-idx]'),source:b.toJSON(),scroll:sc.toJSON(),grid:grid.toJSON(),viewport:[innerWidth,innerHeight]};
  })()`);
  assert.ok(geom.hit,JSON.stringify(geom));
- const mouse=(type,x,y,buttons,modifiers=1)=>cdp.send('Input.dispatchMouseEvent',{type,x,y,button:type==='mouseMoved'?'none':'left',buttons,modifiers,clickCount:1});
+ const mouse=(type,x,y,buttons,modifiers=1)=>cdp.send('Input.dispatchMouseEvent',{type,x,y,button:type==='mouseMoved'&&!buttons?'none':'left',buttons,modifiers,clickCount:1});
  assert.ok(geom.x+geom.dx<Math.min(geom.scroll.right,geom.grid.right,geom.viewport[0])&&geom.y>=Math.max(geom.scroll.top,geom.grid.top)&&geom.y<Math.min(geom.scroll.bottom,geom.grid.bottom),JSON.stringify(geom));
  await cdp.send('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Alt',code:'AltLeft',windowsVirtualKeyCode:18,modifiers:1});
  await mouse('mouseMoved',geom.x,geom.y,0);
