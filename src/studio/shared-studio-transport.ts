@@ -123,7 +123,7 @@ export class SharedStudioTransport {
         stopListening();
       };
       const timer=setTimeout(()=>{cleanup();reject(Error("Studio control was not acknowledged"));},1000);
-      const stopListening=graph.onError(reason=>{cleanup();reject(Error(reason));});
+      const stopListening=graph.onError((reason: string)=>{cleanup();reject(Error(reason));});
       graph.node.port.addEventListener("message",receive);
       graph.node.port.postMessage({...command,id});
     });
