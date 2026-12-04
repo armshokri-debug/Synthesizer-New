@@ -1,0 +1,65 @@
+PCM 44100 1 69cd600b3f2c8ab5
+STRESS 44100 Hz 1 instances / 32 frames: mean 16.51 us, peak 786.20 us, deadline 725.62 us, CPU misses 2/4096, wall misses 2/4096, wall peak 788.24 us (excludes PCM verification)
+PCM 44100 4 3836280d65631c2b
+STRESS 44100 Hz 4 instances / 32 frames: mean 88.34 us, peak 1285.16 us, deadline 725.62 us, CPU misses 2/4096, wall misses 2/4096, wall peak 1286.36 us (excludes PCM verification)
+PCM 44100 6 6834774fce303c43
+STRESS 44100 Hz 6 instances / 32 frames: mean 141.58 us, peak 12384.59 us, deadline 725.62 us, CPU misses 10/4096, wall misses 13/4096, wall peak 15852.61 us (excludes PCM verification)
+PCM 44100 8 223d526a05f24c93
+STRESS 44100 Hz 8 instances / 32 frames: mean 167.59 us, peak 784.96 us, deadline 725.62 us, CPU misses 1/4096, wall misses 1/4096, wall peak 785.59 us (excludes PCM verification)
+PCM 48000 1 8c1cc11d186b81f7
+STRESS 48000 Hz 1 instances / 32 frames: mean 16.50 us, peak 2498.65 us, deadline 666.67 us, CPU misses 4/4096, wall misses 4/4096, wall peak 2499.96 us (excludes PCM verification)
+PCM 48000 4 ab7a969bc33e1ec3
+STRESS 48000 Hz 4 instances / 32 frames: mean 92.27 us, peak 2130.66 us, deadline 666.67 us, CPU misses 1/4096, wall misses 1/4096, wall peak 2131.18 us (excludes PCM verification)
+PCM 48000 6 839760815b887657
+STRESS 48000 Hz 6 instances / 32 frames: mean 144.40 us, peak 2472.92 us, deadline 666.67 us, CPU misses 5/4096, wall misses 7/4096, wall peak 3602.55 us (excludes PCM verification)
+PCM 48000 8 bdb644855192bd23
+STRESS 48000 Hz 8 instances / 32 frames: mean 179.75 us, peak 3277.79 us, deadline 666.67 us, CPU misses 6/4096, wall misses 6/4096, wall peak 3278.42 us (excludes PCM verification)
+PCM 44100 1 2b2c68aabba0d87d
+STRESS 44100 Hz 1 instances / 64 frames: mean 30.57 us, peak 356.74 us, deadline 1451.25 us, CPU misses 0/4096, wall misses 0/4096, wall peak 357.75 us (excludes PCM verification)
+PCM 44100 4 3f2c7d7701e671a7
+STRESS 44100 Hz 4 instances / 64 frames: mean 186.83 us, peak 3536.56 us, deadline 1451.25 us, CPU misses 12/4096, wall misses 12/4096, wall peak 3537.33 us (excludes PCM verification)
+PCM 44100 6 7e446f94600dd035
+STRESS 44100 Hz 6 instances / 64 frames: mean 265.38 us, peak 5109.19 us, deadline 1451.25 us, CPU misses 4/4096, wall misses 4/4096, wall peak 5110.70 us (excludes PCM verification)
+PCM 44100 8 62d9256e32e682eb
+STRESS 44100 Hz 8 instances / 64 frames: mean 347.86 us, peak 2619.78 us, deadline 1451.25 us, CPU misses 3/4096, wall misses 3/4096, wall peak 2620.59 us (excludes PCM verification)
+PCM 48000 1 f23d25acec9be795
+STRESS 48000 Hz 1 instances / 64 frames: mean 33.05 us, peak 2615.08 us, deadline 1333.33 us, CPU misses 1/4096, wall misses 1/4096, wall peak 2634.83 us (excludes PCM verification)
+PCM 48000 4 c84adc5aba3afbb3
+STRESS 48000 Hz 4 instances / 64 frames: mean 163.64 us, peak 349.96 us, deadline 1333.33 us, CPU misses 0/4096, wall misses 0/4096, wall peak 350.64 us (excludes PCM verification)
+PCM 48000 6 70128fafc16fbafb
+STRESS 48000 Hz 6 instances / 64 frames: mean 241.66 us, peak 487.70 us, deadline 1333.33 us, CPU misses 0/4096, wall misses 0/4096, wall peak 488.83 us (excludes PCM verification)
+PCM 48000 8 778c175001663153
+STRESS 48000 Hz 8 instances / 64 frames: mean 345.95 us, peak 11727.59 us, deadline 1333.33 us, CPU misses 20/4096, wall misses 24/4096, wall peak 14434.70 us (excludes PCM verification)
+PCM 44100 1 59664ace34bc2013
+STRESS 44100 Hz 1 instances / 128 frames: mean 53.41 us, peak 331.43 us, deadline 2902.49 us, CPU misses 0/4096, wall misses 0/4096, wall peak 332.20 us (excludes PCM verification)
+PCM 44100 4 18cfe95d5e5e10d3
+STRESS 44100 Hz 4 instances / 128 frames: mean 331.05 us, peak 8922.58 us, deadline 2902.49 us, CPU misses 2/4096, wall misses 4/4096, wall peak 10476.86 us (excludes PCM verification)
+PCM 44100 6 f2d86147f2a897cf
+STRESS 44100 Hz 6 instances / 128 frames: mean 510.22 us, peak 11140.17 us, deadline 2902.49 us, CPU misses 6/4096, wall misses 8/4096, wall peak 13811.79 us (excludes PCM verification)
+PCM 44100 8 4c381cecdc9ed573
+STRESS 44100 Hz 8 instances / 128 frames: mean 678.50 us, peak 4746.85 us, deadline 2902.49 us, CPU misses 9/4096, wall misses 10/4096, wall peak 4956.64 us (excludes PCM verification)
+PCM 48000 1 060a71db02637557
+STRESS 48000 Hz 1 instances / 128 frames: mean 61.78 us, peak 2097.70 us, deadline 2666.67 us, CPU misses 0/4096, wall misses 0/4096, wall peak 2098.47 us (excludes PCM verification)
+PCM 48000 4 e74d1c1aa9570a77
+STRESS 48000 Hz 4 instances / 128 frames: mean 348.04 us, peak 14197.64 us, deadline 2666.67 us, CPU misses 2/4096, wall misses 2/4096, wall peak 16013.88 us (excludes PCM verification)
+PCM 48000 6 bc317180150aef5d
+STRESS 48000 Hz 6 instances / 128 frames: mean 499.69 us, peak 10194.52 us, deadline 2666.67 us, CPU misses 6/4096, wall misses 7/4096, wall peak 10196.46 us (excludes PCM verification)
+PCM 48000 8 5a890783c14eb58b
+STRESS 48000 Hz 8 instances / 128 frames: mean 672.26 us, peak 12020.70 us, deadline 2666.67 us, CPU misses 9/4096, wall misses 13/4096, wall peak 12023.17 us (excludes PCM verification)
+PCM 44100 1 680e2c40f054e6d3
+STRESS 44100 Hz 1 instances / 256 frames: mean 109.90 us, peak 1004.65 us, deadline 5804.99 us, CPU misses 0/4096, wall misses 0/4096, wall peak 1005.61 us (excludes PCM verification)
+PCM 44100 4 eb7ea6e8b4e3a51f
+STRESS 44100 Hz 4 instances / 256 frames: mean 665.18 us, peak 7974.82 us, deadline 5804.99 us, CPU misses 2/4096, wall misses 2/4096, wall peak 9755.45 us (excludes PCM verification)
+PCM 44100 6 4a2cc2d2d586dfdd
+STRESS 44100 Hz 6 instances / 256 frames: mean 986.47 us, peak 13138.87 us, deadline 5804.99 us, CPU misses 7/4096, wall misses 7/4096, wall peak 16128.67 us (excludes PCM verification)
+PCM 44100 8 eed3acb1e29e050b
+STRESS 44100 Hz 8 instances / 256 frames: mean 1361.30 us, peak 26312.48 us, deadline 5804.99 us, CPU misses 10/4096, wall misses 10/4096, wall peak 30871.64 us (excludes PCM verification)
+PCM 48000 1 87ea241dec33d56e
+STRESS 48000 Hz 1 instances / 256 frames: mean 136.81 us, peak 9227.69 us, deadline 5333.33 us, CPU misses 7/4096, wall misses 7/4096, wall peak 9228.83 us (excludes PCM verification)
+PCM 48000 4 66040b47d7c37cab
+STRESS 48000 Hz 4 instances / 256 frames: mean 654.05 us, peak 3478.39 us, deadline 5333.33 us, CPU misses 0/4096, wall misses 0/4096, wall peak 3552.78 us (excludes PCM verification)
+PCM 48000 6 c8e163bb5e347fa0
+STRESS 48000 Hz 6 instances / 256 frames: mean 1027.54 us, peak 12588.27 us, deadline 5333.33 us, CPU misses 6/4096, wall misses 6/4096, wall peak 16309.68 us (excludes PCM verification)
+PCM 48000 8 29241ab7b63aaef3
+STRESS 48000 Hz 8 instances / 256 frames: mean 1411.92 us, peak 8752.77 us, deadline 5333.33 us, CPU misses 2/4096, wall misses 2/4096, wall peak 8754.64 us (excludes PCM verification)
+PASS: held six-note chords, full cutoff/res sweeps, finite PCM and zero scoped C++ allocations/frees

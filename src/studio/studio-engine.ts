@@ -331,8 +331,16 @@ export class SY1StudioEngine {
 
   private async playShared(countInSeconds: number): Promise<void> {
     const requestedAt=performance.now(),requestedEpoch=Date.now();
+    if (!this.sharedStopping && (this.playing || this.finalizingRecord || this.sharedPreparing)) return;
+    const epoch = this.transportEpoch;
+    // Resume in the Play gesture, including Play while a Stop receipt is in flight.
+    // WebKit can require transient activation even for an existing context.
+    unlockAudio();
+    const context = getAudioCtxIfAny();
+    if (!context) { this.sharedError("AudioContext unavailable"); return; }
     if(this.sharedStopping)await this.sharedStopping;
-    if (this.playing || this.finalizingRecord || this.sharedPreparing || this.sharedStopping) return;
+    if(epoch!==this.transportEpoch || this.playing || this.finalizingRecord ||
+       this.sharedPreparing || this.sharedStopping) return;
     this.stopDrumPreview();
     this.allNotesOff();
     // Audition uses the legacy WebAudio track graphs while stopped. They must
@@ -343,10 +351,6 @@ export class SY1StudioEngine {
     this.unsubMasterVol?.();
     this.unsubMasterVol = null;
     this.sharedPreparing = true;
-    unlockAudio();
-    const context = getAudioCtx();
-    if (!context) { this.sharedPreparing = false; this.sharedError("AudioContext unavailable"); return; }
-    const epoch=this.transportEpoch;
     const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
     const standby=this.sharedStandby;
     if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
@@ -366,7 +370,7 @@ export class SY1StudioEngine {
     this.sharedRecordingCycle = 0;
     this.sharedArpOpen.clear();
     try {
-      await context.resume();
+      if (context.state !== "running") await context.resume();
       if (epoch !== this.transportEpoch) return;
       await transport.start(tick, countInSeconds, async () => {
         if (epoch !== this.transportEpoch) return;
@@ -1537,10 +1541,19 @@ export class SY1StudioEngine {
     }
   }
 
+  async togglePlayback(): Promise<void> {
+    if (this.sharedStopping || !this.getTransportSnapshot().playing) await this.play();
+    else await this.pause();
+  }
+
   /** Pause retains the current musical position; explicit Stop keeps its rewind behavior. */
   async pause(): Promise<void> { await this.stop(true); }
 
   async stop(preservePosition = false): Promise<void> {
+    if (this.sharedStopping) {
+      this.transportEpoch++;
+      return this.sharedStopping;
+    }
     const shared = this.sharedTransport;
     if(shared||this.sharedPreparing||!this.active)this.clearSharedStandby();
     if (!shared) return this.finishStop(preservePosition);

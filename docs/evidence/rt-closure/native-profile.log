@@ -1,0 +1,375 @@
+THREAD 44100 32 1 voluntary=0 involuntary=1 minorFaults=12 majorFaults=0
+PROFILE 44100 32 1 cpuP50=14.61 cpuP99=30.95 wallP99=31.11 automationMean=0.22 renderMean=14.63
+PCM 44100 1 69cd600b3f2c8ab5
+STRESS 44100 Hz 1 instances / 32 frames: mean 15.15 us, peak 254.98 us, deadline 725.62 us, CPU misses 0/4096, wall misses 0/4096, wall peak 255.35 us (excludes PCM verification)
+LATE 44100 32 4 block=705 cpu=2232.23 wall=2232.53 automation=2.12 render=2227.61
+LATE 44100 32 4 block=730 cpu=2066.30 wall=2066.87 automation=2.24 render=2061.80
+LATE 44100 32 4 block=3285 cpu=1643.59 wall=1644.01 automation=2.94 render=1638.75
+LATE 44100 32 4 block=3307 cpu=1016.02 wall=1016.58 automation=1.86 render=1012.87
+THREAD 44100 32 4 voluntary=0 involuntary=4 minorFaults=2 majorFaults=0
+PROFILE 44100 32 4 cpuP50=81.46 cpuP99=128.56 wallP99=129.48 automationMean=0.90 renderMean=84.02
+PCM 44100 4 3836280d65631c2b
+STRESS 44100 Hz 4 instances / 32 frames: mean 85.77 us, peak 2232.23 us, deadline 725.62 us, CPU misses 4/4096, wall misses 4/4096, wall peak 2232.53 us (excludes PCM verification)
+LATE 44100 32 6 block=74 cpu=916.18 wall=916.52 automation=3.57 render=909.96
+LATE 44100 32 6 block=90 cpu=746.58 wall=746.90 automation=3.13 render=741.82
+LATE 44100 32 6 block=1284 cpu=1040.82 wall=1041.12 automation=0.83 render=1038.55
+LATE 44100 32 6 block=1299 cpu=1064.30 wall=1065.08 automation=0.74 render=1060.96
+LATE 44100 32 6 block=1300 cpu=2428.90 wall=2551.68 automation=0.82 render=2406.14
+LATE 44100 32 6 block=1321 cpu=4130.42 wall=4322.04 automation=0.79 render=4078.62
+LATE 44100 32 6 block=1322 cpu=7006.59 wall=8738.74 automation=0.86 render=6998.77
+LATE 44100 32 6 block=1323 cpu=6854.30 wall=8698.75 automation=0.84 render=6849.17
+LATE 44100 32 6 block=1325 cpu=3338.20 wall=8862.79 automation=0.84 render=3242.87
+LATE 44100 32 6 block=1326 cpu=1432.53 wall=1432.89 automation=0.74 render=1429.89
+LATE 44100 32 6 block=1333 cpu=152.88 wall=789.01 automation=0.73 render=150.87
+THREAD 44100 32 6 voluntary=0 involuntary=13 minorFaults=0 majorFaults=0
+PROFILE 44100 32 6 cpuP50=125.68 cpuP99=267.41 wallP99=271.57 automationMean=1.44 renderMean=137.18
+PCM 44100 6 6834774fce303c43
+STRESS 44100 Hz 6 instances / 32 frames: mean 139.78 us, peak 7006.59 us, deadline 725.62 us, CPU misses 10/4096, wall misses 11/4096, wall peak 8862.79 us (excludes PCM verification)
+LATE 44100 32 8 block=2 cpu=1700.94 wall=1701.30 automation=3.17 render=1695.71
+LATE 44100 32 8 block=29 cpu=1051.59 wall=1051.94 automation=2.53 render=1047.43
+LATE 44100 32 8 block=117 cpu=1590.01 wall=1590.47 automation=5.21 render=1582.86
+LATE 44100 32 8 block=142 cpu=1284.98 wall=1285.36 automation=4.52 render=1279.00
+LATE 44100 32 8 block=207 cpu=278.50 wall=4367.61 automation=5.30 render=270.35
+LATE 44100 32 8 block=251 cpu=730.43 wall=730.90 automation=5.16 render=722.45
+LATE 44100 32 8 block=256 cpu=854.93 wall=855.25 automation=3.95 render=848.38
+LATE 44100 32 8 block=330 cpu=1159.89 wall=1160.33 automation=911.67 render=246.62
+LATE 44100 32 8 block=1307 cpu=765.28 wall=765.59 automation=1.15 render=710.20
+LATE 44100 32 8 block=2007 cpu=821.55 wall=821.96 automation=1.15 render=816.90
+LATE 44100 32 8 block=3155 cpu=758.79 wall=759.37 automation=4.25 render=752.46
+LATE 44100 32 8 block=3349 cpu=1687.55 wall=1687.86 automation=4.98 render=1680.31
+LATE 44100 32 8 block=3360 cpu=1352.63 wall=1353.55 automation=4.90 render=1345.34
+LATE 44100 32 8 block=3473 cpu=1216.04 wall=1216.39 automation=3.43 render=1209.71
+LATE 44100 32 8 block=3484 cpu=1828.81 wall=1829.16 automation=3.74 render=1823.46
+THREAD 44100 32 8 voluntary=0 involuntary=6 minorFaults=0 majorFaults=0
+PROFILE 44100 32 8 cpuP50=171.63 cpuP99=428.67 wallP99=430.52 automationMean=2.25 renderMean=187.21
+PCM 44100 8 223d526a05f24c93
+STRESS 44100 Hz 8 instances / 32 frames: mean 191.00 us, peak 1828.81 us, deadline 725.62 us, CPU misses 14/4096, wall misses 15/4096, wall peak 4367.61 us (excludes PCM verification)
+THREAD 48000 32 1 voluntary=0 involuntary=0 minorFaults=0 majorFaults=0
+PROFILE 48000 32 1 cpuP50=14.87 cpuP99=57.86 wallP99=58.17 automationMean=0.22 renderMean=15.44
+PCM 48000 1 8c1cc11d186b81f7
+STRESS 48000 Hz 1 instances / 32 frames: mean 16.03 us, peak 233.60 us, deadline 666.67 us, CPU misses 0/4096, wall misses 0/4096, wall peak 233.81 us (excludes PCM verification)
+LATE 48000 32 4 block=384 cpu=2182.67 wall=2183.24 automation=1.26 render=2178.92
+LATE 48000 32 4 block=406 cpu=2134.21 wall=2134.81 automation=2.67 render=2129.50
+LATE 48000 32 4 block=428 cpu=2135.95 wall=2136.42 automation=2.55 render=2131.74
+LATE 48000 32 4 block=450 cpu=2140.80 wall=2141.22 automation=2.44 render=2137.05
+LATE 48000 32 4 block=472 cpu=2147.24 wall=2147.66 automation=3.32 render=2142.34
+LATE 48000 32 4 block=493 cpu=2137.36 wall=2137.76 automation=2.43 render=2133.68
+LATE 48000 32 4 block=526 cpu=2133.25 wall=2133.65 automation=2.62 render=2128.82
+LATE 48000 32 4 block=558 cpu=2146.76 wall=2147.08 automation=1.25 render=2144.58
+LATE 48000 32 4 block=580 cpu=1635.58 wall=1635.95 automation=1.30 render=1633.40
+LATE 48000 32 4 block=581 cpu=833.26 wall=833.59 automation=3.44 render=828.30
+LATE 48000 32 4 block=1536 cpu=672.59 wall=672.92 automation=0.57 render=669.62
+LATE 48000 32 4 block=3912 cpu=1627.18 wall=1627.70 automation=3.00 render=1622.84
+THREAD 48000 32 4 voluntary=0 involuntary=3 minorFaults=0 majorFaults=0
+PROFILE 48000 32 4 cpuP50=83.35 cpuP99=177.96 wallP99=178.20 automationMean=0.95 renderMean=91.38
+PCM 48000 4 ab7a969bc33e1ec3
+STRESS 48000 Hz 4 instances / 32 frames: mean 93.16 us, peak 2182.67 us, deadline 666.67 us, CPU misses 12/4096, wall misses 12/4096, wall peak 2183.24 us (excludes PCM verification)
+LATE 48000 32 6 block=2104 cpu=2031.31 wall=2031.63 automation=0.81 render=2029.29
+LATE 48000 32 6 block=2123 cpu=1820.12 wall=1820.61 automation=0.98 render=1817.81
+LATE 48000 32 6 block=2135 cpu=1818.03 wall=1818.50 automation=0.87 render=1815.72
+LATE 48000 32 6 block=2149 cpu=2187.55 wall=2188.24 automation=0.88 render=2185.36
+LATE 48000 32 6 block=2172 cpu=2186.19 wall=2186.58 automation=0.82 render=2184.16
+LATE 48000 32 6 block=2194 cpu=1330.08 wall=1330.52 automation=0.76 render=1328.04
+LATE 48000 32 6 block=2765 cpu=4612.38 wall=4668.80 automation=0.78 render=4588.54
+LATE 48000 32 6 block=2766 cpu=2009.68 wall=2010.38 automation=0.78 render=2005.60
+LATE 48000 32 6 block=2769 cpu=1654.77 wall=1668.21 automation=0.74 render=1640.67
+THREAD 48000 32 6 voluntary=0 involuntary=3 minorFaults=0 majorFaults=0
+PROFILE 48000 32 6 cpuP50=125.17 cpuP99=285.71 wallP99=286.02 automationMean=1.40 renderMean=134.59
+PCM 48000 6 839760815b887657
+STRESS 48000 Hz 6 instances / 32 frames: mean 137.15 us, peak 4612.38 us, deadline 666.67 us, CPU misses 9/4096, wall misses 9/4096, wall peak 4668.80 us (excludes PCM verification)
+LATE 48000 32 8 block=699 cpu=846.94 wall=847.88 automation=2.52 render=841.99
+LATE 48000 32 8 block=944 cpu=770.09 wall=770.35 automation=3.32 render=764.87
+LATE 48000 32 8 block=1223 cpu=931.09 wall=931.80 automation=2.35 render=830.76
+LATE 48000 32 8 block=2452 cpu=1798.21 wall=1798.86 automation=1.12 render=1794.78
+LATE 48000 32 8 block=2495 cpu=752.37 wall=752.73 automation=1.20 render=748.01
+LATE 48000 32 8 block=2499 cpu=994.65 wall=995.06 automation=1.59 render=990.34
+LATE 48000 32 8 block=2530 cpu=845.05 wall=845.33 automation=1.34 render=840.82
+LATE 48000 32 8 block=2541 cpu=746.95 wall=747.22 automation=1.21 render=743.57
+LATE 48000 32 8 block=2546 cpu=1054.23 wall=1054.68 automation=1.36 render=1049.88
+LATE 48000 32 8 block=2548 cpu=783.16 wall=783.47 automation=1.09 render=780.09
+LATE 48000 32 8 block=2549 cpu=683.71 wall=683.99 automation=1.96 render=572.13
+LATE 48000 32 8 block=2552 cpu=1326.28 wall=1326.71 automation=1.21 render=1322.84
+LATE 48000 32 8 block=2561 cpu=1619.96 wall=1620.46 automation=1.45 render=1615.43
+LATE 48000 32 8 block=2562 cpu=2598.40 wall=2599.17 automation=1.38 render=2593.85
+LATE 48000 32 8 block=2564 cpu=834.31 wall=834.74 automation=1.18 render=830.96
+LATE 48000 32 8 block=2615 cpu=708.34 wall=708.66 automation=19.74 render=669.65
+LATE 48000 32 8 block=2616 cpu=802.94 wall=803.25 automation=1.00 render=800.00
+LATE 48000 32 8 block=2646 cpu=3979.08 wall=3979.84 automation=1.37 render=3640.72
+LATE 48000 32 8 block=2647 cpu=1232.05 wall=1232.71 automation=1.25 render=1228.52
+LATE 48000 32 8 block=2652 cpu=706.09 wall=706.51 automation=1.85 render=265.72
+LATE 48000 32 8 block=2666 cpu=2306.94 wall=2307.37 automation=1.24 render=2303.39
+LATE 48000 32 8 block=2669 cpu=3394.93 wall=3395.40 automation=1.39 render=3390.58
+LATE 48000 32 8 block=2675 cpu=1854.38 wall=1854.79 automation=1.19 render=1851.08
+LATE 48000 32 8 block=2762 cpu=3281.74 wall=3282.61 automation=1.28 render=3278.15
+LATE 48000 32 8 block=2790 cpu=1581.79 wall=1582.29 automation=1.54 render=1577.30
+LATE 48000 32 8 block=2793 cpu=852.78 wall=853.47 automation=1.55 render=847.63
+LATE 48000 32 8 block=2794 cpu=1565.62 wall=1566.24 automation=1.52 render=1560.89
+LATE 48000 32 8 block=2797 cpu=2574.86 wall=2575.57 automation=1.54 render=2570.15
+LATE 48000 32 8 block=2798 cpu=1407.59 wall=1408.14 automation=1.60 render=1402.52
+LATE 48000 32 8 block=2803 cpu=1390.73 wall=1392.51 automation=1.28 render=1384.11
+LATE 48000 32 8 block=2913 cpu=980.89 wall=981.47 automation=1.57 render=976.34
+LATE 48000 32 8 block=2917 cpu=859.46 wall=860.03 automation=1.74 render=854.80
+LATE 48000 32 8 block=2923 cpu=864.56 wall=865.28 automation=1.62 render=858.81
+LATE 48000 32 8 block=2947 cpu=890.18 wall=890.66 automation=1.55 render=885.80
+LATE 48000 32 8 block=2967 cpu=1364.59 wall=1365.03 automation=1.47 render=1360.07
+LATE 48000 32 8 block=2969 cpu=2701.99 wall=2702.70 automation=1.61 render=2697.64
+LATE 48000 32 8 block=2970 cpu=888.87 wall=889.51 automation=1.56 render=884.22
+LATE 48000 32 8 block=2971 cpu=924.77 wall=925.21 automation=1.60 render=920.11
+LATE 48000 32 8 block=2972 cpu=2470.27 wall=2470.90 automation=1.64 render=2465.15
+LATE 48000 32 8 block=2973 cpu=3216.24 wall=3218.31 automation=1.41 render=3207.58
+LATE 48000 32 8 block=3228 cpu=2288.20 wall=2288.86 automation=8.79 render=2276.15
+LATE 48000 32 8 block=3229 cpu=1232.31 wall=1233.05 automation=5.15 render=1225.19
+LATE 48000 32 8 block=3237 cpu=1114.44 wall=1114.82 automation=3.64 render=1108.58
+THREAD 48000 32 8 voluntary=0 involuntary=7 minorFaults=0 majorFaults=0
+PROFILE 48000 32 8 cpuP50=174.31 cpuP99=708.34 wallP99=708.66 automationMean=2.23 renderMean=200.13
+PCM 48000 8 bdb644855192bd23
+STRESS 48000 Hz 8 instances / 32 frames: mean 204.23 us, peak 3979.08 us, deadline 666.67 us, CPU misses 43/4096, wall misses 43/4096, wall peak 3979.84 us (excludes PCM verification)
+LATE 44100 64 1 block=1781 cpu=1868.92 wall=1869.42 automation=0.19 render=1868.07
+LATE 44100 64 1 block=1785 cpu=1913.85 wall=1914.24 automation=0.19 render=1912.96
+LATE 44100 64 1 block=1820 cpu=1963.81 wall=1964.47 automation=0.19 render=1963.00
+LATE 44100 64 1 block=1885 cpu=6275.31 wall=6275.96 automation=0.19 render=6274.20
+LATE 44100 64 1 block=1949 cpu=6290.76 wall=6291.46 automation=0.19 render=6289.91
+LATE 44100 64 1 block=2013 cpu=6285.19 wall=6286.18 automation=0.31 render=6284.34
+THREAD 44100 64 1 voluntary=0 involuntary=0 minorFaults=0 majorFaults=0
+PROFILE 44100 64 1 cpuP50=29.20 cpuP99=74.83 wallP99=75.11 automationMean=0.30 renderMean=40.32
+PCM 44100 1 2b2c68aabba0d87d
+STRESS 44100 Hz 1 instances / 64 frames: mean 41.02 us, peak 6290.76 us, deadline 1451.25 us, CPU misses 6/4096, wall misses 6/4096, wall peak 6291.46 us (excludes PCM verification)
+LATE 44100 64 4 block=24 cpu=4318.30 wall=4318.98 automation=3.35 render=4312.99
+LATE 44100 64 4 block=26 cpu=2134.92 wall=2135.38 automation=2.03 render=2131.03
+LATE 44100 64 4 block=39 cpu=1789.57 wall=1789.97 automation=3.78 render=1783.41
+LATE 44100 64 4 block=2381 cpu=1456.51 wall=1457.09 automation=0.66 render=1453.82
+LATE 44100 64 4 block=2809 cpu=2157.69 wall=2158.20 automation=0.77 render=2154.86
+LATE 44100 64 4 block=2812 cpu=2234.91 wall=2235.33 automation=0.82 render=2064.89
+LATE 44100 64 4 block=2813 cpu=5013.64 wall=5014.60 automation=0.77 render=5010.42
+LATE 44100 64 4 block=3387 cpu=1612.45 wall=1612.98 automation=5.73 render=1603.53
+LATE 44100 64 4 block=3609 cpu=3162.85 wall=3163.34 automation=5.00 render=3154.90
+LATE 44100 64 4 block=3612 cpu=1517.57 wall=1518.15 automation=1.44 render=1514.95
+LATE 44100 64 4 block=3617 cpu=1478.31 wall=1478.74 automation=3.41 render=1473.52
+LATE 44100 64 4 block=3619 cpu=2345.00 wall=2345.32 automation=2.68 render=2340.82
+LATE 44100 64 4 block=3621 cpu=1698.04 wall=1698.39 automation=2.89 render=1693.66
+LATE 44100 64 4 block=3624 cpu=1981.46 wall=1981.77 automation=2.96 render=1976.89
+LATE 44100 64 4 block=3626 cpu=1817.31 wall=1817.71 automation=3.76 render=1811.84
+LATE 44100 64 4 block=3627 cpu=1595.72 wall=1596.38 automation=2.88 render=1591.33
+LATE 44100 64 4 block=3628 cpu=2029.95 wall=2030.34 automation=2.83 render=2025.59
+LATE 44100 64 4 block=3632 cpu=3355.82 wall=3356.22 automation=3.59 render=3350.27
+LATE 44100 64 4 block=3635 cpu=1582.20 wall=1582.48 automation=2.40 render=1578.75
+LATE 44100 64 4 block=3643 cpu=1694.39 wall=1695.19 automation=4.37 render=1687.91
+LATE 44100 64 4 block=3904 cpu=3175.04 wall=3175.59 automation=125.32 render=2970.19
+LATE 44100 64 4 block=3905 cpu=1827.91 wall=1828.68 automation=181.37 render=1644.71
+LATE 44100 64 4 block=3933 cpu=2954.17 wall=2954.85 automation=108.42 render=2843.50
+THREAD 44100 64 4 voluntary=0 involuntary=6 minorFaults=0 majorFaults=0
+PROFILE 44100 64 4 cpuP50=189.59 cpuP99=823.62 wallP99=824.02 automationMean=1.62 renderMean=209.67
+PCM 44100 4 3f2c7d7701e671a7
+STRESS 44100 Hz 4 instances / 64 frames: mean 212.46 us, peak 5013.64 us, deadline 1451.25 us, CPU misses 23/4096, wall misses 23/4096, wall peak 5014.60 us (excludes PCM verification)
+LATE 44100 64 6 block=1216 cpu=2829.43 wall=2830.09 automation=0.79 render=2826.51
+LATE 44100 64 6 block=1281 cpu=1956.26 wall=1956.83 automation=0.94 render=1952.97
+LATE 44100 64 6 block=1425 cpu=1453.37 wall=1454.16 automation=0.85 render=1450.74
+LATE 44100 64 6 block=1456 cpu=2362.00 wall=2362.49 automation=1.24 render=2357.62
+LATE 44100 64 6 block=1461 cpu=2122.76 wall=2123.13 automation=0.86 render=2120.02
+LATE 44100 64 6 block=2021 cpu=4326.31 wall=4327.15 automation=1.44 render=4321.71
+LATE 44100 64 6 block=2024 cpu=3539.82 wall=3540.31 automation=1.05 render=3536.21
+LATE 44100 64 6 block=2027 cpu=2938.02 wall=2938.61 automation=1.05 render=2934.57
+LATE 44100 64 6 block=2028 cpu=3046.93 wall=3047.52 automation=1.34 render=3042.76
+LATE 44100 64 6 block=2029 cpu=2934.85 wall=2935.44 automation=1.24 render=2931.12
+LATE 44100 64 6 block=2129 cpu=2479.16 wall=2479.53 automation=1.04 render=2476.22
+LATE 44100 64 6 block=2130 cpu=2312.03 wall=2312.65 automation=1.13 render=2308.40
+LATE 44100 64 6 block=2132 cpu=2019.84 wall=2020.30 automation=1.03 render=2016.78
+LATE 44100 64 6 block=2283 cpu=1522.40 wall=1522.90 automation=0.96 render=1519.09
+LATE 44100 64 6 block=2287 cpu=2125.96 wall=2126.43 automation=1.09 render=2122.35
+LATE 44100 64 6 block=2875 cpu=1877.79 wall=1878.42 automation=0.92 render=1875.12
+LATE 44100 64 6 block=2883 cpu=4351.11 wall=4351.74 automation=0.97 render=4347.34
+LATE 44100 64 6 block=3803 cpu=4032.91 wall=4033.49 automation=4.91 render=4025.19
+LATE 44100 64 6 block=3804 cpu=5069.03 wall=5069.69 automation=4.58 render=5062.15
+LATE 44100 64 6 block=3840 cpu=2301.18 wall=2301.64 automation=4.37 render=2294.59
+LATE 44100 64 6 block=3843 cpu=4082.70 wall=4083.15 automation=4.18 render=4076.56
+LATE 44100 64 6 block=3845 cpu=2839.10 wall=2839.55 automation=4.58 render=2831.94
+LATE 44100 64 6 block=3848 cpu=3160.25 wall=3160.68 automation=5.10 render=3152.15
+LATE 44100 64 6 block=3849 cpu=3203.57 wall=3204.05 automation=5.01 render=3195.32
+LATE 44100 64 6 block=3850 cpu=1910.11 wall=1910.60 automation=19.64 render=1888.38
+LATE 44100 64 6 block=3853 cpu=2082.41 wall=2082.88 automation=7.33 render=2071.92
+LATE 44100 64 6 block=3856 cpu=1749.99 wall=1750.44 automation=5.01 render=1742.07
+LATE 44100 64 6 block=3857 cpu=3430.13 wall=3430.58 automation=4.65 render=3422.40
+LATE 44100 64 6 block=3858 cpu=2685.69 wall=2686.25 automation=5.74 render=2676.91
+LATE 44100 64 6 block=3860 cpu=3335.35 wall=3335.83 automation=4.38 render=3328.40
+LATE 44100 64 6 block=3868 cpu=1782.31 wall=1782.71 automation=4.52 render=1775.41
+LATE 44100 64 6 block=3869 cpu=1765.24 wall=1765.66 automation=4.02 render=1758.19
+LATE 44100 64 6 block=3870 cpu=1770.83 wall=1771.29 automation=3.23 render=1765.54
+LATE 44100 64 6 block=3871 cpu=2231.22 wall=2231.55 automation=3.50 render=2226.52
+LATE 44100 64 6 block=3874 cpu=2107.24 wall=2107.69 automation=4.75 render=2099.85
+LATE 44100 64 6 block=3876 cpu=1933.15 wall=1933.60 automation=5.13 render=1925.48
+LATE 44100 64 6 block=3877 cpu=2313.98 wall=2314.42 automation=4.54 render=2307.47
+LATE 44100 64 6 block=3928 cpu=4015.14 wall=4015.67 automation=4.99 render=4007.73
+LATE 44100 64 6 block=3932 cpu=2874.45 wall=2874.93 automation=5.30 render=2866.51
+LATE 44100 64 6 block=3933 cpu=2835.99 wall=2836.60 automation=6.36 render=2826.10
+LATE 44100 64 6 block=3934 cpu=3001.39 wall=3001.97 automation=6.52 render=2991.81
+LATE 44100 64 6 block=3935 cpu=3762.76 wall=3763.43 automation=6.98 render=3752.29
+LATE 44100 64 6 block=3936 cpu=2309.28 wall=2309.94 automation=6.31 render=2299.65
+LATE 44100 64 6 block=3939 cpu=3997.52 wall=3998.12 automation=4.35 render=3991.68
+THREAD 44100 64 6 voluntary=0 involuntary=7 minorFaults=0 majorFaults=0
+PROFILE 44100 64 6 cpuP50=284.63 cpuP99=1765.24 wallP99=1765.66 automationMean=2.06 renderMean=320.63
+PCM 44100 6 7e446f94600dd035
+STRESS 44100 Hz 6 instances / 64 frames: mean 324.30 us, peak 5069.03 us, deadline 1451.25 us, CPU misses 44/4096, wall misses 44/4096, wall peak 5069.69 us (excludes PCM verification)
+LATE 44100 64 8 block=22 cpu=1870.06 wall=1870.64 automation=6.25 render=1860.00
+LATE 44100 64 8 block=44 cpu=2443.76 wall=2444.54 automation=6.06 render=369.48
+LATE 44100 64 8 block=81 cpu=1518.42 wall=1518.77 automation=5.31 render=1510.21
+LATE 44100 64 8 block=2435 cpu=367.09 wall=4870.24 automation=1.00 render=364.16
+LATE 44100 64 8 block=3003 cpu=3178.87 wall=3179.77 automation=1.15 render=3175.34
+THREAD 44100 64 8 voluntary=0 involuntary=13 minorFaults=0 majorFaults=0
+PROFILE 44100 64 8 cpuP50=444.62 cpuP99=583.95 wallP99=585.96 automationMean=2.76 renderMean=414.62
+PCM 44100 8 62d9256e32e682eb
+STRESS 44100 Hz 8 instances / 64 frames: mean 420.32 us, peak 3178.87 us, deadline 1451.25 us, CPU misses 4/4096, wall misses 5/4096, wall peak 4870.24 us (excludes PCM verification)
+LATE 48000 64 1 block=503 cpu=1819.71 wall=1820.55 automation=0.29 render=1818.96
+THREAD 48000 64 1 voluntary=0 involuntary=0 minorFaults=0 majorFaults=0
+PROFILE 48000 64 1 cpuP50=36.37 cpuP99=83.01 wallP99=83.24 automationMean=0.34 renderMean=35.63
+PCM 48000 1 f23d25acec9be795
+STRESS 48000 Hz 1 instances / 64 frames: mean 36.40 us, peak 1819.71 us, deadline 1333.33 us, CPU misses 1/4096, wall misses 1/4096, wall peak 1820.55 us (excludes PCM verification)
+LATE 48000 64 4 block=3451 cpu=1881.20 wall=1881.84 automation=1.94 render=1877.56
+LATE 48000 64 4 block=3457 cpu=6458.92 wall=6459.52 automation=2.52 render=6454.74
+LATE 48000 64 4 block=3460 cpu=3918.95 wall=3919.75 automation=3.63 render=3914.23
+LATE 48000 64 4 block=3466 cpu=7336.86 wall=7337.74 automation=3.62 render=7331.27
+LATE 48000 64 4 block=3470 cpu=4793.92 wall=4794.60 automation=2.32 render=4789.99
+LATE 48000 64 4 block=3479 cpu=3281.91 wall=3282.79 automation=4.22 render=3275.53
+LATE 48000 64 4 block=3482 cpu=2513.69 wall=2514.22 automation=3.55 render=2507.94
+LATE 48000 64 4 block=3490 cpu=8017.59 wall=8018.24 automation=4.25 render=8011.52
+LATE 48000 64 4 block=3492 cpu=6846.21 wall=6847.38 automation=15.55 render=6828.85
+LATE 48000 64 4 block=3493 cpu=12850.66 wall=12852.60 automation=5.85 render=12842.64
+LATE 48000 64 4 block=3494 cpu=3640.16 wall=3642.26 automation=12.58 render=3624.59
+LATE 48000 64 4 block=3662 cpu=2023.86 wall=2024.60 automation=3.05 render=2018.43
+LATE 48000 64 4 block=3663 cpu=5216.25 wall=5217.02 automation=4.24 render=5210.02
+LATE 48000 64 4 block=3664 cpu=1444.62 wall=1446.50 automation=1017.00 render=425.37
+THREAD 48000 64 4 voluntary=0 involuntary=5 minorFaults=0 majorFaults=0
+PROFILE 48000 64 4 cpuP50=220.28 cpuP99=298.21 wallP99=298.47 automationMean=1.73 renderMean=226.12
+PCM 48000 4 c84adc5aba3afbb3
+STRESS 48000 Hz 4 instances / 64 frames: mean 229.25 us, peak 12850.66 us, deadline 1333.33 us, CPU misses 14/4096, wall misses 14/4096, wall peak 12852.60 us (excludes PCM verification)
+LATE 48000 64 6 block=1762 cpu=2600.04 wall=2600.57 automation=0.76 render=2597.79
+LATE 48000 64 6 block=3863 cpu=18454.96 wall=19165.65 automation=143.17 render=18309.18
+LATE 48000 64 6 block=3864 cpu=1826.82 wall=1827.23 automation=244.71 render=1580.34
+THREAD 48000 64 6 voluntary=0 involuntary=28 minorFaults=0 majorFaults=0
+PROFILE 48000 64 6 cpuP50=248.68 cpuP99=413.33 wallP99=413.88 automationMean=2.07 renderMean=284.25
+PCM 48000 6 70128fafc16fbafb
+STRESS 48000 Hz 6 instances / 64 frames: mean 287.89 us, peak 18454.96 us, deadline 1333.33 us, CPU misses 3/4096, wall misses 3/4096, wall peak 19165.65 us (excludes PCM verification)
+THREAD 48000 64 8 voluntary=0 involuntary=9 minorFaults=0 majorFaults=0
+PROFILE 48000 64 8 cpuP50=322.91 cpuP99=459.66 wallP99=461.77 automationMean=1.92 renderMean=325.53
+PCM 48000 8 778c175001663153
+STRESS 48000 Hz 8 instances / 64 frames: mean 328.99 us, peak 1112.68 us, deadline 1333.33 us, CPU misses 0/4096, wall misses 0/4096, wall peak 1113.27 us (excludes PCM verification)
+THREAD 44100 128 1 voluntary=0 involuntary=1 minorFaults=0 majorFaults=0
+PROFILE 44100 128 1 cpuP50=51.25 cpuP99=96.52 wallP99=97.14 automationMean=0.24 renderMean=53.71
+PCM 44100 1 59664ace34bc2013
+STRESS 44100 Hz 1 instances / 128 frames: mean 54.26 us, peak 397.80 us, deadline 2902.49 us, CPU misses 0/4096, wall misses 0/4096, wall peak 398.13 us (excludes PCM verification)
+LATE 44100 128 4 block=697 cpu=4185.65 wall=4186.24 automation=3.00 render=4180.84
+LATE 44100 128 4 block=1116 cpu=17607.96 wall=19581.56 automation=0.56 render=17603.67
+THREAD 44100 128 4 voluntary=0 involuntary=25 minorFaults=0 majorFaults=0
+PROFILE 44100 128 4 cpuP50=313.39 cpuP99=549.54 wallP99=549.79 automationMean=1.14 renderMean=332.85
+PCM 44100 4 18cfe95d5e5e10d3
+STRESS 44100 Hz 4 instances / 128 frames: mean 334.95 us, peak 17607.96 us, deadline 2902.49 us, CPU misses 2/4096, wall misses 2/4096, wall peak 19581.56 us (excludes PCM verification)
+LATE 44100 128 6 block=1673 cpu=4468.80 wall=4469.60 automation=0.80 render=4465.63
+LATE 44100 128 6 block=1830 cpu=6344.01 wall=8059.03 automation=0.81 render=6338.94
+LATE 44100 128 6 block=1841 cpu=843.50 wall=4295.89 automation=0.77 render=840.12
+LATE 44100 128 6 block=2386 cpu=3078.05 wall=3078.81 automation=0.91 render=3074.27
+THREAD 44100 128 6 voluntary=0 involuntary=27 minorFaults=0 majorFaults=0
+PROFILE 44100 128 6 cpuP50=480.05 cpuP99=951.77 wallP99=960.55 automationMean=1.97 renderMean=522.78
+PCM 44100 6 f2d86147f2a897cf
+STRESS 44100 Hz 6 instances / 128 frames: mean 526.35 us, peak 6344.01 us, deadline 2902.49 us, CPU misses 3/4096, wall misses 4/4096, wall peak 8059.03 us (excludes PCM verification)
+LATE 44100 128 8 block=50 cpu=3557.84 wall=3568.94 automation=5.07 render=3550.63
+LATE 44100 128 8 block=1345 cpu=654.79 wall=3161.05 automation=1.01 render=651.43
+LATE 44100 128 8 block=2862 cpu=3100.48 wall=3101.92 automation=1.01 render=3097.55
+THREAD 44100 128 8 voluntary=0 involuntary=32 minorFaults=0 majorFaults=0
+PROFILE 44100 128 8 cpuP50=624.62 cpuP99=861.31 wallP99=878.47 automationMean=2.09 renderMean=638.38
+PCM 44100 8 4c381cecdc9ed573
+STRESS 44100 Hz 8 instances / 128 frames: mean 642.18 us, peak 3557.84 us, deadline 2902.49 us, CPU misses 2/4096, wall misses 3/4096, wall peak 3568.94 us (excludes PCM verification)
+THREAD 48000 128 1 voluntary=0 involuntary=0 minorFaults=0 majorFaults=0
+PROFILE 48000 128 1 cpuP50=51.30 cpuP99=72.44 wallP99=72.64 automationMean=0.24 renderMean=52.58
+PCM 48000 1 060a71db02637557
+STRESS 48000 Hz 1 instances / 128 frames: mean 53.13 us, peak 136.26 us, deadline 2666.67 us, CPU misses 0/4096, wall misses 0/4096, wall peak 136.46 us (excludes PCM verification)
+LATE 48000 128 4 block=3825 cpu=3417.96 wall=3418.61 automation=3.48 render=3412.46
+THREAD 48000 128 4 voluntary=0 involuntary=22 minorFaults=0 majorFaults=0
+PROFILE 48000 128 4 cpuP50=312.42 cpuP99=516.49 wallP99=517.90 automationMean=1.30 renderMean=330.24
+PCM 48000 4 e74d1c1aa9570a77
+STRESS 48000 Hz 4 instances / 128 frames: mean 332.54 us, peak 3417.96 us, deadline 2666.67 us, CPU misses 1/4096, wall misses 1/4096, wall peak 3418.61 us (excludes PCM verification)
+LATE 48000 128 6 block=58 cpu=4573.89 wall=4574.55 automation=4.90 render=4566.26
+LATE 48000 128 6 block=60 cpu=3463.75 wall=3464.81 automation=5.44 render=3455.65
+LATE 48000 128 6 block=61 cpu=4010.41 wall=4011.41 automation=5.17 render=4002.60
+LATE 48000 128 6 block=99 cpu=2873.95 wall=2874.33 automation=4.95 render=2866.61
+LATE 48000 128 6 block=142 cpu=3598.47 wall=3599.14 automation=4.20 render=3592.29
+LATE 48000 128 6 block=187 cpu=4149.67 wall=4150.67 automation=6.03 render=4140.20
+LATE 48000 128 6 block=3742 cpu=4463.15 wall=4463.78 automation=2.22 render=4459.49
+THREAD 48000 128 6 voluntary=0 involuntary=15 minorFaults=0 majorFaults=0
+PROFILE 48000 128 6 cpuP50=498.00 cpuP99=884.00 wallP99=886.66 automationMean=2.53 renderMean=548.96
+PCM 48000 6 bc317180150aef5d
+STRESS 48000 Hz 6 instances / 128 frames: mean 553.18 us, peak 4573.89 us, deadline 2666.67 us, CPU misses 7/4096, wall misses 7/4096, wall peak 4574.55 us (excludes PCM verification)
+LATE 48000 128 8 block=260 cpu=3237.74 wall=3238.26 automation=2.81 render=3233.18
+LATE 48000 128 8 block=263 cpu=3408.23 wall=3409.20 automation=5.69 render=3399.59
+LATE 48000 128 8 block=738 cpu=2927.32 wall=2927.88 automation=6.24 render=2918.09
+LATE 48000 128 8 block=781 cpu=3597.58 wall=3598.01 automation=3.85 render=3591.85
+LATE 48000 128 8 block=1038 cpu=5266.81 wall=5267.98 automation=1.15 render=5262.78
+LATE 48000 128 8 block=3642 cpu=3264.73 wall=3265.29 automation=4.53 render=3258.33
+LATE 48000 128 8 block=3839 cpu=2736.90 wall=2737.35 automation=3.37 render=2731.73
+LATE 48000 128 8 block=3851 cpu=2700.25 wall=2700.68 automation=3.44 render=2694.95
+LATE 48000 128 8 block=3869 cpu=2672.18 wall=2672.62 automation=3.82 render=2666.78
+LATE 48000 128 8 block=3878 cpu=2672.73 wall=2673.14 automation=4.43 render=2666.39
+LATE 48000 128 8 block=3889 cpu=2687.17 wall=2687.50 automation=4.10 render=2681.31
+LATE 48000 128 8 block=3900 cpu=2685.89 wall=2686.34 automation=3.51 render=2680.23
+LATE 48000 128 8 block=3912 cpu=2708.58 wall=2709.02 automation=4.38 render=2702.32
+LATE 48000 128 8 block=3939 cpu=2676.54 wall=2677.22 automation=3.88 render=2670.81
+THREAD 48000 128 8 voluntary=0 involuntary=51 minorFaults=0 majorFaults=0
+PROFILE 48000 128 8 cpuP50=645.91 cpuP99=1358.55 wallP99=1358.88 automationMean=2.25 renderMean=683.07
+PCM 48000 8 5a890783c14eb58b
+STRESS 48000 Hz 8 instances / 128 frames: mean 687.18 us, peak 5266.81 us, deadline 2666.67 us, CPU misses 14/4096, wall misses 14/4096, wall peak 5267.98 us (excludes PCM verification)
+THREAD 44100 256 1 voluntary=0 involuntary=28 minorFaults=0 majorFaults=0
+PROFILE 44100 256 1 cpuP50=101.07 cpuP99=227.46 wallP99=231.13 automationMean=0.32 renderMean=109.82
+PCM 44100 1 680e2c40f054e6d3
+STRESS 44100 Hz 1 instances / 256 frames: mean 111.00 us, peak 3127.36 us, deadline 5804.99 us, CPU misses 0/4096, wall misses 0/4096, wall peak 5122.92 us (excludes PCM verification)
+LATE 44100 256 4 block=2184 cpu=6244.05 wall=6245.15 automation=0.77 render=6241.30
+LATE 44100 256 4 block=2350 cpu=5344.00 wall=5984.71 automation=0.54 render=5340.14
+LATE 44100 256 4 block=2351 cpu=3809.76 wall=6103.08 automation=0.66 render=3806.03
+THREAD 44100 256 4 voluntary=0 involuntary=278 minorFaults=0 majorFaults=0
+PROFILE 44100 256 4 cpuP50=672.17 cpuP99=1361.98 wallP99=1400.79 automationMean=1.55 renderMean=714.73
+PCM 44100 4 eb7ea6e8b4e3a51f
+STRESS 44100 Hz 4 instances / 256 frames: mean 717.74 us, peak 6244.05 us, deadline 5804.99 us, CPU misses 1/4096, wall misses 3/4096, wall peak 6245.15 us (excludes PCM verification)
+LATE 44100 256 6 block=530 cpu=3287.39 wall=8160.51 automation=5.29 render=3278.77
+LATE 44100 256 6 block=2467 cpu=7951.96 wall=10588.50 automation=1.03 render=7737.32
+THREAD 44100 256 6 voluntary=0 involuntary=121 minorFaults=0 majorFaults=0
+PROFILE 44100 256 6 cpuP50=998.67 cpuP99=1981.14 wallP99=2019.76 automationMean=2.47 renderMean=1093.43
+PCM 44100 6 4a2cc2d2d586dfdd
+STRESS 44100 Hz 6 instances / 256 frames: mean 1098.19 us, peak 7951.96 us, deadline 5804.99 us, CPU misses 1/4096, wall misses 2/4096, wall peak 10588.50 us (excludes PCM verification)
+LATE 44100 256 8 block=167 cpu=2562.07 wall=6346.32 automation=41.42 render=2516.93
+LATE 44100 256 8 block=1564 cpu=9345.54 wall=9346.43 automation=0.99 render=9342.58
+LATE 44100 256 8 block=1566 cpu=6262.18 wall=6262.88 automation=0.99 render=6259.20
+LATE 44100 256 8 block=3285 cpu=9090.56 wall=11303.25 automation=523.90 render=8561.46
+LATE 44100 256 8 block=3290 cpu=6538.67 wall=11182.77 automation=486.61 render=6023.11
+THREAD 44100 256 8 voluntary=0 involuntary=169 minorFaults=0 majorFaults=0
+PROFILE 44100 256 8 cpuP50=1242.18 cpuP99=2562.07 wallP99=2647.93 automationMean=3.41 renderMean=1312.38
+PCM 44100 8 eed3acb1e29e050b
+STRESS 44100 Hz 8 instances / 256 frames: mean 1318.02 us, peak 9345.54 us, deadline 5804.99 us, CPU misses 4/4096, wall misses 5/4096, wall peak 11303.25 us (excludes PCM verification)
+THREAD 48000 256 1 voluntary=0 involuntary=3 minorFaults=0 majorFaults=0
+PROFILE 48000 256 1 cpuP50=103.42 cpuP99=198.84 wallP99=199.20 automationMean=0.26 renderMean=109.64
+PCM 48000 1 87ea241dec33d56e
+STRESS 48000 Hz 1 instances / 256 frames: mean 110.24 us, peak 572.03 us, deadline 5333.33 us, CPU misses 0/4096, wall misses 0/4096, wall peak 572.42 us (excludes PCM verification)
+LATE 48000 256 4 block=838 cpu=4405.00 wall=6551.91 automation=46.66 render=4355.38
+LATE 48000 256 4 block=839 cpu=8039.68 wall=10326.08 automation=649.73 render=7387.13
+LATE 48000 256 4 block=842 cpu=4961.14 wall=6501.27 automation=276.00 render=4630.95
+LATE 48000 256 4 block=948 cpu=5388.30 wall=5389.06 automation=3.89 render=5382.58
+THREAD 48000 256 4 voluntary=0 involuntary=167 minorFaults=0 majorFaults=0
+PROFILE 48000 256 4 cpuP50=624.20 cpuP99=1295.83 wallP99=1434.71 automationMean=1.96 renderMean=662.32
+PCM 48000 4 66040b47d7c37cab
+STRESS 48000 Hz 4 instances / 256 frames: mean 665.55 us, peak 8039.68 us, deadline 5333.33 us, CPU misses 2/4096, wall misses 4/4096, wall peak 10326.08 us (excludes PCM verification)
+LATE 48000 256 6 block=2041 cpu=6940.34 wall=8368.10 automation=0.97 render=6932.34
+LATE 48000 256 6 block=2042 cpu=5775.06 wall=6865.13 automation=0.84 render=5757.55
+LATE 48000 256 6 block=2054 cpu=3555.95 wall=7112.85 automation=0.85 render=3551.14
+LATE 48000 256 6 block=2741 cpu=6042.30 wall=6043.08 automation=0.82 render=6039.80
+LATE 48000 256 6 block=2743 cpu=7784.75 wall=7785.59 automation=0.79 render=7781.73
+THREAD 48000 256 6 voluntary=0 involuntary=156 minorFaults=0 majorFaults=0
+PROFILE 48000 256 6 cpuP50=939.88 cpuP99=1818.94 wallP99=1902.26 automationMean=2.12 renderMean=1003.69
+PCM 48000 6 c8e163bb5e347fa0
+STRESS 48000 Hz 6 instances / 256 frames: mean 1007.79 us, peak 7784.75 us, deadline 5333.33 us, CPU misses 4/4096, wall misses 5/4096, wall peak 8368.10 us (excludes PCM verification)
+LATE 48000 256 8 block=1063 cpu=19811.89 wall=19813.69 automation=0.98 render=19808.48
+LATE 48000 256 8 block=1067 cpu=7975.25 wall=8054.48 automation=0.97 render=7971.84
+LATE 48000 256 8 block=1490 cpu=5502.81 wall=5614.16 automation=1.21 render=5431.51
+LATE 48000 256 8 block=2892 cpu=5689.68 wall=5690.37 automation=1.01 render=5686.06
+LATE 48000 256 8 block=3084 cpu=8918.45 wall=11592.82 automation=539.02 render=8373.74
+LATE 48000 256 8 block=3089 cpu=2245.26 wall=5605.60 automation=56.32 render=2185.78
+THREAD 48000 256 8 voluntary=0 involuntary=131 minorFaults=0 majorFaults=0
+PROFILE 48000 256 8 cpuP50=1254.39 cpuP99=2525.65 wallP99=2564.70 automationMean=3.02 renderMean=1309.73
+PCM 48000 8 29241ab7b63aaef3
+STRESS 48000 Hz 8 instances / 256 frames: mean 1314.92 us, peak 19811.89 us, deadline 5333.33 us, CPU misses 5/4096, wall misses 6/4096, wall peak 19813.69 us (excludes PCM verification)
+PASS: held six-note chords, full cutoff/res sweeps, finite PCM and zero scoped C++ allocations/frees

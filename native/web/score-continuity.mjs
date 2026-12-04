@@ -14,7 +14,7 @@ const events = [note(0,'noteOn',60),note(50,'noteOff',60),
   note(120,'noteOn',69),note(160,'noteOff',69)];
 const outgoing = [events[0],events[1],note(150,'noteOn',69),events[3]];
 
-function render(rate, block, isolated, update) {
+function render(rate, block, isolated, update, changeMixer = false) {
   const track = source.tracks[0];
   const project = {...source,focusedTrackIndex:0,tracks:[{
     ...track,volume:.5,pan:0,mute:false,solo:false,events:update?outgoing:events,
@@ -36,6 +36,15 @@ function render(rate, block, isolated, update) {
         assert.equal(engine.replaceScore([{track:0,events:bad}]),false);
         assert(engine.replaceScore([{track:0,events:prepareStudioScore(events)}]));
       }
+      if (frame===512&&changeMixer) {
+        const mixer=engine.prepareMixer({
+          format:'sy1-native-studio-mixer',version:1,projectId:project.editableProject.id,
+          masterTrimDb:project.masterTrimDb,tracks:[
+            {trackId:track.trackId,volume:.31,pan:0,mute:false,solo:false}
+          ]
+        });
+        assert(mixer&&engine.applyMixer(mixer));
+      }
       if (frame===1536) assert(engine.live(7,128,72,0,true,0));
       assert(engine.renderClocked(...output,frame,block,false));
     }
@@ -48,6 +57,18 @@ for (const rate of [44100,48000]) {
   for (const block of [32,64,128,256]) {
     const reference = render(rate,block,false,false);
     for (const isolated of [false,true]) assert.deepEqual(render(rate,block,isolated,true),reference);
+    const mixed=render(rate,block,false,false,true);
+    assert.deepEqual(render(rate,block,true,false,true),mixed);
+    for (let channel=0;channel<2;channel++) {
+      assert.deepEqual(mixed[channel].subarray(0,512),reference[channel].subarray(0,512));
+      // Compare the same renderer frames, after the 12 ms mixer ramp settles.
+      const power=pcm=>pcm.subarray(6144).reduce((sum,value)=>sum+value*value,0);
+      const originalPower=power(reference[channel]);
+      assert(originalPower>0);
+      const ratio=Math.sqrt(power(mixed[channel])/originalPower);
+      assert(Math.abs(ratio-.31/.5)<.01,`unexpected gain ratio ${ratio} at ${rate}/${block}`);
+    }
   }
 }
 console.log('PASS: identical uninterrupted and edited Web PCM, private and shared WASM, 8 rate/buffer pairs');
+console.log('PASS: frame-matched mixer gain change, unchanged prefix and exact private/shared PCM');

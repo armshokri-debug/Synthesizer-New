@@ -1,0 +1,1 @@
+PASS browser focus / sustained timeline isolation {"before":267.4938775510204,"after":{"type":"diagnostics","prePeak":0.2876833379268646,"outputPeak":0.2876833379268646,"overFrames":0,"renderLoad":5.392663043478261,"quantum":128,"frameGaps":0,"firstGapExpected":null,"firstGapActual":null,"firstGapTime":null,"sharedPageCommits":0},"panic":0,"faults":[]}

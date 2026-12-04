@@ -59,6 +59,21 @@ try {
         samples.push({...s,tapToObservedPlayingAndPcmMs:s.observedAt-tap.time});assert.deepEqual(s.faults,[]);assert.equal(s.contexts.length,1);assert.ok(s.start.firstPcmMs>=0);
         if(i<2){await page.evaluate(()=>SY1_STUDIO.engine.stop());await page.waitForFunction(()=>!SY1_STUDIO.engine.isPlaying());}
       }
+      if (process.env.MOWJ_CHECK_OVERLAPPING_RESTART === "1") {
+        const previousFrame=samples.at(-1).start.firstPcmFrame;
+        await page.evaluate(async()=>{
+          const engine=SY1_STUDIO.engine;
+          await Promise.all([engine.stop(),engine.togglePlayback()]);
+        });
+        await page.waitForFunction(frame=>{
+          const engine=SY1_STUDIO.engine;
+          return engine.getSharedStartDiagnostics()?.firstPcmFrame>frame &&
+            engine.getSharedAudioDiagnostics()?.outputPeak>0;
+        },previousFrame,{timeout:12000});
+        const restart=await status();
+        assert.deepEqual(restart.faults,[]);
+        console.log('GEMINI_OVERLAPPING_RESTART',JSON.stringify({browser:process.env.BROWSER,url:url.href,start:restart.start}));
+      }
       const wasmRequests=await page.evaluate(()=>performance.getEntriesByType('resource')
         .filter(entry=>new URL(entry.name).pathname.endsWith('/shared-studio/studio.wasm'))
         .map(entry=>({initiator:entry.initiatorType,start:entry.startTime,end:entry.responseEnd,transferBytes:entry.transferSize})));

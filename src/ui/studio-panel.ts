@@ -1405,7 +1405,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       if (!hasActiveModal()) {
         if ((e.code === "Space" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing && !exportMenuOpen && !openDrawerVisible && !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],.lib-pop,.mb-pop,.conn-pop,.daw-sheet,.st-region-menu,summary, .sk, [role=slider]"))) {
           e.preventDefault();e.stopImmediatePropagation();
-          if(!e.repeat){if(studioEngine.isPlaying())void studioEngine.pause();else void studioEngine.play();}
+          if(!e.repeat)void studioEngine.togglePlayback();
           return;
         }
         if (e.key === "Escape" && studioArpTrack() && !exportMenuOpen && !openDrawerVisible) {
@@ -1794,8 +1794,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           catch(error){setStatus(error instanceof Error?error.message:String(error),"error");}
           renderStudioPanel();break;
         case "play":
-          if (studioEngine.getTransportSnapshot().playing) void studioEngine.pause();
-          else void studioEngine.play();
+          void studioEngine.togglePlayback();
           break;
         case "rewind":
           studioEngine.seekToTick(0);

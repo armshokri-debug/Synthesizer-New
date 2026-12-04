@@ -1,0 +1,2 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+PRESET AUDIT {"count":538,"machineCounts":{"sy1":60,"yazd":56,"tabriz":56,"baku":52,"merv":46,"isfahan":50,"shiraz":52,"kashan":56,"konya":34,"nishapur":36,"bam":40},"fail":[]}

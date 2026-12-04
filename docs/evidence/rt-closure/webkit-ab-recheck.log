@@ -1,0 +1,18 @@
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+browserType.launch:
+╔══════════════════════════════════════════════════════╗
+║ Host system is missing dependencies to run browsers. ║
+║ Missing libraries:                                   ║
+║     libgtk-4.so.1                                    ║
+║     libgraphene-1.0.so.0                             ║
+║     libwoff2dec.so.1.0.2                             ║
+╚══════════════════════════════════════════════════════╝
+    at /workspace/scratch/ed5c5128267b/mowj-architecture/scripts/gemini-engine-parity.mjs:8:33
+    at async node:internal/modules/esm/loader:647:26 {
+  name: 'Error'
+}
+
+Node.js v24.22.3

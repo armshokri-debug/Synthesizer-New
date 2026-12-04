@@ -1,0 +1,8 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> sy1-synth@0.1.0 test:controls
+> node native/web/studio-node-control-test.mjs && node native/web/freeze-plan-test.mjs && node scripts/mowj-transport-queue-check.mjs
+
+PASS: relative deployment paths, preload reuse and retry, initialization and runtime failure cleanup, idempotent disposal, suspended-context guard, session shutdown; control only
+PASS 100-track freeze planning, mandatory live routes, 96 renders, mixer reuse, MIDI/patch/rate/tempo invalidation, focus thaw planning, budget/PCM rejection, cancellation, concurrent rejection and immutable snapshot (control-only sentinel PCM)
+PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering

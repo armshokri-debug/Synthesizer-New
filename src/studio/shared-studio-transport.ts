@@ -1,3 +1,4 @@
+import { beatAtFrame, type RenderPosition } from "./shared-studio-clock";
 import { createScalableStudioSession } from "../engine/shared/studio-node.mjs";
 import { prepareStudioScore, STUDIO_SCORE_CAPACITY } from "../engine/shared/studio-wasm.mjs";
 import { getMasterVolume, masterGainFor, onMasterVolumeChange } from "../engine/bus";
@@ -8,7 +9,6 @@ import { SharedDrumTake } from "./shared-drum-capture";
 type Session = Awaited<ReturnType<typeof createScalableStudioSession>>;
 type Graph = Awaited<ReturnType<Session["prepare"]>>;
 type PlaybackProject = ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
-interface RenderPosition { beat: number; frame: number; cycle: number; playing: boolean }
 interface MidiReceipt extends RenderPosition { id: number }
 interface Diagnostics { prePeak: number; outputPeak: number; renderLoad: number | null; quantum: number; overFrames: number; frameGaps: number }
 
@@ -190,7 +190,7 @@ export class SharedStudioTransport {
     const selected=new Set(ids);
     // Match the old scheduler: capture a running Live Pattern without
     // starting it again. Otherwise insert a future score at a step boundary.
-    const first=this.beatAtFrame(Math.ceil((this.context.currentTime+.12)*this.context.sampleRate))*STUDIO_PPQ;
+    const first=beatAtFrame(Math.ceil((this.context.currentTime+.12)*this.context.sampleRate), this.context.sampleRate, this.position, this.previousCommand)*STUDIO_PPQ;
     if(first<position.beat*STUDIO_PPQ)throw Error("Start the drum take after the next loop boundary.");
     const project={...current,tracks:current.tracks.map(track=>{
       if(!selected.has(track.trackId))return track;
@@ -369,20 +369,6 @@ export class SharedStudioTransport {
     this.requestSync();
   }
 
-  private beatAtFrame(frame: number): number {
-    const command = this.previousCommand;
-    const {beat, frame: anchor, playing} = this.position;
-    if (!command || !playing || frame <= anchor) return beat;
-    const samplesPerBeat = this.context.sampleRate * 60 / command.bpm;
-    const end = command.loop ? command.loopEnd : command.endBeat;
-    const remaining = Math.max(0, Math.round((end - beat) * samplesPerBeat));
-    const elapsed = frame - anchor;
-    if (elapsed < remaining) return beat + elapsed / samplesPerBeat;
-    if (!command.loop) return end;
-    const length = Math.max(1, Math.round((end - command.loopStart) * samplesPerBeat));
-    return command.loopStart + ((elapsed - remaining) % length) / samplesPerBeat;
-  }
-
   private retire(graph: Graph, gain: GainNode, end: number): void {
     const check = () => {
       if (this.context.state !== "closed" && this.context.currentTime < end) {
@@ -439,7 +425,7 @@ export class SharedStudioTransport {
             (this.running && !this.position.playing)) return false;
         const rate = this.context.sampleRate;
         cutover = Math.ceil((this.context.currentTime + 0.2) * rate);
-        const beat = this.beatAtFrame(cutover);
+        const beat = beatAtFrame(cutover, this.context.sampleRate, this.position, this.previousCommand);
         if (this.running && !command.loop && beat >= command.endBeat) return false;
         const resume = this.command(beat, this.running);
         const prepared = await next.preparePosition(resume);

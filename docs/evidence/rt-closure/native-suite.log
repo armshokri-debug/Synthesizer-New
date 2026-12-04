@@ -1,0 +1,98 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> sy1-synth@0.1.0 test:native
+> bash native/rebuild/tests/run-tests.sh
+
+Running engine_test
+PASS: five native kernels, 280 factory programs, event boundaries, both rates, zero observed C++ allocations/frees
+Running arpeggiator_test
+PASS: native arp/euclidean event traces, six modes, 2 rates, 5 buffer sizes, host grid start, Baku/Konya PCM
+Running reverb_test
+PASS: 44100 Hz reference-topology impulse, max error 3.77e-15, stereo isolation, modulated decay
+PASS: FX processing independent of host partition in impulse fixture
+PASS: 48000 Hz reference-topology impulse, max error 1.57e-10, stereo isolation, modulated decay
+PASS: FX processing independent of host partition in impulse fixture
+Running drum_analog_test
+PASS: 72 pads across nine drum models, five block partitions, two rates, MIDI, send/pan, choke, native engine routing, zero observed scoped C++ allocations/frees
+Running drum_style_test
+PASS: 79 original style kit mappings, all 8 pad settings and per-pad models, two sample rates, zero observed scoped C++ allocations/frees
+Running drum_pattern_test
+PASS: 79 x 8 factory pattern slots, two sample rates, swing/roll/flam/accent timing, block-independent scheduling and PCM, opt-in playback, drum glue
+Running drum_host_transport_test
+PASS: host PPQ phase, seek, transport opt-in, 32/257 block invariance at 44.1/48kHz, MIDI-only silence
+Running fx_automation_test
+PASS: FX automation time constants and sample-domain block invariance at 44.1/48 kHz
+Running fx_eco_test
+44100 Hz dry FX 480k samples: legacy 74.04 ms, sleep 10.41 ms
+48000 Hz dry FX 480k samples: legacy 75.89 ms, sleep 10.44 ms
+PASS: inactive wet paths, active effects exact PCM, no stale tails on wake, block invariance at two rates
+Running live_controls_test
+PASS: typed live synth/FX/drum control routing and range checks at both rates
+Running block_events_test
+PASS: event cursor equals direct splitting for all five synth engines and the representative drum style
+PASS: bit-exact host partition invariance for all five synth engines and the representative drum style
+Running host_events_test
+PASS: host queue merge, simultaneous-event order, malformed offsets, queue-capacity gate at both rates
+Running vst3_linear_events_test
+PASS: VST3 linear normalized ramps, same-sample MIDI, duplicate offsets, malformed points, MIDI survives overflow at both rates
+Running tick_filter_ramp_test
+PASS exact PCM 44100 Hz program 0 block 32: setters 32620 -> 1480, wall 17.81 -> 8.02 ms
+PASS exact PCM 44100 Hz program 0 block 64: setters 65388 -> 1732, wall 40.39 -> 17.34 ms
+PASS exact PCM 44100 Hz program 0 block 127: setters 129900 -> 2236, wall 82.27 -> 33.84 ms
+PASS exact PCM 44100 Hz program 0 block 256: setters 261996 -> 3278, wall 219.70 -> 120.72 ms
+PASS exact PCM 44100 Hz program 1 block 32: setters 32620 -> 1480, wall 21.68 -> 14.03 ms
+PASS exact PCM 44100 Hz program 1 block 64: setters 65388 -> 1732, wall 43.06 -> 28.18 ms
+PASS exact PCM 44100 Hz program 1 block 127: setters 129900 -> 2236, wall 88.12 -> 55.66 ms
+PASS exact PCM 44100 Hz program 1 block 256: setters 261996 -> 3278, wall 182.85 -> 115.08 ms
+PASS exact PCM 48000 Hz program 0 block 32: setters 32620 -> 1480, wall 18.08 -> 8.29 ms
+PASS exact PCM 48000 Hz program 0 block 64: setters 65388 -> 1732, wall 37.30 -> 16.58 ms
+PASS exact PCM 48000 Hz program 0 block 127: setters 129900 -> 2236, wall 76.45 -> 32.91 ms
+PASS exact PCM 48000 Hz program 0 block 256: setters 261996 -> 3278, wall 153.32 -> 64.20 ms
+PASS exact PCM 48000 Hz program 1 block 32: setters 32620 -> 1480, wall 21.35 -> 14.38 ms
+PASS exact PCM 48000 Hz program 1 block 64: setters 65388 -> 1732, wall 44.77 -> 32.25 ms
+PASS exact PCM 48000 Hz program 1 block 127: setters 129900 -> 2236, wall 90.25 -> 56.70 ms
+PASS exact PCM 48000 Hz program 1 block 256: setters 261996 -> 3278, wall 178.11 -> 114.17 ms
+Running development_state_test
+PASS: native development state round-trip, untouched targets, versions 1–3, malformed payload rejection
+Running product_control_test
+PASS: 280 factory program selection policies; choice bins and JS rounding; held-note audio continuity at both rates
+Running product_tuning_test
+PASS: 44100 Hz: measured 36 chromatic notes within 1 cent, live poly/mono tuning reset, pitch bend and center
+PASS: 48000 Hz: measured 36 chromatic notes within 1 cent, live poly/mono tuning reset, pitch bend and center
+PASS: no scoped C++ allocations/frees in tuning updates and render
+Running product_midi_test
+PASS: transport discontinuities, stale drum-gate cancellation, reset order and capacity, at both rates and four buffer sizes
+Running product_ui_midi_test
+PASS: UI MIDI note ownership, velocity zero, sustain, bend, retrigger, reset and bounded overflow; exact snapshot cache
+Running iac_keyboard_route_test
+PASS: exclusive local/IAC keyboard route, channel, retrigger, velocity zero, sustain/mod/bend release, stale offs, failed release retry, no fallback on failure, exclusive instance lease
+Running midi_output_releases_test
+PASS: lost release, retrigger ordering, isolated instances, 16 channels, sustained gates and idempotent retry
+Running product_sustain_stress
+PCM 44100 1 69cd600b3f2c8ab5
+STRESS 44100 Hz 1 instances / 32 frames: mean 15.08 us, peak 280.77 us, deadline 725.62 us, CPU misses 0/4096, wall misses 0/4096, wall peak 281.65 us (excludes PCM verification)
+PCM 44100 8 223d526a05f24c93
+STRESS 44100 Hz 8 instances / 32 frames: mean 174.27 us, peak 899.74 us, deadline 725.62 us, CPU misses 2/4096, wall misses 2/4096, wall peak 901.09 us (excludes PCM verification)
+PCM 48000 1 8c1cc11d186b81f7
+STRESS 48000 Hz 1 instances / 32 frames: mean 22.29 us, peak 522.65 us, deadline 666.67 us, CPU misses 0/4096, wall misses 1/4096, wall peak 2635.28 us (excludes PCM verification)
+PCM 48000 8 bdb644855192bd23
+STRESS 48000 Hz 8 instances / 32 frames: mean 177.70 us, peak 4690.16 us, deadline 666.67 us, CPU misses 9/4096, wall misses 9/4096, wall peak 4691.34 us (excludes PCM verification)
+PASS: held six-note chords, full cutoff/res sweeps, finite PCM and zero scoped C++ allocations/frees
+Running studio_playback_test
+PASS: removed Native track drains its effect tail without callback allocation
+PASS: held voice and reverb PCM across a graph swap, two sample rates, four block sizes
+PASS: four-track native timeline, 480 PPQ, 5 block sizes, 2 rates, exact PCM, mixer sum, solo/mute/pan/trim, seek/restart, live mixer, coherent mailbox, live MIDI routing/offsets and timeline merge, local loop and project end, live drum pattern and duplicate-source rejection; generated ARP capture and direct timeline playback; WAV capture excludes count-in/click and matches PCM through loop/end; observed C++ allocs=0 frees=0
+Running studio_capture_test
+PASS capture routing, sample timestamps, paused transport, bounded overflow, punch-in and loop boundaries, count-in gating and click block invariance
+Running studio_macro_test
+PASS: 788 native numeric/choice engine bindings; exact-offset discrete changes, finite PCM, state mailbox, zero new/delete
+PASS: focused Studio numeric automation, sample ramps, same-sample timeline, other track isolation, malformed queues, zero allocations/frees; 2 rates x 5 buffers
+Running studio_offline_test
+PASS: native mix/stem PCM24 streaming, exact PCM against playback, both rates, cancellation and invalid duration rejection
+Running studio_live_wav_test
+PASS: 44100 Hz PCM24 RIFF, gaps, NaN, incomplete, write failure, 30-minute constant-memory stream (counting sink)
+PASS: 48000 Hz PCM24 RIFF, gaps, NaN, incomplete, write failure, 30-minute constant-memory stream (counting sink)
+Running studio_disk_worker_test
+PASS: background disk service, repeated takes, no editor polling, 44100 Hz
+PASS: background disk service, repeated takes, no editor polling, 48000 Hz
+NOT RUN: vst3_host_source_test (SY1_VST3_SDK not set)
