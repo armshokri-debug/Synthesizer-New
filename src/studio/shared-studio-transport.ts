@@ -334,6 +334,7 @@ export class SharedStudioTransport {
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
       allowRunning: true, measureCapacity: true,
       reusePreparation: import.meta.env.VITE_MOWJ_IPAD_PREVIEW === "1",
+      bundledModules: import.meta.env.VITE_MOWJ_BUNDLED_RENDERERS === "1",
       sharedPreparation: import.meta.env.VITE_MOWJ_SHARED_PREPARATION === "1"
     });
     if(this.disposed){session.dispose();return;}

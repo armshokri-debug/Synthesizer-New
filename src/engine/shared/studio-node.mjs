@@ -33,6 +33,23 @@ function loadModule(base,name='studio.wasm') {
   return compiledModules.get(url);
 }
 
+// The private preview fetches protected scripts with the page's credentials.
+// Standalone bundles have no nested imports that could require another login.
+const bundledModules = new Map();
+function rendererURL(base,name,bundled){
+  if(!bundled)return base+name+'.mjs';
+  const url=base+name+'.bundle.mjs';
+  if(!bundledModules.has(url)){
+    const loading=(async()=>{
+      const response=await fetch(url,{credentials:'same-origin'});
+      if(!response.ok)throw Error(`Studio module fetch failed: ${response.status}`);
+      return URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'text/javascript'}));
+    })().catch(error=>{bundledModules.delete(url);throw error;});
+    bundledModules.set(url,loading);
+  }
+  return bundledModules.get(url);
+}
+
 function loadWorklet(context,url){
   let modules=workletModules.get(context);
   if(!modules){modules=new Map();workletModules.set(context,modules);}
@@ -50,10 +67,10 @@ async function loadSharedModules(base){
     throw Error('Studio shared module revisions do not match');
   return modules;
 }
-async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared){
+async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared,workletURL=base+'studio-worklet.mjs'){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');
-  await loadWorklet(context,base+'studio-worklet.mjs');
+  await loadWorklet(context,workletURL);
   if(!canPrepare())throw Error('AudioContext changed state during preparation');
   const pager=createStudioPager(project,context.sampleRate,!!prepareShared);
   const initialTransport=playbackOptions.initialTransport;
@@ -147,14 +164,18 @@ export async function prepareSharedStudioNode(context, project, base='./shared-s
 // Scope cache to a single compiled DSP revision. No graph is auto-connected,
 // and no old node is implicitly replaced. Caller owns transport and disposal.
 export async function createScalableStudioSession(context,base='./shared-studio/',{
-  allowRunning=false,prepareTables=true,measureCapacity=false,sharedPreparation=false,reusePreparation=false
+  allowRunning=false,prepareTables=true,measureCapacity=false,sharedPreparation=false,reusePreparation=false,bundledModules=false
 }={}){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
   const moduleStart=performance.now();
-  const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
+  const [module,workerURL,workletURL]=await Promise.all([
+    loadModule(base),rendererURL(base,'studio-freeze-worker',bundledModules),
+    rendererURL(base,'studio-worklet',bundledModules)
+  ]);
+  const coordinator=new StudioFreezeCoordinator();
   const moduleMs=performance.now()-moduleStart;
-  const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
+  const worker=createFreezeWorkerClient(module,workerURL);
   let sharedModules;
   const cache=reusePreparation?preparationCache(context,base):null;
   let closed=false,busy=false,tables=cache?.tables;
@@ -228,7 +249,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
           if(closed)throw Error('Scalable Studio preparation cancelled');
           // A separate Worker per shared graph keeps an active stream from
           // waiting behind freeze renders or construction of its replacement.
-          const graphWorker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
+          const graphWorker=createFreezeWorkerClient(module,workerURL);
           const channel=sources.length?new MessageChannel():null;
           try{
             const prepared=await graphWorker.prepareGraph(initializer,p,rate,liveBudget,pages,sources,channel?.port1);
@@ -239,7 +260,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         }:undefined;
         const freezeAndTablesMs=performance.now()-freezeStart;
         const constructionStart=performance.now();
-        const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared);
+        const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared,workletURL);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
         candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
         const liveIndices=new Map();
