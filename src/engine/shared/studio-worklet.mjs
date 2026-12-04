@@ -50,6 +50,14 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     if (options.freezePages && !this.publishInitialPages(options.freezePages, this.pageEpoch))
       throw Error('Invalid initial freeze pages');
     if (options.initialTransport && !this.applyTransport(options.initialTransport)) throw Error('Invalid initial transport');
+    // Touch the real kernel while the transport is stopped, before Play can
+    // observe a ready graph. Leave timeline, MIDI queues and output untouched.
+    if(options.initialTransport?.playing===false && !this.renderFrames) {
+      const silenceL=new Float32Array(128), silenceR=new Float32Array(128);
+      if(!this.engine.renderClocked(silenceL,silenceR,0,128,false))
+        throw Error('Studio stopped kernel preparation failed');
+      mark?.('kernelPrepared');
+    }
     this.port.onmessage = ({data}) => this.receive(data);
     mark?.('ready');
     this.port.postMessage(setup ? {type:'ready',setup} : {type:'ready'});
@@ -139,7 +147,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   queueTransport(message,preparedBank=-1) {
       const relative=message.relativeFrames!==undefined;
       const relativeValid=!relative||(message.type==='transport'&&message.frame===undefined&&
-        Number.isSafeInteger(message.relativeFrames)&&message.relativeFrames>=128&&
+        Number.isSafeInteger(message.relativeFrames)&&message.relativeFrames>=(message.playing===true?0:128)&&
         message.relativeFrames<=sampleRate*16&&
         ((message.playing===true&&message.confirmQueue===true)||
          (message.playing===false&&message.useCurrentBeat===true&&message.id===0))&&
@@ -177,7 +185,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       }
       this.transportQueue[replace ? previousSlot : this.transportTail] = entry;
       if (!replace) this.transportTail = next;
-      if (message.confirmQueue) this.port.postMessage({type:'transportQueued',id:message.id,frame,queuedAtFrame:Math.max(currentFrame,this.renderedEnd??currentFrame),accepted:true});
+      if (message.confirmQueue) this.port.postMessage({type:'transportQueued',id:message.id,frame,queuedAtFrame:Math.max(currentFrame,this.renderedEnd??currentFrame),epochMs:Date.now(),accepted:true});
   }
 
   requestPageJob(message) {
@@ -356,7 +364,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         if(command.confirmQueue&&command.playing&&Number.isSafeInteger(command.id)&&command.id>0)this.firstPcmId=command.id;
         else if(!command.playing)this.firstPcmId=null;
         if (command.id !== undefined) this.port.postMessage({type:'transportApplied', id:command.id,
-          frame, beat:this.engine.beatAt(), cycle:command.useCurrentBeat?previousCycle:this.engine.cycleAt(), playing:this.engine.playing()});
+          frame, epochMs:Date.now(), beat:this.engine.beatAt(), cycle:command.useCurrentBeat?previousCycle:this.engine.cycleAt(), playing:this.engine.playing()});
       }
       while (!this.failed && this.mixerHead !== this.mixerTail && this.mixerQueue[this.mixerHead].frame <= frame) {
         const {change,isParameter,id} = this.mixerQueue[this.mixerHead];

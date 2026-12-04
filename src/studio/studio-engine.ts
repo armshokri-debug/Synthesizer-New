@@ -305,7 +305,8 @@ export class SY1StudioEngine {
   getFiniteDrumTrackIds():string[]{return [...this.finiteDrumCursors.keys()];}
   private nativeSession: NativeStudioSession | null = null;
   private sharedTransport: SharedStudioTransport | null = null;
-  private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
+  private sharedStandby:{transport:SharedStudioTransport;ready:boolean;revision:number;context:AudioContext;pending:Promise<void>}|null=null;
+  private sharedProjectRevision=0;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   getSharedStartDiagnostics(){return this.sharedTransport?.startDiagnostics??null;}
   isSharedStandbyReady(){return !!this.sharedStandby?.ready;}
@@ -313,27 +314,30 @@ export class SY1StudioEngine {
     if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
     const old=this.sharedStandby;this.sharedStandby=null;old?.transport.dispose();
   }
-  private scheduleSharedStandby(){
+  private scheduleSharedStandby(delay=80){
     if(!this.sharedTransportActive()||!this.active||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
     if(this.sharedStandbyTimer!==null)clearTimeout(this.sharedStandbyTimer);
     this.sharedStandbyTimer=setTimeout(()=>{
       this.sharedStandbyTimer=null;
-      const ctx=getAudioCtxIfAny();
-      if(!ctx||ctx.state!=="running"||!this.active||this.playing||this.recording||this.preparingRecord||
+      const ctx=getAudioCtxIfAny()??getAudioCtx();
+      if(!ctx||(ctx.state!=="running"&&ctx.state!=="suspended")||!this.active||this.playing||this.recording||this.preparingRecord||
          this.sharedTransport||this.sharedPreparing||this.sharedStopping||this.sharedDrumPreview||
          this.liveHeldTracksByMidi.size)return;
       let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
       try{project=this.exportSharedPlayback();}catch{return;}
       const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
-      const previous=this.sharedStandby;
+      const previous=this.sharedStandby,revision=this.sharedProjectRevision;
       if(previous&&!previous.ready)return;
-      if(previous?.context===ctx&&previous.transport.matchesPrepared(project,tick))return;
+      if(previous?.context===ctx&&previous.transport.matchesPrepared(project,tick)){
+        previous.revision=revision;
+        return;
+      }
       if(previous?.context===ctx){
         previous.ready=false;
         previous.pending=(async()=>{
           try{
             if(await previous.transport.refreshStandby(project,tick)&&this.sharedStandby===previous){
-              previous.ready=true;this.scheduleSharedStandby();return;
+              previous.ready=true;previous.revision=revision;this.scheduleSharedStandby();return;
             }
           }catch{}
           if(this.sharedStandby===previous){this.clearSharedStandby();this.scheduleSharedStandby();}
@@ -342,12 +346,12 @@ export class SY1StudioEngine {
       }
       this.clearSharedStandby();
       const transport=this.makeSharedTransport(ctx);
-      const entry={transport,ready:false,context:ctx,pending:Promise.resolve()};
+      const entry={transport,ready:false,revision,context:ctx,pending:Promise.resolve()};
       this.sharedStandby=entry;
       entry.pending=transport.prepareStandby(project,tick).then(()=>{
         if(this.sharedStandby===entry){entry.ready=true;this.scheduleSharedStandby();}
       }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
-    },80);
+    },delay);
   }
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
   private sharedPreparing = false;
@@ -427,8 +431,8 @@ export class SY1StudioEngine {
     return transport;
   }
 
-  private async playShared(countInSeconds: number): Promise<void> {
-    const requestedAt=performance.now(),requestedEpoch=Date.now();
+  private async playShared(countInSeconds: number, requestedAt=performance.now()): Promise<void> {
+    const requestedEpoch=Date.now()-(performance.now()-requestedAt);
     if(this.sharedStopping)await this.sharedStopping;
     if (this.playing || this.finalizingRecord || this.sharedPreparing || this.sharedStopping) return;
     this.stopDrumPreview();
@@ -451,9 +455,11 @@ export class SY1StudioEngine {
     let warm=false;
     if(standby?.context===context&&!this.recording&&!countInSeconds){
       try{
-        await standby.pending;
+        if(!standby.ready)await standby.pending;
         if(epoch!==this.transportEpoch)return;
-        if(this.sharedStandby===standby&&standby.ready)warm=await standby.transport.refreshStandby(this.exportSharedPlayback(),tick);
+        if(this.sharedStandby===standby&&standby.ready)
+          warm=standby.revision===this.sharedProjectRevision||
+            await standby.transport.refreshStandby(this.exportSharedPlayback(),tick);
       }catch{}
     }
     if(epoch!==this.transportEpoch)return;
@@ -464,15 +470,15 @@ export class SY1StudioEngine {
     this.sharedRecordingCycle = 0;
     this.sharedArpOpen.clear();
     try {
-      await context.resume();
+      if(context.state!=="running")await context.resume();
       if (epoch !== this.transportEpoch) return;
-      await transport.start(tick, countInSeconds, async () => {
+      await transport.start(tick, countInSeconds, this.recording&&this.sharedCaptureMix?async () => {
         if (epoch !== this.transportEpoch) return;
         // The graph and its capacity check are complete. Do not collect silent
         // PCM or run the recorder during expensive graph preparation.
         if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
           throw Error("Shared Studio WAV capture unavailable");
-      },requestedAt,requestedEpoch);
+      }:undefined,requestedAt,requestedEpoch);
       if (epoch !== this.transportEpoch) return;
       const startAt = transport.startFrame / context.sampleRate;
       this.playing = true;
@@ -681,7 +687,7 @@ export class SY1StudioEngine {
     this.unsubAudioState = onAudioContextStateChange((state, ctx) => {
       this.handleAudioContextStateChange(state, ctx.currentTime);
       if(state==="running")this.scheduleSharedStandby();
-      else this.clearSharedStandby();
+      else if(state!=="suspended"||this.playing)this.clearSharedStandby();
     });
   }
 
@@ -734,6 +740,7 @@ export class SY1StudioEngine {
   private notify(): void {
     if (this.sharedDrumBatch) return;
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
+    ++this.sharedProjectRevision;
     this.scheduleSharedStandby();
     this.stateListeners.forEach((cb) => cb());
   }
@@ -762,6 +769,7 @@ export class SY1StudioEngine {
       this.allNotesOff();
     }
     this.notify();
+    if(on)this.scheduleSharedStandby(0);
   }
 
   isActive(): boolean {
@@ -1416,8 +1424,8 @@ export class SY1StudioEngine {
     this.seekToTick((b - 1) * STUDIO_TICKS_PER_BAR);
   }
 
-  async play(countInSeconds = 0): Promise<void> {
-    if (this.sharedTransportActive()) return this.playShared(countInSeconds);
+  async play(countInSeconds = 0, requestedAt?:number): Promise<void> {
+    if (this.sharedTransportActive()) return this.playShared(countInSeconds,requestedAt);
     if(this.nativeSession){try{if(countInSeconds)throw Error("Native count-in unavailable");this.nativeSession.play();}catch(e){this.nativeSession.error(e);}return;}
     if (this.playing || this.finalizingRecord || this.preparingFiniteScores) return;
     this.stopDrumPreview();
@@ -1710,7 +1718,7 @@ export class SY1StudioEngine {
         try{retained=await shared.parkForReuse(this.playheadTick);}catch{}
       }
       if(retained&&this.active){
-        this.sharedStandby={transport:shared,ready:true,context:shared.output.context as AudioContext,pending:Promise.resolve()};
+        this.sharedStandby={transport:shared,ready:true,revision:-1,context:shared.output.context as AudioContext,pending:Promise.resolve()};
       }else shared.dispose();
     }
 
@@ -1718,6 +1726,9 @@ export class SY1StudioEngine {
       this.notify();
       this.notifyKeys();
     }
+    if(shared&&this.sharedStandby?.transport===shared&&
+      shared.matchesPrepared(this.exportSharedPlayback(),this.playheadTick))
+      this.sharedStandby.revision=this.sharedProjectRevision;
     if (wasRecording) {
       try { await this.stopLiveMixRecorder(stopAt); }
       finally { this.finalizingRecord = false; this.notify(); }

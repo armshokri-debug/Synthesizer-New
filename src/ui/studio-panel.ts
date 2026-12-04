@@ -1435,6 +1435,35 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   });
   const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&target instanceof Element&&
     (instrumentFocusMode?!!target.closest("#sy1-panel[data-studio-instrument]"):container.contains(target));
+  const activatePlay=(button:HTMLElement,requestedAt:number)=>{
+    if(studioEngine.getTransportSnapshot().playing){void studioEngine.pause();return;}
+    if(button.getAttribute("aria-busy")==="true")return;
+    button.setAttribute("aria-busy","true");
+    button.classList.add("is-active");
+    void studioEngine.play(0,requestedAt).finally(()=>{
+      button.removeAttribute("aria-busy");
+      if(!studioEngine.isPlaying())button.classList.remove("is-active");
+    });
+  };
+  let playTouch:{id:number;x:number;y:number}|null=null;
+  let lastPlayTouch=-Infinity;
+  eventRoot.addEventListener("pointerdown",event=>{
+    if(event.pointerType==="touch"&&event.isPrimary&&event.target instanceof Element&&
+       event.target.closest("#st-play-btn"))
+      playTouch={id:event.pointerId,x:event.clientX,y:event.clientY};
+  });
+  eventRoot.addEventListener("pointercancel",event=>{
+    if(playTouch?.id===event.pointerId)playTouch=null;
+  });
+  eventRoot.addEventListener("pointerup",event=>{
+    if(playTouch?.id!==event.pointerId)return;
+    const {x,y}=playTouch;playTouch=null;
+    if(Math.hypot(x-event.clientX,y-event.clientY)>10||!(event.target instanceof Element))return;
+    const button=event.target.closest<HTMLElement>("#st-play-btn");
+    if(!button||!projectTarget(button))return;
+    lastPlayTouch=performance.now();
+    activatePlay(button,event.timeStamp);
+  });
   setInstrumentSessionReader(()=>instrumentFocusMode&&studioEngine.isActive()?{
     track:studioEngine.getFocusedTrack(),bpm:studioEngine.getBpm(),
     chooseMachine(id){studioEngine.setTrackMachine(studioEngine.getFocusedTrack().id,id);instPageFilter=studioEngine.getFocusedTrack().isDrumTrack()?"steps":"all";renderStudioPanel();},
@@ -1896,8 +1925,9 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           catch(error){setStatus(error instanceof Error?error.message:String(error),"error");}
           renderStudioPanel();break;
         case "play":
-          if (studioEngine.getTransportSnapshot().playing) void studioEngine.pause();
-          else void studioEngine.play();
+          // Touch already starts on release; keep the later synthetic click
+          // from toggling playback back. Keyboard activation still uses click.
+          if(!(e.detail>0&&performance.now()-lastPlayTouch<500))activatePlay(btn,e.timeStamp);
           break;
         case "rewind":
           studioEngine.seekToTick(0);

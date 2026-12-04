@@ -40,8 +40,8 @@ export class SharedStudioTransport {
   position: RenderPosition = { beat: 0, frame: 0, cycle: 0, playing: false };
   diagnostics: Diagnostics | null = null;
   startFrame = 0;
-  startDiagnostics:{preparedMs:number;leadMs:number;queuedMs:number;appliedMs:number|null;warm:boolean;
-    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number;outputLatencyMs:number|null}|null=null;
+  startDiagnostics:{preparedMs:number;leadMs:number;postedMs:number|null;queuedMs:number;workletQueuedMs:number|null;workletAppliedMs:number|null;appliedMs:number|null;warm:boolean;
+    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number|null;outputLatencyMs:number|null;graphPreparation:Graph["report"]["preparation"]|null}|null=null;
   private startRequestedEpoch=0;
   private startRequestedAt=0;
   private startCommandId=0;
@@ -95,14 +95,15 @@ export class SharedStudioTransport {
       // The acknowledgement becomes the only count-in / MIDI / WAV anchor.
       const queued = await this.controlReceipt({
         ...prepared, confirmQueue:true,
-        relativeFrames:Math.max(128,Math.ceil((delaySeconds+
-          (this.engine.isRecording()||delaySeconds>0 ? .12 : this.engine.getRecordingSettings().metronome ? .010 : 0))*this.context.sampleRate)),
+        relativeFrames:Math.ceil((delaySeconds+
+          (this.engine.isRecording()||delaySeconds>0 ? .12 : this.engine.getRecordingSettings().metronome ? .010 : 0))*this.context.sampleRate),
         notBeforeFrame:this.cutoverFrame
       },"transportQueued");
       if(this.disposed||this.isPausing||graph!==this.graph||revision!==this.transportRevision)return null;
       this.startFrame=queued.frame;
       if(this.startDiagnostics){
         this.startDiagnostics.queuedMs=performance.now()-this.startRequestedAt;
+        this.startDiagnostics.workletQueuedMs=(queued as RenderPosition & {epochMs:number}).epochMs-this.startRequestedEpoch;
         this.startDiagnostics.leadMs=(queued.frame-(queued as RenderPosition & {queuedAtFrame?:number}).queuedAtFrame!)/this.context.sampleRate*1000;
         if(!Number.isFinite(this.startDiagnostics.leadMs))this.startDiagnostics.leadMs=delaySeconds*1000+(this.engine.isRecording()||delaySeconds>0?120:this.engine.getRecordingSettings().metronome?10:128/this.context.sampleRate*1000);
       }
@@ -161,7 +162,10 @@ export class SharedStudioTransport {
     const graph=this.graph;
     if(!graph||this.disposed||this.isPausing)return Promise.reject(Error("Shared Studio transport unavailable"));
     const id=++this.commandId;
-    if(type==="transportQueued")this.startCommandId=id;
+    if(type==="transportQueued"){
+      this.startCommandId=id;
+      if(this.startDiagnostics)this.startDiagnostics.postedMs=performance.now()-this.startRequestedAt;
+    }
     return new Promise((resolve,reject)=>{
       const receive=({data}:MessageEvent)=>{
         if(data?.type!==type||data.id!==id)return;
@@ -341,16 +345,17 @@ export class SharedStudioTransport {
     this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
     this.diagnostics=null;
-    this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,
-      firstPcmMs:null,firstPcmFrame:null,firstPcmReceiptMs:null,baseLatencyMs:this.context.baseLatency*1000,
+    this.startDiagnostics={preparedMs:0,leadMs:0,postedMs:null,queuedMs:0,workletQueuedMs:null,workletAppliedMs:null,appliedMs:null,warm,
+      firstPcmMs:null,firstPcmFrame:null,firstPcmReceiptMs:null,baseLatencyMs:Number.isFinite(this.context.baseLatency)?this.context.baseLatency*1000:null,graphPreparation:null,
       outputLatencyMs:Number.isFinite(this.context.outputLatency)?this.context.outputLatency*1000:null};
     if(!warm)await this.prepareGraph(this.preview??this.engine.exportSharedPlayback(),tick);
     this.preparedSignature=null;
     this.startDiagnostics.preparedMs=performance.now()-this.startRequestedAt;
+    this.startDiagnostics.graphPreparation=this.graph?.report.preparation??null;
     if (this.disposed) return;
-    await beforePlay?.();
+    if(beforePlay)await beforePlay();
     if (this.disposed) return;
-    this.setCapture(this.engine.isRecording()&&!this.preview);
+    if(this.engine.isRecording()&&!this.preview)this.setCapture(true);
     if(!this.preview&&this.graph){
       const mixer={...this.engine.exportNativeMixer(),focusedTrackIndex:this.engine.getTracks().indexOf(this.engine.getFocusedTrack())};
       this.graph.node.port.postMessage({type:"mixer",payload:mixer});
@@ -464,7 +469,10 @@ export class SharedStudioTransport {
           this.position = data;
           if (!this.isPausing) this.onClock(data);
         } else if(data?.type==="transportApplied"&&data.id===this.startCommandId&&data.playing){
-          if(this.startDiagnostics)this.startDiagnostics.appliedMs=performance.now()-this.startRequestedAt;
+          if(this.startDiagnostics){
+            this.startDiagnostics.appliedMs=performance.now()-this.startRequestedAt;
+            this.startDiagnostics.workletAppliedMs=data.epochMs-this.startRequestedEpoch;
+          }
         } else if(data?.type==="firstPlaybackPCM"&&data.id===this.startCommandId){
           if(this.startDiagnostics){
             this.startDiagnostics.firstPcmFrame=data.frame;
@@ -620,7 +628,7 @@ export class SharedStudioTransport {
       // Choose the pause boundary after receipt, on the render owner. Do not
       // guess how long the browser will take to deliver an absolute deadline.
       graph.node.port.postMessage({ ...command, id: 0, useCurrentBeat: true,
-        relativeFrames:512, notBeforeFrame:this.cutoverFrame });
+        relativeFrames:this.engine.isRecording()?512:128, notBeforeFrame:this.cutoverFrame });
     });
   }
 

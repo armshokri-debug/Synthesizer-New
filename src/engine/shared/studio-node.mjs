@@ -151,7 +151,9 @@ export async function createScalableStudioSession(context,base='./shared-studio/
 }={}){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
+  const moduleStart=performance.now();
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
+  const moduleMs=performance.now()-moduleStart;
   const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
   let sharedModules;
   const cache=reusePreparation?preparationCache(context,base):null;
@@ -181,6 +183,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
     async prepare(project,bpm,frames,options,playbackOptions={}){
       if(closed||busy||!canPrepare())throw Error('Scalable Studio must be suspended and available');
       busy=true;
+      const planningStart=performance.now();
       try{
         const rate=context.sampleRate;
         const freezeOptions={paged:true,...options};
@@ -209,6 +212,8 @@ export async function createScalableStudioSession(context,base='./shared-studio/
             verifiedKey=key;verifiedBudget=measuredBudget;
           }
         }
+        const qualificationMs=performance.now()-planningStart;
+        const freezeStart=performance.now();
         const result=await coordinator.prepare(project,rate,bpm,frames,request=>worker.render({...request,tables}),{...freezeOptions,maxLive:liveBudget});
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
         const isolated=sharedPreparation&&globalThis.crossOriginIsolated===true&&typeof SharedArrayBuffer==='function';
@@ -232,12 +237,14 @@ export async function createScalableStudioSession(context,base='./shared-studio/
               dispose(){channel?.port2.close();if(channel)graphWorker.dispose();}};
           }catch(error){channel?.port1.close();channel?.port2.close();graphWorker.dispose();throw error;}
         }:undefined;
+        const freezeAndTablesMs=performance.now()-freezeStart;
+        const constructionStart=performance.now();
         const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
         candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
         const liveIndices=new Map();
         result.project.tracks.forEach((track,index)=>{if(!track.frozen)liveIndices.set(track.trackId,index);});
-        return {...node,liveIndices,report:{...result.report,liveBudget},dispose(){candidates.delete(node);node.dispose();prune();}};
+        return {...node,liveIndices,report:{...result.report,liveBudget,preparation:{moduleMs,qualificationMs,freezeAndTablesMs,constructionMs:performance.now()-constructionStart}},dispose(){candidates.delete(node);node.dispose();prune();}};
       }finally{busy=false;prune();}
     },
     dispose(){closed=true;coordinator.cancel();worker.dispose();for(const node of candidates.keys())node.dispose();candidates.clear();}

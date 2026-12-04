@@ -17,7 +17,9 @@ const p=fixture();
 p.queueTransport({...play,frame:90000});assert.equal(p.messages.at(-1).accepted,false);
 // Relative startup is anchored by the owner, with precise count-in length.
 p.queueTransport({...play,relativeFrames:96000+5760});
-assert.deepEqual(p.messages.at(-1),{type:'transportQueued',id:37,frame:201760,queuedAtFrame:100000,accepted:true});
+const {epochMs,...ack}=p.messages.at(-1);
+assert.ok(Number.isFinite(epochMs));
+assert.deepEqual(ack,{type:'transportQueued',id:37,frame:201760,queuedAtFrame:100000,accepted:true});
 assert.equal(p.transportQueue[0].frame,201760);
 // Pause is scheduled behind pending input and transport; strict explicit
 // cross-graph cutovers must still reject late frames.
@@ -34,6 +36,6 @@ const parked=fixture();parked.parked=true;parked.engine={render(){throw Error('p
 const out=[[new Float32Array(128).fill(1),new Float32Array(128).fill(1)]];
 assert.equal(parked.process([],out),true);assert.ok(out[0].every(ch=>ch.every(s=>s===0)));
 assert.equal(parked.renderedEnd,100128);
-const immediate=fixture();immediate.queueTransport({...play,relativeFrames:128});
+const immediate=fixture();immediate.renderedEnd=100128;immediate.queueTransport({...play,relativeFrames:0});
 assert.equal(immediate.transportQueue[0].frame,100128);
 console.log('PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering');
