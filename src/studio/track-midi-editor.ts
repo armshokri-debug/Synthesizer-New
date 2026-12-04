@@ -48,16 +48,33 @@ export function editTrackRegions(regions:readonly MidiRegion[],next:readonly Stu
   for(const q of old.values())for(const e of q)dirty.add(e.region.id);
   for(const n of additions.sort(compare)){
     const candidates=all.filter(r=>n.startTick>=r.startTick&&n.startTick<r.startTick+r.length);
-    let r=candidates.find(r=>r.id===activeId)??candidates.sort((a,b)=>b.startTick-a.startTick)[0];
+    const fits=candidates.filter(r=>n.endTick<=r.startTick+r.length);
+    let r=fits.find(r=>r.id===activeId)??fits.sort((a,b)=>b.startTick-a.startTick)[0];
+    // Extend an ordinary, untrimmed, non-looped region only when the entire
+    // note fits without crossing another region. Never expose hidden source
+    // notes, repeat a loop, or modify the neighbouring region to fit a copy.
     if(!r){
-      const left=Math.max(0,Math.floor(n.startTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR,...all.filter(r=>r.startTick+r.length<=n.startTick).map(r=>r.startTick+r.length));
-      const right=Math.min(total,Math.max(left+1,Math.ceil(n.endTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR),...all.filter(r=>r.startTick>n.startTick).map(r=>r.startTick));
+      const eligible=candidates.filter(c=>!c.loop&&c.offset===0&&c.length===c.sourceLength&&
+        !all.some(other=>other.id!==c.id&&other.startTick<n.endTick&&
+          other.startTick+other.length>c.startTick+c.length));
+      const extend=eligible.find(c=>c.id===activeId)??eligible.sort((a,b)=>b.startTick-a.startTick)[0];
+      if(extend){
+        const length=n.endTick-extend.startTick;
+        r={...extend,length,sourceLength:length};
+        all[all.indexOf(extend)]=r;
+      }
+    }
+    if(!r){
+      // Crossing protected/occupied boundaries requires its own MIDI region.
+      // Overlap is supported by the arrangement; retain exact note duration
+      // rather than silently shortening a gate or overwriting other content.
+      const left=candidates.length?n.startTick:Math.max(0,Math.floor(n.startTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR,...all.filter(c=>c.startTick+c.length<=n.startTick).map(c=>c.startTick+c.length));
+      const nextStart=Math.min(total,...all.filter(c=>c.startTick>n.startTick).map(c=>c.startTick));
+      const right=Math.max(n.endTick,Math.min(nextStart,total,Math.ceil(n.endTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR));
       r={id:regionId(),trackId,startTick:left,length:right-left,sourceLength:right-left,offset:0,loop:false,events:[]};
       all.push(r);kept.set(r.id,[]);
     }
-    const endTick=Math.min(n.endTick,r.startTick+r.length);
-    if(endTick<=n.startTick)throw Error("Note is outside the destination region.");
-    kept.get(r.id)!.push({...n,endTick});dirty.add(r.id);
+    kept.get(r.id)!.push({...n});dirty.add(r.id);
   }
   if(!dirty.size)return [...regions];
   return all.map(r=>{
