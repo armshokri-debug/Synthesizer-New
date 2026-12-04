@@ -24,7 +24,7 @@ jobs:
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           node scripts/mowj-shared-transport-check.mjs "$url/?studio=1"
   webkit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
