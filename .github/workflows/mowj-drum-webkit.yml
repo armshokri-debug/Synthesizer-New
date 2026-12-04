@@ -1,0 +1,38 @@
+name: MOWJ drum recording WebKit candidate acceptance
+on:
+  push:
+    branches: [audit/drum-record-webkit]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore exact verified candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 47285367280 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/candidate"
+          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = 'df1cb76ea4e10269580c952de80ee1af5c8a471f'
+          test -s "$RUNNER_TEMP/candidate/shared-studio/studio.wasm"
+      - name: Install supported WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Run identical drum acceptance body on iPad-sized WebKit
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:4178/source-commit.txt && break; sleep 1; done
+          node scripts/mowj-drum-webkit-check.mjs
