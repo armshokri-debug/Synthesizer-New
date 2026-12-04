@@ -253,6 +253,7 @@ function createRenderer(e,memory,project,pageChannels) {
     },
     applyParameter(p){return !!e.sy1_web_set_parameter(p.track,p.parameter,p.value);},
     live(offset,status,a,b,ui,track=-1){return !!e.sy1_web_live_track(offset,status,a,b,+ui,track);},
+    retime(bpm){return !!e.sy1_web_retime(bpm);},
     beatAt(offset=0){return e.sy1_web_beat_at(offset);},
     cycleAt(offset=0){return e.sy1_web_cycle_at(offset);},
     playing(){return !!e.sy1_web_playing();},

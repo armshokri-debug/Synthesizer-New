@@ -18,6 +18,14 @@ class StudioClock {
     loopFrames_=loop?framesToBoundary(first):0;
     reset_=true;cycle_=0;return true;
   }
+  bool retime(double bpm) noexcept {
+    if(!std::isfinite(bpm)||bpm<20||bpm>400||!playing_)return false;
+    span(0);
+    if(!playing_)return false;
+    anchor_=beat();elapsed_=0;bpm_=bpm;
+    boundary_=framesToBoundary(anchor_);loopFrames_=loop_?framesToBoundary(first_):0;
+    return true;
+  }
   bool beginTake(double bpm,bool loop,double first,double last,double end) noexcept {
     if(!playing_||bpm!=bpm_||loop!=loop_||end!=end_||(loop&&(first!=first_||last!=last_)))return false;
     span(0);

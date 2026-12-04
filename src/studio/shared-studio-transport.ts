@@ -24,6 +24,8 @@ export class SharedStudioTransport {
   private currentKey = "";
   private currentProject: PlaybackProject | null = null;
   private scoreId = 0;
+  private commandId = 1000000;
+  private retiming = false;
   private mixerKey = "";
   private transportKey = "";
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -88,16 +90,82 @@ export class SharedStudioTransport {
     return command.beat * STUDIO_PPQ;
   }
 
-  createDrumTake(): SharedDrumTake | null {
+  createDrumTake(position?:RenderPosition,ids?:readonly string[]): SharedDrumTake | null {
     const command=this.previousCommand;
     if(!command||!this.currentProject)return null;
     const sources=this.currentProject.tracks.flatMap(track=>
-      "sharedDrumHits" in track && track.sharedDrumHits?.length?
+      (!ids||ids.includes(track.trackId)) && "sharedDrumHits" in track && track.sharedDrumHits?.length?
         [{trackId:track.trackId,hits:track.sharedDrumHits}]:[]);
     if(!sources.length)return null;
-    return new SharedDrumTake(sources,command.beat*STUDIO_PPQ,this.startFrame,
+    return new SharedDrumTake(sources,(position?.beat??command.beat)*STUDIO_PPQ,position?.frame??this.startFrame,
       command.loopStart*STUDIO_PPQ,(command.loop?command.loopEnd:command.endBeat)*STUDIO_PPQ,
-      command.loop,command.bpm*STUDIO_PPQ/(60*this.context.sampleRate));
+      command.loop,command.bpm*STUDIO_PPQ/(60*this.context.sampleRate),position?.cycle??0);
+  }
+
+  async confirmPosition():Promise<RenderPosition> {
+    return this.controlReceipt({type:"clock"},"clock");
+  }
+
+  private controlReceipt(command:object,type:string):Promise<RenderPosition> {
+    const graph=this.graph;
+    if(!graph||this.disposed||this.isPausing)return Promise.reject(Error("Shared Studio transport unavailable"));
+    const id=++this.commandId;
+    return new Promise((resolve,reject)=>{
+      const receive=({data}:MessageEvent)=>{
+        if(data?.type!==type||data.id!==id)return;
+        cleanup();
+        if(data.accepted===false)reject(Error(data.reason??"Studio control rejected"));
+        else resolve(data);
+      };
+      const cleanup=()=>{
+        clearTimeout(timer);
+        graph.node.port.removeEventListener("message",receive);
+        stopListening();
+      };
+      const timer=setTimeout(()=>{cleanup();reject(Error("Studio control was not acknowledged"));},1000);
+      const stopListening=graph.onError(reason=>{cleanup();reject(Error(reason));});
+      graph.node.port.addEventListener("message",receive);
+      graph.node.port.postMessage({...command,id});
+    });
+  }
+
+  async prepareDrumPunchIn(ids:readonly string[],replace:boolean):Promise<void> {
+    const graph=this.graph,current=this.currentProject,command=this.previousCommand;
+    if(!graph||!current||!command||this.syncing||this.isPausing||this.disposed)
+      throw Error("Wait for the current Studio edit to finish before recording.");
+    const position=await this.confirmPosition();
+    if(!position.playing)throw Error("Wait for the count-in to finish before punching in.");
+    const selected=new Set(ids);
+    // Match the old scheduler: capture a running Live Pattern without
+    // starting it again. Otherwise insert a future score at a step boundary.
+    const first=this.beatAtFrame(Math.ceil((this.context.currentTime+.12)*this.context.sampleRate))*STUDIO_PPQ;
+    if(first<position.beat*STUDIO_PPQ)throw Error("Start the drum take after the next loop boundary.");
+    const project={...current,tracks:current.tracks.map(track=>{
+      if(!selected.has(track.trackId))return track;
+      if(!graph.liveIndices.has(track.trackId))throw Error("Unfreeze the drum track before recording.");
+      if("sharedDrumHits" in track&&track.sharedDrumHits?.length)return track;
+      const score=this.engine.compileDrumPunchIn(track.trackId,track.events,first,replace);
+      if(!score.hits.length)throw Error("No future drum hits fit before the arrangement end.");
+      return {...track,events:score.events,sharedDrumHits:score.hits};
+    })};
+    if(graph!==this.graph||this.isPausing||this.disposed)throw Error("Studio graph changed during preparation");
+    if(!await this.updateGraph(graph,project))throw Error("The running score cannot be edited safely; stop before recording this pattern.");
+    this.currentProject=project;
+    this.currentKey=this.projectKey(project);
+  }
+
+  async retimeDrumTake(bpm:number):Promise<RenderPosition> {
+    const graph=this.graph,command=this.previousCommand;
+    if(!graph||!command||this.retiming||this.disposed||this.isPausing)
+      throw Error("Tempo change is not available during this transition.");
+    if(graph.report.frozen)throw Error("Unfreeze the backing tracks before changing tempo during recording.");
+    this.retiming=true;
+    try {
+      const position=await this.controlReceipt({type:"retime",bpm},"retimed");
+      this.previousCommand={...command,bpm};
+      this.position=position;
+      return position;
+    }finally{this.retiming=false;}
   }
 
   private controlKey(): string {

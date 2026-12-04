@@ -60,9 +60,11 @@ export class SharedDrumTake {
   constructor(private readonly sources: readonly SharedDrumSource[],
       startTick:number,private readonly startFrame:number,
       private readonly loopStart:number,private readonly endTick:number,
-      private readonly loop:boolean,private readonly tickPerSample:number){
+      private readonly loop:boolean,private tickPerSample:number,startCycle=0){
     this.cursor=startTick;
+    this.cycle=startCycle;
   }
+  setTickPerSample(value:number):void {this.tickPerSample=value;}
   advance(position:SharedDrumPosition,emit:(trackId:string,hit:SharedDrumHit)=>void):void {
     if(position.frame<=this.startFrame||position.frame<=this.frame)return;
     if(position.cycle<this.cycle)return;

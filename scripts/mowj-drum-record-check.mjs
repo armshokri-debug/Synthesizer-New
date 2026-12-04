@@ -24,10 +24,12 @@ try{
     const wait=async(p,name)=>{for(let i=0;i<500;i++){check(!faults.length,name);if(p())return;await delay(20);}throw Error(name+' timeout '+JSON.stringify(e.getTransportSnapshot()));};
     const click=action=>document.querySelector('[data-st-action="'+action+'"]').click();
     const original=e.exportProject(),first=original.tracks[0];
-    const second={...structuredClone(first),id:'backing',name:'Backing',armed:false,volume:.15,regions:[],events:[{type:'noteOn',tick:1920,midi:60,velocity:.5},{type:'noteOff',tick:2880,midi:60}]};
+    const second={...structuredClone(first),id:'backing',name:'Backing',armed:false,volume:.15,regions:undefined,events:[{type:'noteOn',tick:1920,midi:60,velocity:.5},{type:'noteOff',tick:2880,midi:60}]};
     await e.loadProject({...original,tracks:[{...first,id:'drum',armed:true,regions:[],events:[]},second],focusedTrackId:'drum'});
+    const backing=JSON.stringify(e.exportProject().tracks[1].regions);
+    check(e.exportProject().tracks[1].events.length===2,'fixture contains backing MIDI');
     const trials=[];
-    for(const [machine,bpm,countIn,steps] of [['kerman',120,false,16],['bushehr',90,true,12],['kerman',150,false,16]]){
+    for(const [machine,bpm,countIn,steps] of [['kerman',120,false,16],['bushehr',90,true,12],['rasht',150,false,16],['hormoz',110,false,16]]){
       await e.stop();const t=e.getTrack('drum');t.clearEvents();e.setTrackMachine(t.id,machine);
       const bank=t.getTrackDrumBank(),p=bank.patterns[bank.selected];p.len=steps;
       for(const voice of Object.keys(p.steps))p.steps[voice].fill(0);
@@ -51,7 +53,7 @@ try{
       const starts=events.filter(x=>x.type==='noteOn').map(x=>x.tick);
       check(JSON.stringify(starts)===JSON.stringify([1920,2400]),'captured exact hits '+JSON.stringify(events));
       check(events.filter(x=>x.type==='noteOff').length===2,'two note-off events');
-      check(project.tracks[1].events.length===2,'preserve backing MIDI');
+      check(project.tracks[1].events.length===2&&JSON.stringify(project.tracks[1].regions)===backing,'preserve backing MIDI '+JSON.stringify(project.tracks[1]));
       check(e.getLastLiveTake()?.wav?.size>44,'WAV capture');
       check(!e.isLiveDrumEnabled(t.id),'live source off after commit');
       e.seekToTick(1920);await e.play();await wait(()=>e.getTransportSnapshot().currentTick>2000,'recorded playback');
@@ -69,7 +71,21 @@ try{
     const looping=e.sharedTransport;
     await wait(()=>looping.position.cycle>=2,'two loop cycles');await e.pause();
     check(e.exportProject().tracks[0].events.filter(x=>x.type==='noteOn').length===2,'loop captured twice');
-    return {trials,faults};
+    await e.stop();t.clearEvents();e.setLoopEnabled(false);e.setBars(4);e.setBpm(120);
+    e.setLiveDrumEnabled(t.id,true);
+    await e.play();await wait(()=>e.getTransportSnapshot().currentTick>150&&e.getTransportSnapshot().currentTick<400,'running drum before punch-in');
+    const running=e.sharedTransport,graph=running.graph;
+    await e.record({midiOnly:true,patternTrackId:t.id});
+    check(e.sharedTransport===running&&running.graph===graph&&e.getTransportSnapshot().currentTick>100,'historical punch-in retains transport');
+    await wait(()=>e.getTransportSnapshot().currentTick>550,'capture next running hit');
+    const beforeTempo=e.getTransportSnapshot().currentTick;
+    e.setBpm(90);
+    await wait(()=>e.getBpm()===90,'tempo acknowledged');
+    check(e.sharedTransport===running&&running.graph===graph&&e.getTransportSnapshot().currentTick>=beforeTempo,'tempo change retains playback');
+    await e.pause();
+    const punch=e.exportProject().tracks[0].events.filter(x=>x.type==='noteOn').map(x=>x.tick);
+    check(JSON.stringify(punch)===JSON.stringify([480]),'historical punch-in captures only new hits '+JSON.stringify(punch));
+    return {trials,punch,faults};
   })()`),new Promise((_,reject)=>{watchdog=setTimeout(()=>reject(Error('drum recording watchdog')),90000)})]);
   assert.equal(result.faults.length,0);console.log('PASS sample-clock drum pattern recording',JSON.stringify(result));
 }finally{clearTimeout(watchdog);if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:200});}

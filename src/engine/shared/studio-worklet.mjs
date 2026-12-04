@@ -98,8 +98,16 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     } else if(message?.type==='pageWake'){
       this.dispatchPageJob();
     } else if (message?.type === 'clock') {
-      this.port.postMessage({type:'clock', frame:this.renderedEnd??currentFrame, beat:this.engine.beatAt(),
+      this.port.postMessage({type:'clock', id:message.id, frame:this.renderedEnd??currentFrame, beat:this.engine.beatAt(),
         playing:this.engine.playing(), cycle:this.engine.cycleAt()});
+    } else if(message?.type==='retime'){
+      // Port messages are handled between callbacks; the native clock owns
+      // the exact position and keeps the same cursor and loop cycle.
+      const accepted=this.transportHead===this.transportTail&&this.engine.retime(message.bpm);
+      this.port.postMessage({type:'retimed',id:message.id,accepted,
+        reason:accepted?undefined:'Tempo change requires an active transport with no queued count-in or frozen stem',
+        frame:this.renderedEnd??currentFrame,beat:this.engine.beatAt(),
+        cycle:this.engine.cycleAt(),playing:this.engine.playing()});
     } else if (message?.type === 'diagnostics') {
       if (this.monitor) this.port.postMessage({...this.monitor.snapshot(),sharedPageCommits:this.sharedPageCommits});
     } else if (message?.type === 'freezePage') {

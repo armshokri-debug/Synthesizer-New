@@ -190,6 +190,9 @@ int sy1_web_transport_end(double beat,double bpm,int playing,int loop,double fir
  if(!state||!state->ready||!boolean(playing)||!boolean(loop)||(playing&&!state->playback.acceptsTempo(bpm)))return 0;
  return state->clock.configure(beat,bpm,bool(playing),bool(loop),first,last,end);
 }
+int sy1_web_retime(double bpm){
+ return state&&state->ready&&state->playback.acceptsTempo(bpm)&&state->clock.retime(bpm);
+}
 // Inspect a copy so clock queries cannot consume a loop reset or advance playback.
 static StudioClock clockAt(int offset){
  auto clock=state->clock;

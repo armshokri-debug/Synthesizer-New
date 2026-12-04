@@ -34,3 +34,11 @@ test("partial take commits only generated hits already rendered, with no second 
   take.advance({beat:1.2,frame:30000,cycle:0,playing:false},(_id,h)=>captured.push(h.tick));
   expect(captured).toEqual([0,480]);
 });
+
+test("punch-in starts on a running cycle, not at the beginning of the loop",()=>{
+  const {hits}=compileSharedDrumScore(patternFrom(16,{kick:"x...X"}),patch,120,[],0,0,1920);
+  const take=new SharedDrumTake([{trackId:"d",hits}],200,10000,0,1920,true,.02,2);
+  const out:number[]=[];
+  take.advance({beat:1.2,frame:29000,cycle:2,playing:true},(_id,h)=>out.push(h.tick));
+  expect(out).toEqual([480]);
+});

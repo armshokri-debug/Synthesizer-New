@@ -1150,8 +1150,21 @@ export class SY1StudioEngine {
   }
 
   setBpm(nextBpm: number): void {
-    if(this.sharedDrumRecordOrigin!==null)return;
     const clamped = Math.max(40, Math.min(240, Math.round(nextBpm)));
+    if(this.sharedDrumRecordOrigin!==null&&this.sharedTransport&&this.recording){
+      if(clamped===this.bpm)return;
+      const transport=this.sharedTransport;
+      void transport.retimeDrumTake(clamped).then(position=>{
+        if(this.sharedTransport!==transport||!this.recording)return;
+        this.captureSharedDrumPosition(position);
+        this.sharedDrumTake?.setTickPerSample(clamped*STUDIO_PPQ/(60*transport.output.context.sampleRate));
+        this.bpm=this.anchorBpm=clamped;
+        for(const track of this.tracks)track.syncTempo(clamped);
+        this.metronome.cancel();
+        this.notify();
+      }).catch(reason=>window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:reason instanceof Error?reason.message:String(reason)})));
+      return;
+    }
     if (this.isolatedTempo) {
       this.handleTempoChange(clamped);
     } else {
@@ -1407,14 +1420,12 @@ export class SY1StudioEngine {
         (t===explicit||(defaultTargets.includes(t)&&(this.liveDrums.has(t.id)||
           (!t.events.length&&!t.getRegions(this.getTotalTicks()).length))))):[];
       if(drumTargets.length){
-        // Explicit drum Record is a bar-aligned take. If Play is already
-        // running, pause once and restart that measure on the same engine;
-        // ordinary synth/MIDI punch-in retains its existing behavior.
-        if(this.playing)await this.pause();
-        let tick=Math.floor(this.playheadTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR;
+        // Match the reference transport: a stopped Record starts at the
+        // selected measure; a running punch-in never seeks or restarts Play.
+        let tick=this.playing?this.playheadTick:Math.floor(this.playheadTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR;
         if(tick>=this.getTotalTicks())tick=0;
         if(this.loopEnabled&&(tick<this.getLoopStartTick()||tick>=this.getLoopEndTick()))tick=this.getLoopStartTick();
-        this.playheadTick=tick;
+        if(!this.playing)this.playheadTick=tick;
         this.sharedDrumRecordOrigin=tick;
         for(const t of drumTargets){
           t.armed=true;
@@ -1424,6 +1435,13 @@ export class SY1StudioEngine {
         }
       }
       const epoch = this.transportEpoch;
+      if (shared&&this.playing&&drumTargets.length) {
+        // Keep the already playing score, including its exact chance draws.
+        // For a new pattern, publish only future events in the active graph.
+        // No replacement renderer or transport restart is allowed here.
+        await this.sharedTransport!.prepareDrumPunchIn(drumTargets.map(t=>t.id),this.recordingMode==="replace");
+        if(epoch!==this.transportEpoch)return;
+      }
       if (!shared && !this.clockNowOverride) {
         await this.ensureAudio();
       }
@@ -1472,11 +1490,25 @@ export class SY1StudioEngine {
       if (!this.playing) {
         await this.play(this.countInEnabled ? 4 * 60 / this.bpm : 0);
       } else {
+        if(shared&&drumTargets.length){
+          const transport=this.sharedTransport!;
+          const position=await transport.confirmPosition();
+          if(epoch!==this.transportEpoch)return;
+          this.recordingStartAt=position.frame/transport.output.context.sampleRate;
+          if(this.recorder)this.recorder.startAt=this.recordingStartAt;
+          this.sharedDrumTake=transport.createDrumTake(position,drumTargets.map(t=>t.id));
+        }
         this.dispatchRecordingStart(this.nowAudioTime());
         this.notify();
       }
     } catch(reason) {
-      if(shared)this.sharedError(reason);
+      if(shared){
+        // Failed preparation must never stop a still-playing backing score.
+        if(this.playing&&!this.recording){
+          this.sharedDrumRecordOrigin=null;
+          window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:reason instanceof Error?reason.message:String(reason)}));
+        }else this.sharedError(reason);
+      }
       else throw reason;
     } finally {
       this.preparingRecord = false;
@@ -2517,6 +2549,19 @@ export class SY1StudioEngine {
     }, STUDIO_MAX_TRACKS);
   }
 
+  compileDrumPunchIn(id:string,existing:readonly StudioMidiEvent[],first:number,replace:boolean) {
+    const track=this.getTrack(id);
+    if(!track?.isDrumTrack())throw Error("Choose a drum track.");
+    const bank=track.getTrackDrumBank();
+    const step=STUDIO_PPQ/4;
+    const origin=Math.ceil(first/step)*step;
+    const end=this.loopEnabled?this.getLoopEndTick():this.getTotalTicks();
+    // Do not change already rendered notes. For Replace the original region
+    // is preserved for undo and only the future backing score is suppressed.
+    const base=replace?existing.filter(event=>event.tick<origin):existing;
+    return compileSharedDrumScore(bank.patterns[bank.selected],track.patch,this.bpm,base,origin,origin,end);
+  }
+
   exportSharedPlayback() {
     const editable = this.exportProject();
     const project = preparedPlayback(editable, data => {
@@ -2535,7 +2580,7 @@ export class SY1StudioEngine {
       const end=capturing&&editable.loopEnabled?editable.loopEndBar*STUDIO_TICKS_PER_BAR:limit;
       const existing=capturing&&this.recordingMode==="replace"?[]:prepared.events;
       const score=compileSharedDrumScore(bank.patterns[bank.selected],track.patch,editable.bpm,existing,origin,first,end);
-      return { ...prepared, events:score.events, sharedDrumHits:capturing?score.hits:undefined };
+      return { ...prepared, events:score.events, sharedDrumHits:score.hits };
     }) };
   }
 

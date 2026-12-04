@@ -49,6 +49,7 @@ int sy1_web_live_track(int offset, int status, int a, int b, int ui, int track);
 int sy1_web_render(int frames, double position, double bpm, int playing, int panic);
 int sy1_web_transport(double beat, double bpm, int playing, int loop, double first, double last);
 int sy1_web_transport_end(double beat, double bpm, int playing, int loop, double first, double last, double end);
+int sy1_web_retime(double bpm);
 double sy1_web_beat_at(int offset);
 double sy1_web_cycle_at(int offset);
 int sy1_web_playing(void);
