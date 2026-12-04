@@ -9,3 +9,5 @@ coverage/
 !.env.candidate
 .aistudio/
 bun.lock
+.aistudio-shots-tmp/
+plugin/resources/
