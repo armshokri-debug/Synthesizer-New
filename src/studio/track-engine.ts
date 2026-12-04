@@ -461,7 +461,7 @@ export class SY1TrackEngine {
     const nextKind = engineKindForMachine(m);
     const preserveDrumBank = this.machineId === m.id && m.kind === "drums" && presetId.startsWith("kit:") ? this.getTrackDrumBank() : null;
 
-    this.allNotesOff(0);
+    this.allNotesOff(0,true);
 
     const next = built.patch;
     if (preserveDrumBank) { next.drumSwing = this.patch.drumSwing; next.drumAccent = this.patch.drumAccent; }
@@ -519,7 +519,7 @@ export class SY1TrackEngine {
   loadPatchSnapshot(patch: SynthPatch, presetId: string, presetName: string, machineId?: string): void {
     // Snapshot replacement must release the previous instrument's held notes and
     // sustain latch, just like preset switching, before changing its engine.
-    this.allNotesOff(0);
+    this.allNotesOff(0,true);
     const prevKind = this.engineKind;
     Object.keys(patch).forEach((k) => {
       this.patch[k] = patch[k];
@@ -988,7 +988,7 @@ export class SY1TrackEngine {
   }
 
   /** Cleanly release all active notes on this track (e.g. Stop, Panic, preset switch). */
-  allNotesOff(at = 0): void {
+  allNotesOff(at = 0, fast = false): void {
     if(at===0)this.cancelFiniteScore();
     this.liveArpeggiator.stop();
     const releaseAt = at > 0 ? at : this.ctx ? this.ctx.currentTime : 0;
@@ -1011,7 +1011,7 @@ export class SY1TrackEngine {
 
     if (at === 0) {
       this.classicVoices.forEach((v) => v.kill());
-      this.workletPost({ t: "alloff" });
+      this.workletPost({ t: "alloff", fast });
     }
   }
 

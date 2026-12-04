@@ -23,7 +23,7 @@ export interface KeyboardTarget {
   setModWheel: (norm: number) => void;
   prepareAudio: () => void;
   isNoteSounding: (midi: number) => boolean;
-  releasePhysical: () => void;
+  releasePhysical: (notes: readonly number[]) => void;
   getHold: () => boolean;
   toggleHold: () => void;
   getBadge: () => { machine: string; name: string; role: string };
@@ -33,12 +33,14 @@ export interface KeyboardTarget {
 }
 
 let externalTarget: KeyboardTarget | null = null;
+let releaseBeforeTargetChange: (()=>void) | null = null;
 
 function isTargetDrums(): boolean {
   return externalTarget ? Boolean(externalTarget.isDrums?.()) : getMachine().kind === "drums";
 }
 
 export function setKeyboardTarget(target: KeyboardTarget | null): void {
+  if(externalTarget!==target)releaseBeforeTargetChange?.();
   externalTarget = target;
   renderKeyboard();
 }
@@ -458,16 +460,29 @@ export function initKeyboardInteractions(): void {
   });
 
   const releaseKeyboard = () => {
-    const notes = new Set(pointerNotes.values());
+    const notes = new Set([...pointerNotes.values(),...downKeys.values()]);
     pointerNotes.clear();
-    for (const note of notes) releaseOwned(note);
-    if (externalTarget) externalTarget.releasePhysical();
+    downKeys.clear();
+    if (externalTarget) externalTarget.releasePhysical([...notes]);
     else if (Reflect.has(window, "__SY1_PLUGIN__")) {
-      const computerNotes = new Set(downKeys.values());
-      downKeys.clear();
-      for (const note of computerNotes) targetNoteOff(note);
-    } else releasePhysicalNotes();
+      for (const note of notes) targetNoteOff(note);
+    } else {
+      for(const note of notes)targetNoteOff(note);
+      releasePhysicalNotes();
+    }
+    syncKeyboardHighlights();
   };
+  releaseBeforeTargetChange=releaseKeyboard;
+  // A missed pointerup outside the keyboard must not leave a voice gated.
+  window.addEventListener("pointerup",e=>{
+    const note=pointerNotes.get(e.pointerId);
+    if(note!==undefined){pointerNotes.delete(e.pointerId);releaseOwned(note);}
+  });
+  window.addEventListener("pointercancel",e=>{
+    const note=pointerNotes.get(e.pointerId);
+    if(note!==undefined){pointerNotes.delete(e.pointerId);releaseOwned(note);}
+  });
+  window.addEventListener("pagehide",releaseKeyboard);
   window.addEventListener("blur", releaseKeyboard);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) releaseKeyboard();

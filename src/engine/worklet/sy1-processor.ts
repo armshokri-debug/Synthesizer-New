@@ -51,7 +51,13 @@ class SY1Processor extends AudioWorkletProcessor {
   }
 
   enqueue(type: number, m: any): void {
-    if (this.qLen >= QUEUE) return; // drop on overflow (never expected)
+    if (this.qLen >= QUEUE) {
+      // An overflowing queue must never silently lose a Note-off.
+      // Fail closed: cancel pending attacks and retire active voices.
+      this.onMessage({t:"alloff",fast:true});
+      this.port.postMessage({t:"voice-queue-overflow"});
+      return;
+    }
     const e = this.queue[this.qLen++];
     e.type = type;
     e.at = Number(m.at) || 0;
@@ -87,7 +93,7 @@ class SY1Processor extends AudioWorkletProcessor {
           for(const v of this.eng.voices) if(v.active && v.id<0) this.eng.noteOff(v.id,0,true);
         }
         break;
-      case "alloff": this.qLen = 0; this.score.clear(); this.eng.allOff(); break;
+      case "alloff": this.qLen = 0; this.score.clear(); this.eng.allOff(m.fast===true); break;
       case "bend": this.eng.setBend(Number(m.v) || 0); break;
       case "mod": this.eng.setMod(Number(m.v) || 0); break;
       default: break;

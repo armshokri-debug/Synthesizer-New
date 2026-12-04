@@ -235,8 +235,16 @@ export class AnalogEngine {
     v.glideC = glide > 0.004 ? 1 - Math.exp(-1 / ((glide / 3) * this.sr)) : 1;
   }
 
-  allOff(): void {
-    for (const v of this.voices) if (v.active) this.release(v, 0);
+  allOff(fast = false): void {
+    for (const v of this.voices) if (v.active) {
+      if(fast){
+        v.relDelay=-1;
+        if(v.delay>0){v.active=false;continue;}
+        // Already released long tails can be retired on an explicit patch reset.
+        v.released=false;
+      }
+      this.release(v,fast?0.005:0);
+    }
   }
 
   lfoValue(v: AnalogVoice): number {

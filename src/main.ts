@@ -266,8 +266,8 @@ function initApp(): void {
         setModWheel: (n) => studioEngine.liveModWheel(n),
         prepareAudio: () => { studioEngine.prepareAudioSync(); },
         isNoteSounding: (m) => studioEngine.isFocusedNoteSounding(m),
-        releasePhysical: () => {
-          if (!nativeSession) { studioEngine.allNotesOff(); return; }
+        releasePhysical: (notes) => {
+          if (!nativeSession) { studioEngine.releaseKeyboardNotes(notes); return; }
           downKeys.clear();
           try { nativeSession.releasePhysical(); }
           catch (error) { nativeSession.error(error); }

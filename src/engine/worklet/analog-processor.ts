@@ -42,7 +42,13 @@ class AnalogProcessor extends AudioWorkletProcessor {
   }
 
   enqueue(type: number, m: any): void {
-    if (this.qLen >= QUEUE) return;
+    if (this.qLen >= QUEUE) {
+      // An overflowing queue must never silently lose a Note-off.
+      // Fail closed: cancel pending attacks and retire active voices.
+      this.onMessage({t:"alloff",fast:true});
+      this.port.postMessage({t:"voice-queue-overflow"});
+      return;
+    }
     const e = this.queue[this.qLen++];
     e.type = type;
     e.at = Number(m.at) || 0;
@@ -66,7 +72,7 @@ class AnalogProcessor extends AudioWorkletProcessor {
       case "off": this.enqueue(2, m); break;
       case "kill": this.enqueue(3, m); break;
       case "glide": this.enqueue(4, m); break;
-      case "alloff": this.qLen = 0; this.eng.allOff(); break;
+      case "alloff": this.qLen = 0; this.eng.allOff(m.fast===true); break;
       case "bend": this.eng.setBend(Number(m.v) || 0); break;
       case "mod": this.eng.setMod(Number(m.v) || 0); break;
       default: break;

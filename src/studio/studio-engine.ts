@@ -532,6 +532,7 @@ export class SY1StudioEngine {
   private playbackOpenNotes = new Map<string, Set<number>>();
   private playbackSustainDown = new Set<string>();
   private liveHeldTracksByMidi = new Map<number, Set<string>>();
+  private liveSustainOwners=new Set<string>();
   private liveRecordedOpenNotes = new Map<string, Map<number, { tick: number; velocity: number }>>();
   private pendingLoopWrap: { at: number; end: number; start: number } | null = null;
 
@@ -758,6 +759,14 @@ export class SY1StudioEngine {
    */
   handleAudioContextStateChange(state: string, nowAudioTime = this.nowAudioTime()): void {
     if (state === "interrupted" || state === "suspended") {
+      if(this.sharedTransport){
+        // The AudioContext clock itself stops during an OS interruption.
+        // The native timeline resumes from its existing sample position.
+        // Releasing input gates must not panic or rewind the backing score.
+        this.releaseKeyboardNotes([...this.liveHeldTracksByMidi.keys()]);
+        this.metronome.cancel();
+        return;
+      }
       this.finiteScoreTracks.clear();
       this.finiteDrumCursors.clear();
       this.stopDrumPreview();
@@ -1052,6 +1061,7 @@ export class SY1StudioEngine {
     if (!t) return;
     this.playbackOpenNotes.get(id)?.clear();
     this.playbackSustainDown.delete(id);
+    if(!this.nativeSession)this.releaseTrackInput(t);
     t.applyPreset(presetId);
   }
 
@@ -1062,6 +1072,7 @@ export class SY1StudioEngine {
     if (this.liveDrums.has(id) && t.machineId !== machineId) this.liveDrums.delete(id);
     this.playbackOpenNotes.get(id)?.clear();
     this.playbackSustainDown.delete(id);
+    if(!this.nativeSession)this.releaseTrackInput(t);
     t.applyMachinePreset(machineId, presetId);
   }
 
@@ -1600,7 +1611,34 @@ export class SY1StudioEngine {
     }
   }
 
+  /** Window/keyboard focus loss is not a transport Stop or a MIDI panic.
+   * Only release input notes that still have an owner. */
+  releaseKeyboardNotes(notes: readonly number[]): void {
+    for(const midi of new Set(notes))if(this.liveHeldTracksByMidi.get(midi)?.size)this.liveNoteOff(midi);
+    this.notifyKeys();
+  }
+
+  private releaseTrackInput(track:SY1TrackEngine):void {
+    const shared=!!(this.sharedTransport||this.sharedDrumPreview);
+    if(this.liveSustainOwners.delete(track.id)){
+      if(shared)this.sharedMidi(track,0xb0,64,0);
+      else track.setSustainPedal(false);
+    }
+    for(const [midi,owners] of this.liveHeldTracksByMidi){
+      if(!owners.delete(track.id))continue;
+      if(shared)this.sharedMidi(track,0x80,midi,0);
+      else {
+        if(!track.liveArpeggiator.noteOff(midi,track.patch))track.noteOff(midi);
+        if(this.canCapturePerformanceAt(this.nowAudioTime())&&track.armed)
+          this.recordNoteOff(track,midi,Math.round(this.getCurrentTick()));
+      }
+      if(!owners.size)this.liveHeldTracksByMidi.delete(midi);
+    }
+    this.notifyKeys();
+  }
+
   allNotesOff(): void {
+    this.liveSustainOwners.clear();
     const shared = this.sharedTransport ?? this.sharedDrumPreview?.transport;
     if(shared){shared.panic();this.liveHeldTracksByMidi.clear();this.notifyKeys();return;}
     if(this.nativeSession){try{this.nativeSession.panic();}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
@@ -2288,11 +2326,21 @@ export class SY1StudioEngine {
 
   liveCC(cc: number, value: number, midiChannel = 0): void {
     if(this.nativeSession){try{this.nativeSession.cc(cc,value);}catch(e){this.nativeSession.error(e);}return;}
-    const targets = this.resolveLiveTargets(midiChannel);
+    let targets = this.resolveLiveTargets(midiChannel);
     const now = this.nowAudioTime();
     this.finishRecordingLoopBoundary(now);
     const tick = this.recording ? Math.round(this.getCurrentTick(now)) : 0;
     const val7 = Math.max(0, Math.min(127, Math.round(value)));
+    if(cc===64){
+      if(val7>=64){for(const t of targets)this.liveSustainOwners.add(t.id);}
+      else {
+        // CC64 up must reach the original pedal-down destinations even when
+        // focus or record arming has changed in the meantime.
+        const ids=new Set([...targets.map(t=>t.id),...this.liveSustainOwners]);
+        targets=this.tracks.filter(t=>ids.has(t.id));
+        this.liveSustainOwners.clear();
+      }
+    }
     for (const track of targets) {
       if (this.sharedTransport || this.sharedDrumPreview) {
         if (cc === 1 || cc === 64) this.sharedMidi(track, 0xb0, cc, val7);
@@ -2635,6 +2683,7 @@ export class SY1StudioEngine {
     this.playbackOpenNotes.clear();
     this.playbackSustainDown.clear();
     this.liveHeldTracksByMidi.clear();
+    this.liveSustainOwners.clear();
     this.liveRecordedOpenNotes.clear();
     this.lastLiveTake = null;this.nativeLiveTake=null;
     this.liveRecWarning = "";
@@ -2724,6 +2773,7 @@ export class SY1StudioEngine {
     this.playbackOpenNotes.clear();
     this.playbackSustainDown.clear();
     this.liveHeldTracksByMidi.clear();
+    this.liveSustainOwners.clear();
     this.liveRecordedOpenNotes.clear();
     this.lastLiveTake = null;this.nativeLiveTake=null;
     this.liveRecWarning = "";
