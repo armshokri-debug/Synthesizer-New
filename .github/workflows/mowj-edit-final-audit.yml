@@ -1,0 +1,36 @@
+name: MOWJ final edit UI acceptance
+on:
+  push:
+    branches: [audit/edit-ui-final]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47305008315 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/candidate"
+          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = '89da558cfa28cc8b7cb1808fa53292da4e547317'
+      - name: Install supported WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit chromium
+      - name: Verify arrangement and note editing in both browser engines
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:4178/source-commit.txt && break; sleep 1; done
+          node scripts/mowj-edit-final-check.mjs
