@@ -774,7 +774,6 @@ export class SY1StudioEngine {
       this.cancelTransportDrums();
       this.pendingDrumCapture = [];
       this.metronome.cancel();
-      this.sharedTransport?.panic();
       if (this.playing || this.active) {
         this.releasePlaybackNotes(0);
         this.stopLiveArpTimer();
