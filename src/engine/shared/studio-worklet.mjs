@@ -127,23 +127,37 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
   }
 
   queueTransport(message,preparedBank=-1) {
-      const frame = message.frame ?? currentFrame;
+      const relative=message.relativeFrames!==undefined;
+      const relativeValid=!relative||(message.type==='transport'&&message.frame===undefined&&
+        Number.isSafeInteger(message.relativeFrames)&&message.relativeFrames>=128&&
+        message.relativeFrames<=sampleRate*16&&
+        ((message.playing===true&&message.confirmQueue===true)||
+         (message.playing===false&&message.useCurrentBeat===true&&message.id===0))&&
+        (message.notBeforeFrame===undefined||(Number.isSafeInteger(message.notBeforeFrame)&&message.notBeforeFrame>=0)));
+      let frame = message.frame ?? currentFrame;
       const next = (this.transportTail + 1) % this.transportQueue.length;
       const previousSlot = (this.transportTail + this.transportQueue.length - 1) % this.transportQueue.length;
       const previous = this.transportQueue[previousSlot];
+      if(relative&&relativeValid){
+        const floor=Math.max(currentFrame,this.renderedEnd??currentFrame,message.notBeforeFrame??0,
+          this.transportHead!==this.transportTail?previous.frame:0);
+        const lastMidi=this.head!==this.tail?this.frames[(this.tail+queueSize-1)%queueSize]+1:0;
+        frame=Math.max(floor+message.relativeFrames,lastMidi);
+      }
       const replace = message.freezePages && this.stagedSeek && this.stagedSeek === previous &&
         previous.frame === frame && message.frame === undefined && !previous.message.confirmQueue;
-      if (!Number.isSafeInteger(frame) || frame < currentFrame || next === this.transportHead ||
+      if (!relativeValid || !Number.isSafeInteger(frame) || frame < currentFrame || next === this.transportHead ||
           (this.transportHead !== this.transportTail && frame < previous.frame) ||
           (message.freezePages && this.stagedSeek && !replace)) {
         if (message.confirmQueue) {
-          this.port.postMessage({type:'transportQueued', frame, accepted:false});
+          this.port.postMessage({type:'transportQueued',id:message.id,frame,accepted:false});
           return;
         }
-        this.error('Late, out-of-order or overflowing transport command');
+        this.error('Late, out-of-order or overflowing transport command: '+JSON.stringify({
+          frame,currentFrame,previous:previous?.frame,relative,playing:message.playing,id:message.id}));
         return;
       }
-      const {freezePages, ...command} = message;
+      const {freezePages,relativeFrames,notBeforeFrame,...command} = message;
       const entry = {message:command, frame, bank:-1};
       if (freezePages) {
         entry.bank = 1 - this.pageBank;
@@ -153,7 +167,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       }
       this.transportQueue[replace ? previousSlot : this.transportTail] = entry;
       if (!replace) this.transportTail = next;
-      if (message.confirmQueue) this.port.postMessage({type:'transportQueued', frame, accepted:true});
+      if (message.confirmQueue) this.port.postMessage({type:'transportQueued',id:message.id,frame,accepted:true});
   }
 
   requestPageJob(message) {

@@ -1,0 +1,29 @@
+// Drive the real worklet transport queue under deterministic delivery delay.
+import assert from 'node:assert/strict';
+let Processor;
+globalThis.AudioWorkletProcessor=class{};
+globalThis.registerProcessor=(_name,ctor)=>{Processor=ctor;};
+globalThis.sampleRate=48000;
+globalThis.currentFrame=100000;
+await import('../src/engine/shared/studio-worklet.mjs');
+function fixture(){
+ const p=Object.create(Processor.prototype);
+ Object.assign(p,{transportHead:0,transportTail:0,transportQueue:new Array(64),head:0,tail:0,frames:new Float64Array(1024),renderedEnd:100000,failed:false,messages:[]});
+ p.port={postMessage:m=>p.messages.push(m)};return p;
+}
+const play={type:'transport',playing:true,beat:4,bpm:120,confirmQueue:true,id:37};
+const p=fixture();
+// A command sent 10,000 frames earlier is late at arrival.
+p.queueTransport({...play,frame:90000});assert.equal(p.messages.at(-1).accepted,false);
+// Relative startup is anchored by the owner, with precise count-in length.
+p.queueTransport({...play,relativeFrames:96000+5760});
+assert.deepEqual(p.messages.at(-1),{type:'transportQueued',id:37,frame:201760,accepted:true});
+assert.equal(p.transportQueue[0].frame,201760);
+// Pause is scheduled behind pending input and transport; strict explicit
+// cross-graph cutovers must still reject late frames.
+const q=fixture();q.tail=1;q.frames[0]=105000;
+q.queueTransport({type:'transport',playing:false,useCurrentBeat:true,id:0,relativeFrames:512});
+assert.equal(q.transportQueue[0].frame,105001);
+q.queueTransport({...play,frame:99999});assert.equal(q.messages.at(-1).accepted,false);
+const r=fixture();r.queueTransport({...play,relativeFrames:-1});assert.equal(r.messages.at(-1).accepted,false);
+console.log('PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering');

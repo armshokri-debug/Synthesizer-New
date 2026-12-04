@@ -31,6 +31,8 @@ jobs:
       - run: bun test --preload ./tests/vite-worklet-preload.js tests
       - name: Audit every factory synth preset in the actual WebAudio kernels
         run: bun --preload ./tests/vite-worklet-preload.js scripts/mowj-preset-lifecycle-audit.ts
+      - name: Verify render-owned transport scheduling under late delivery
+        run: node scripts/mowj-transport-queue-check.mjs
       - name: Verify native sample-clock capture and existing ABI parity
         run: |
           c++ -std=c++17 -O3 -ffp-contract=off -pthread native/web/studio_abi.cpp native/web/studio_abi_test.cpp -o "$RUNNER_TEMP/studio-abi-test"

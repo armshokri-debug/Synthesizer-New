@@ -83,10 +83,20 @@ export class SharedStudioTransport {
     this.previousCommand = command;
     this.position = { ...this.position, beat: command.beat, cycle: 0, playing };
     const nowFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
-    if (delaySeconds > 0) this.startFrame = nowFrame + Math.ceil(delaySeconds * this.context.sampleRate);
-    else if (!this.startFrame && playing) this.startFrame = nowFrame + 1024;
-    const earliest = Math.max(this.startFrame, this.cutoverFrame);
-    graph.node.port.postMessage(earliest > nowFrame ? { ...prepared, frame: earliest } : prepared);
+    if ((!this.startFrame && playing) || delaySeconds > 0) {
+      // Initial Play/Record is not a cross-graph cutover: let the render owner
+      // choose a future frame AFTER it receives and stages the command.
+      // The acknowledgement becomes the only count-in / MIDI / WAV anchor.
+      const queued = await this.controlReceipt({
+        ...prepared, confirmQueue:true,
+        relativeFrames:Math.ceil((delaySeconds+.12)*this.context.sampleRate)
+      },"transportQueued");
+      if(this.disposed||this.isPausing||graph!==this.graph||revision!==this.transportRevision)return null;
+      this.startFrame=queued.frame;
+    }else{
+      const earliest = Math.max(this.startFrame, this.cutoverFrame);
+      graph.node.port.postMessage(earliest > nowFrame ? { ...prepared, frame: earliest } : prepared);
+    }
     return command.beat * STUDIO_PPQ;
   }
 
@@ -533,9 +543,10 @@ export class SharedStudioTransport {
       };
       const timer = setTimeout(() => finish(null), 300);
       this.pauseReceipt = finish;
-      // Leave at least one render block for queued live MIDI before the pause boundary.
+      // Choose the pause boundary after receipt, on the render owner. Do not
+      // guess how long the browser will take to deliver an absolute deadline.
       graph.node.port.postMessage({ ...command, id: 0, useCurrentBeat: true,
-        frame: Math.max(this.cutoverFrame, Math.ceil(now)) + 512 });
+        relativeFrames:512, notBeforeFrame:this.cutoverFrame });
     });
   }
 
