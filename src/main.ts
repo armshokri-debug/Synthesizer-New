@@ -240,6 +240,7 @@ function initApp(): void {
   if (!plugin||nativeCandidate) {
     let synthRecording: ReturnType<typeof initSynthRecording>|null=null;
     let nativeRestoreDone=!nativeCandidate;
+    const instrumentPageTitle = document.title;
     let lastStudioKbSig = "";
     const studioKeyboardSig = () => {
       const ft = studioEngine.getFocusedTrack();
@@ -257,6 +258,7 @@ function initApp(): void {
       setOrientalOpen(false);
       studioEngine.setActive(true);
       if(!studioEngine.isActive())return;
+      if (!plugin) document.title = "MOWJ STUDIO";
       studioEngine.setKeyHighlightListener(syncKeyboardHighlights);
       lastStudioKbSig = studioKeyboardSig();
       setKeyboardTarget({
@@ -317,6 +319,7 @@ function initApp(): void {
     const exitStudioMode = () => {
       studioEngine.setActive(false);
       if(studioEngine.isActive())return;
+      if (!plugin) document.title = instrumentPageTitle;
       studioEngine.setKeyHighlightListener(null);
       lastStudioKbSig = "";
       setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording?.captureController(cmd,d1,d2,ch)??false);

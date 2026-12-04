@@ -64,3 +64,19 @@ Use the verified source marker with the exact deployed revision or plugin packag
 | Mac with Ableton | Load the identified VST3, reopen an existing set, exercise host transport and automation, then run 44.1/48 kHz at 32/64/128/256 where offered. Compare sustained and transient loads and edit the active arrangement. | Keep `Sy1x`, `SY1STATE1`, existing parameter IDs, sample-accurate automation, and the agreed CPU/deadline and audio continuity criteria. Preserve logs and measured physical I/O latency. |
 
 Use the [existing audio-engine acceptance criteria](MOWJ-AUDIO-ENGINE-ACCEPTANCE.md) for all thresholds.
+
+### Additional observations
+
+- The recorded published iPad baseline (`a4c064e`) played the fixture in headless Chromium over HTTPS with trusted Play taps. PCM started at 669 ms on first Play and at 11/9 ms on repeat clicks. Browser-reported output latency was 32 ms. There were no reported frame gaps in those observation windows. This is measured against the live artifact. The paired local production builds run under different network conditions.
+- The isolated production build, served with COOP/COEP, rendered the same fixture in laboratory Chromium at 159 ms on first Play and 6/5 ms on repeat clicks. The short sample cannot qualify sustained playback or browser support breadth.
+- A separate pinned-CPU Linux grid at 44.1/48 kHz, 32/64/128/256 frames and 1/4/6/8 engines exceeded the deadline in 23 of 32 cases on both clock measures. The four-engine subset exceeded it in five of eight cases. These are native synthesized load results. The cause of the outliers still requires profiling, and the measurements are independent of macOS and Ableton behavior.
+- The fixed-arithmetic control uses identical loop work per block, independent of Studio. On the same pinned CPU and 48 kHz/32-sample deadline, it reported 8/4,096 violations on each clock, with a 2.70 ms CPU peak and a 121 µs mean. This confirms that timing outliers can occur without MOWJ DSP in this executor. The native DSP deadline failures remain open.
+- The browser tab uses MOWJ STUDIO while the Studio workspace is open. The standalone instrument view restores its original title. This does not change plugin identifiers, city faceplates or project state.
+
+
+Reproduce the fixed-arithmetic timing control on Linux, using a core allowed by the local affinity mask.
+
+```sh
+c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/deadline_clock_control.cpp -o /tmp/mowj-clock-control
+taskset -c 4 /tmp/mowj-clock-control
+```
