@@ -401,7 +401,7 @@ export class SY1StudioEngine {
     const transport = new SharedStudioTransport(this, context, position => {
       if (this.sharedTransport !== transport || this.sharedPreparing) return;
       if(observedStartFrame!==transport.startFrame){observedStartFrame=transport.startFrame;started=false;}
-      if(position.frame<transport.startFrame)return;
+      if(position.frame<transport.startFrame&&this.countInEnd===null)return;
       this.playheadTick = position.beat * STUDIO_PPQ;
       this.captureSharedDrumPosition(position);
       if (position.playing) {
@@ -1632,8 +1632,8 @@ export class SY1StudioEngine {
   async pause(): Promise<void> { await this.stop(true); }
 
   async stop(preservePosition = false): Promise<void> {
-    this.clearSharedStandby();
     const shared = this.sharedTransport;
+    if(shared||this.sharedPreparing||!this.active)this.clearSharedStandby();
     if (!shared) return this.finishStop(preservePosition);
     if (!this.sharedStopping) {
       this.sharedStopping = this.finishStop(preservePosition, shared).finally(() => {
@@ -3311,6 +3311,7 @@ export class SY1StudioEngine {
   }
 
   dispose(): void {
+    this.active=false;
     this.clearSharedStandby();
     this.metronome.dispose();
     void this.stop();

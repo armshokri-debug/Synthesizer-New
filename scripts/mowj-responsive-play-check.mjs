@@ -96,7 +96,14 @@ try{
    t.setEvents([{type:'noteOn',tick:0,midi:67,velocity:.8},{type:'noteOff',tick:1920,midi:67}]);
    const score=await play('score edit');
    if(!score.warm||!score.reused||score.firstPcmMs>100)throw Error('score update '+JSON.stringify(score));
-   return {cold,warm,changed,score,faults};
+   const p6=e.exportProject(),seed=p6.tracks[0];
+   const tracks=Array.from({length:6},(_,i)=>({...structuredClone(seed),id:'latency-'+i,
+     armed:i===0,volume:i===0?.5:0,regions:undefined,events:i===0?seed.events:[]}));
+   await e.loadProject({...p6,tracks,focusedTrackId:tracks[0].id});
+   await wait(()=>e.isSharedStandbyReady(),'six-track prepared graph');
+   const six=await play('six tracks');
+   if(!six.warm||!six.reused||six.firstPcmMs>150)throw Error('six-track PCM '+JSON.stringify(six));
+   return {cold,warm,changed,score,six,faults};
  })()`);
  console.log('PASS immediate repeat Play first actual PCM, retained graph and compatible edits',JSON.stringify(evidence));
 }finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
