@@ -40,7 +40,9 @@ export class SharedStudioTransport {
   position: RenderPosition = { beat: 0, frame: 0, cycle: 0, playing: false };
   diagnostics: Diagnostics | null = null;
   startFrame = 0;
-  startDiagnostics:{preparedMs:number;leadMs:number;queuedMs:number;appliedMs:number|null;warm:boolean}|null=null;
+  startDiagnostics:{preparedMs:number;leadMs:number;queuedMs:number;appliedMs:number|null;warm:boolean;
+    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number;outputLatencyMs:number|null}|null=null;
+  private startRequestedEpoch=0;
   private startRequestedAt=0;
   private startCommandId=0;
   private preparedSignature:string|null=null;
@@ -94,7 +96,7 @@ export class SharedStudioTransport {
       const queued = await this.controlReceipt({
         ...prepared, confirmQueue:true,
         relativeFrames:Math.max(128,Math.ceil((delaySeconds+
-          (this.engine.isRecording()||this.engine.getRecordingSettings().metronome||delaySeconds>0 ? .12 : .010))*this.context.sampleRate)),
+          (this.engine.isRecording()||delaySeconds>0 ? .12 : this.engine.getRecordingSettings().metronome ? .010 : 0))*this.context.sampleRate)),
         notBeforeFrame:this.cutoverFrame
       },"transportQueued");
       if(this.disposed||this.isPausing||graph!==this.graph||revision!==this.transportRevision)return null;
@@ -102,7 +104,7 @@ export class SharedStudioTransport {
       if(this.startDiagnostics){
         this.startDiagnostics.queuedMs=performance.now()-this.startRequestedAt;
         this.startDiagnostics.leadMs=(queued.frame-(queued as RenderPosition & {queuedAtFrame?:number}).queuedAtFrame!)/this.context.sampleRate*1000;
-        if(!Number.isFinite(this.startDiagnostics.leadMs))this.startDiagnostics.leadMs=delaySeconds*1000+(this.engine.isRecording()||this.engine.getRecordingSettings().metronome||delaySeconds>0?120:10);
+        if(!Number.isFinite(this.startDiagnostics.leadMs))this.startDiagnostics.leadMs=delaySeconds*1000+(this.engine.isRecording()||delaySeconds>0?120:this.engine.getRecordingSettings().metronome?10:128/this.context.sampleRate*1000);
       }
     }else{
       const earliest = Math.max(this.startFrame, this.cutoverFrame);
@@ -289,19 +291,37 @@ export class SharedStudioTransport {
     });
   }
 
-  private signature(project:PlaybackProject,tick:number):string{
-    // exportProject includes a fresh wall-clock save timestamp each time.
-    // Compare all other prepared content, including mixer and routing.
-    const {savedAt: _savedAt,...editableProject}=project.editableProject;
-    return JSON.stringify([tick,this.controlKey(),{...project,editableProject}]);
+  private signature(project:PlaybackProject,_tick:number):string{
+    return JSON.stringify([this.controlKey(),this.projectKey(project)]);
   }
   matchesPrepared(project:PlaybackProject,tick:number):boolean{
     return !this.disposed&&!!this.graph&&this.preparedSignature===this.signature(project,tick);
   }
+  async refreshStandby(project:PlaybackProject,tick:number):Promise<boolean>{
+    if(this.matchesPrepared(project,tick))return true;
+    const graph=this.graph;
+    if(!graph||this.disposed||!this.preparedSignature||this.syncing)return false;
+    if(!await this.updateGraph(graph,project)||this.disposed||graph!==this.graph)return false;
+    this.currentProject=project;this.currentKey=this.projectKey(project);
+    this.preparedSignature=this.signature(project,tick);
+    return true;
+  }
   async prepareStandby(project:PlaybackProject,tick:number):Promise<void>{
-    const signature=this.signature(project,tick);
+    const signature=this.signature(project,tick),controls=this.controlKey();
     await this.prepareGraph(project,tick,true);
-    if(!this.disposed&&this.graph)this.preparedSignature=signature;
+    if(!this.disposed&&this.graph){this.preparedSignature=signature;this.transportKey=controls;}
+  }
+  async parkForReuse(tick:number):Promise<boolean>{
+    const graph=this.graph,project=this.currentProject;
+    if(!graph||!project||this.disposed||this.syncing||this.retired.size||
+      this.controlKey()!==this.transportKey||this.position.playing)return false;
+    if(this.poll){clearInterval(this.poll);this.poll=null;}
+    this.isPausing=false;this.running=false;this.changed=false;this.receipts.clear();
+    try{await this.controlReceipt({type:"park"},"parked");}catch{return false;}
+    if(this.disposed||graph!==this.graph)return false;
+    this.startFrame=0;this.previousCommand=null;this.cutoverFrame=0;
+    this.preparedSignature=this.signature(project,tick);this.mixerKey="";
+    return true;
   }
   private async prepareGraph(project:PlaybackProject,tick:number,parked=false):Promise<void>{
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
@@ -313,10 +333,13 @@ export class SharedStudioTransport {
     this.session=session;
     await this.replace(project,tick,parked);
   }
-  async start(tick: number, delaySeconds: number, beforePlay?: () => Promise<void>): Promise<void> {
-    this.startRequestedAt=performance.now();
+  async start(tick: number, delaySeconds: number, beforePlay?: () => Promise<void>,
+    requestedAt=performance.now(),requestedEpoch=Date.now()): Promise<void> {
+    this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
-    this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm};
+    this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,
+      firstPcmMs:null,firstPcmFrame:null,firstPcmReceiptMs:null,baseLatencyMs:this.context.baseLatency*1000,
+      outputLatencyMs:Number.isFinite(this.context.outputLatency)?this.context.outputLatency*1000:null};
     if(!warm)await this.prepareGraph(this.preview??this.engine.exportSharedPlayback(),tick);
     this.preparedSignature=null;
     this.startDiagnostics.preparedMs=performance.now()-this.startRequestedAt;
@@ -324,6 +347,11 @@ export class SharedStudioTransport {
     await beforePlay?.();
     if (this.disposed) return;
     this.setCapture(this.engine.isRecording()&&!this.preview);
+    if(!this.preview&&this.graph){
+      const mixer={...this.engine.exportNativeMixer(),focusedTrackIndex:this.engine.getTracks().indexOf(this.engine.getFocusedTrack())};
+      this.graph.node.port.postMessage({type:"mixer",payload:mixer});
+      this.mixerKey=JSON.stringify(mixer);
+    }
     await this.seek(tick, true, delaySeconds);
     if (!this.startFrame) this.startFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
     if (this.disposed) return;
@@ -433,6 +461,12 @@ export class SharedStudioTransport {
           if (!this.isPausing) this.onClock(data);
         } else if(data?.type==="transportApplied"&&data.id===this.startCommandId&&data.playing){
           if(this.startDiagnostics)this.startDiagnostics.appliedMs=performance.now()-this.startRequestedAt;
+        } else if(data?.type==="firstPlaybackPCM"&&data.id===this.startCommandId){
+          if(this.startDiagnostics){
+            this.startDiagnostics.firstPcmFrame=data.frame;
+            this.startDiagnostics.firstPcmMs=Math.max(0,data.epochMs-this.startRequestedEpoch);
+            this.startDiagnostics.firstPcmReceiptMs=performance.now()-this.startRequestedAt;
+          }
         } else if (data?.type === "transportApplied" && data.id === 0) {
           this.position = { ...data, playing: false };
           this.pauseReceipt?.(this.position);

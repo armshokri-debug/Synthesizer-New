@@ -76,28 +76,27 @@ try{
    const play=async(label)=>{
      const start=performance.now();
      document.querySelector('[data-st-action="play"]').click();
-     await wait(()=>e.getSharedStartDiagnostics()?.appliedMs!==null&&e.getSharedStartDiagnostics()?.appliedMs!==undefined,label+' applied');
+     await wait(()=>e.getSharedStartDiagnostics()?.firstPcmMs!==null&&e.getSharedStartDiagnostics()?.firstPcmMs!==undefined,label+' first PCM');
      const observedMs=performance.now()-start,diag={...e.getSharedStartDiagnostics()};
+     const graph=e.sharedTransport.graph;
      await wait(()=>e.getSharedAudioDiagnostics()?.outputPeak>.00001,label+' PCM');
      const peak=e.getSharedAudioDiagnostics().outputPeak;
-     await e.stop();return {...diag,observedMs,peak};
+     await e.stop();return {...diag,observedMs,peak,reused:e.sharedStandby?.transport.graph===graph};
    };
-   // Immediate Play after editing exercises cold preparation; idle preparation
-   // then provides a single parked, exact graph for repeat Play.
    const cold=await play('cold'),warm=[];
-   for(let i=0;i<3;i++){
-     await wait(()=>e.isSharedStandbyReady(),'standby '+i);
-     const result=await play('warm '+i);
-     if(!result.warm||Math.abs(result.leadMs-10)>1||result.appliedMs>150)
-       throw Error('warm startup '+JSON.stringify(result));
+   for(let i=0;i<5;i++){
+     const result=await play('immediate restart '+i);
+     if(!result.warm||!result.reused||result.leadMs>4||result.firstPcmMs>100)
+       throw Error('immediate PCM startup '+JSON.stringify(result));
      warm.push(result);
    }
-   // A changed patch cannot reuse a stale prepared graph.
-   await wait(()=>e.isSharedStandbyReady(),'standby before edit');
    const t=e.getTracks()[0];e.setTrackVolume(t.id,.31);
-   const changed=await play('edited');
-   if(changed.warm)throw Error('stale standby reused');
-   return {cold,warm,changed,faults};
+   const changed=await play('mixer edit');
+   if(!changed.warm||!changed.reused||changed.peak>=warm[0].peak*.9)throw Error('mixer update '+JSON.stringify(changed));
+   t.setEvents([{type:'noteOn',tick:0,midi:67,velocity:.8},{type:'noteOff',tick:1920,midi:67}]);
+   const score=await play('score edit');
+   if(!score.warm||!score.reused||score.firstPcmMs>100)throw Error('score update '+JSON.stringify(score));
+   return {cold,warm,changed,score,faults};
  })()`);
- console.log('PASS normal Play startup render acknowledgement and nonzero PCM',JSON.stringify(evidence));
+ console.log('PASS immediate repeat Play first actual PCM, retained graph and compatible edits',JSON.stringify(evidence));
 }finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}

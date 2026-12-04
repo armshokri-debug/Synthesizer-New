@@ -28,6 +28,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.head = this.tail = 0;
     this.renderedEnd = null;
     this.parked=options.parked===true;
+    this.firstPcmId=null;
     this.retiredSamples=null;
     this.transportQueue = new Array(64);
     this.transportHead = this.transportTail = 0;
@@ -119,6 +120,14 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     } else if (message?.type === 'transport'||message?.type==='retire') {
       if(this.pagePort&&message.freezePages)this.requestPageJob(message);
       else this.queueTransport(message);
+    } else if(message?.type==='park'){
+      const accepted=!this.engine.playing()&&this.transportHead===this.transportTail&&this.retiredSamples===null;
+      if(accepted){
+        this.parked=true;this.head=this.tail;this.mixerHead=this.mixerTail;
+        this.panic=true;this.firstPcmId=null;this.monitor?.snapshot();
+      }
+      this.port.postMessage({type:'parked',id:message.id,accepted,frame:this.renderedEnd??currentFrame,
+        beat:this.engine.beatAt(),cycle:this.engine.cycleAt(),playing:this.engine.playing()});
     } else if (message?.type === 'capture') {
       if(!this.engine.setCapture(message.enabled===true))return this.error('Invalid Studio capture state');
     } else if (message?.type === 'panic') {
@@ -322,6 +331,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     if(this.parked&&this.transportHead===this.transportTail){
       left.fill(0);right.fill(0);this.renderedEnd=currentFrame+left.length;return true;
     }
+    if(this.parked&&this.monitor)this.monitor.previousEnd=null;
     this.parked=false;
     const startTime = this.monitor?.clock();
     const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
@@ -343,6 +353,8 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
           if (!this.engine.selectPageBank(bank)) { this.error('Invalid freeze bank'); break; }
           this.pageBank=bank;this.pageEpoch=command.pageEpoch;this.lastPage=-1;this.stagedSeek=null;
         }
+        if(command.confirmQueue&&command.playing&&Number.isSafeInteger(command.id)&&command.id>0)this.firstPcmId=command.id;
+        else if(!command.playing)this.firstPcmId=null;
         if (command.id !== undefined) this.port.postMessage({type:'transportApplied', id:command.id,
           frame, beat:this.engine.beatAt(), cycle:command.useCurrentBeat?previousCycle:this.engine.cycleAt(), playing:this.engine.playing()});
       }
@@ -365,6 +377,15 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       if (!ok) {
         this.error(this.engine.pageMissed()?'Frozen stem prefetch underrun':'Studio render or MIDI failed');
         break;
+      }
+      if(this.firstPcmId!==null){
+        // First actual rendered stereo sample above -100 dBFS, not a clock ACK.
+        for(let i=start;i<start+count;i++){
+          if(Math.max(Math.abs(left[i]),Math.abs(right[i]))>1e-5){
+            this.port.postMessage({type:'firstPlaybackPCM',id:this.firstPcmId,frame:currentFrame+i,epochMs:Date.now()});
+            this.firstPcmId=null;break;
+          }
+        }
       }
       start += count;
     }

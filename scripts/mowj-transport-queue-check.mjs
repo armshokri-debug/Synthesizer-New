@@ -34,4 +34,6 @@ const parked=fixture();parked.parked=true;parked.engine={render(){throw Error('p
 const out=[[new Float32Array(128).fill(1),new Float32Array(128).fill(1)]];
 assert.equal(parked.process([],out),true);assert.ok(out[0].every(ch=>ch.every(s=>s===0)));
 assert.equal(parked.renderedEnd,100128);
+const immediate=fixture();immediate.queueTransport({...play,relativeFrames:128});
+assert.equal(immediate.transportQueue[0].frame,100128);
 console.log('PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering');
