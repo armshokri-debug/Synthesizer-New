@@ -36,6 +36,21 @@ const parked=fixture();parked.parked=true;parked.engine={render(){throw Error('p
 const out=[[new Float32Array(128).fill(1),new Float32Array(128).fill(1)]];
 assert.equal(parked.process([],out),true);assert.ok(out[0].every(ch=>ch.every(s=>s===0)));
 assert.equal(parked.renderedEnd,100128);
+const mixed=fixture();mixed.parked=true;
+mixed.mixerQueue=new Array(64);mixed.mixerHead=mixed.mixerTail=0;
+const payload={tracks:[],focus:0};
+const calls=[];
+mixed.engine={
+ prepareMixer(m){assert.equal(m,payload);return m;},
+ applyMixer(m,prime){calls.push([m,prime]);return true;}
+};
+mixed.receiveControl({type:'mixer',payload});
+assert.deepEqual(calls,[[payload,true]]);
+assert.equal(mixed.mixerHead,mixed.mixerTail);
+mixed.parked=false;
+mixed.receiveControl({type:'mixer',payload});
+assert.equal(mixed.mixerTail,1);
+assert.equal(calls.length,1); // Playing changes retain the ramp and sample queue.
 const immediate=fixture();immediate.renderedEnd=100128;immediate.queueTransport({...play,relativeFrames:0});
 assert.equal(immediate.transportQueue[0].frame,100128);
 console.log('PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering');

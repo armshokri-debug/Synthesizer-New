@@ -253,6 +253,11 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       const previous = this.mixerQueue[(this.mixerTail + this.mixerQueue.length - 1) % this.mixerQueue.length];
       const isParameter=message.type==='parameter';
       const change=isParameter?this.engine.prepareParameter(message.track,message.key,message.value):this.engine.prepareMixer(message.payload);
+      if(!isParameter&&message.frame===undefined&&message.id===undefined&&this.parked&&
+          this.transportHead===this.transportTail&&this.mixerHead===this.mixerTail){
+        if(!change||!this.engine.applyMixer(change,true))return this.error('Invalid parked Studio mixer');
+        return;
+      }
       if (!change || !Number.isSafeInteger(frame) || frame < currentFrame || next === this.mixerHead ||
           (this.mixerTail !== this.mixerHead && previous.frame > frame))
         return this.error('Invalid or late Studio automation');

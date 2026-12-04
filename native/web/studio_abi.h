@@ -44,6 +44,7 @@ int sy1_web_score_event(int track, int tick, int status, int a, int b);
 int sy1_web_score_commit(void);
 int sy1_web_mixer(int index, double volume, double pan, int mute, int solo);
 int sy1_web_apply_mixer(double trim_db, int focus);
+void sy1_web_prime_mixer(void);
 int sy1_web_live(int offset, int status, int a, int b, int ui);
 int sy1_web_live_track(int offset, int status, int a, int b, int ui, int track);
 int sy1_web_render(int frames, double position, double bpm, int playing, int panic);

@@ -185,6 +185,7 @@ int sy1_web_score_commit(){
 }
 int sy1_web_mixer(int i,double volume,double pan,int mute,int solo){if(!state||!state->ready||i<0||size_t(i)>=state->mixer.count||!finiteRange(volume,0,1)||!finiteRange(pan,-1,1)||!boolean(mute)||!boolean(solo))return 0;state->mixer.tracks[i]={volume,pan,bool(mute),bool(solo)};return 1;}
 int sy1_web_apply_mixer(double trim,int focus){if(!state||!state->ready||!finiteRange(trim,-24,0)||focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;state->mixer.masterGain=std::pow(10.,trim/20.);return state->playback.applyMixer(state->mixer);}
+void sy1_web_prime_mixer(){if(state&&state->ready)state->playback.primeMixer();}
 int sy1_web_live(int offset,int s,int a,int b,int ui){
  return sy1_web_live_track(offset,s,a,b,ui,-1);
 }

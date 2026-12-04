@@ -241,6 +241,8 @@ class StudioPlayback {
   }
   // Audio-thread only (or before publication). A complete coherent mixer state
   // never rebuilds engines or discards their current voices or timeline cursors.
+  // The next render starts at the latest mixer target after silent parking.
+  void primeMixer() noexcept { mixReady_.fill(false); }
   bool applyMixer(const StudioMixerState& mix) noexcept {
     if(mix.count!=count_||!mix.valid())return false;
     master_=mix.masterGain;

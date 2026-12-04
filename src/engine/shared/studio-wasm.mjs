@@ -238,9 +238,11 @@ function createRenderer(e,memory,project,pageChannels) {
       const next=m.focusedTrackIndex??focus;if(!integer(next,0,ids.length-1))return false;
       return {tracks:m.tracks,masterTrimDb:m.masterTrimDb,focus:next};
     },
-    applyMixer(m) {
+    applyMixer(m,parked=false) {
       for(let i=0;i<ids.length;i++){const t=m.tracks[i];if(!e.sy1_web_mixer(i,t.volume,t.pan,+t.mute,+t.solo))return false;}
-      if(!e.sy1_web_apply_mixer(m.masterTrimDb,m.focus))return false;focus=m.focus;return true;
+      if(!e.sy1_web_apply_mixer(m.masterTrimDb,m.focus))return false;
+      if(parked)e.sy1_web_prime_mixer();
+      focus=m.focus;return true;
     },
     prepareParameter(track,key,value) {
       if(!integer(track,0,ids.length-1)||!liveTracks[track]||!Number.isFinite(value)||
