@@ -23,9 +23,12 @@ jobs:
       - run: npm ci
       - name: Prepare the existing UI and audio resources
         run: bash plugin/prepare.sh
+      - name: Fetch pinned JUCE 8.0.15 required by the product build
+        shell: bash
+        run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
       - name: Build Release VST3 and host checks
         run: |
-          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DSY1_TESTS=ON
+          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DSY1_TESTS=ON -DJUCE_DIR="$RUNNER_TEMP/JUCE"
           cmake --build plugin/build --config Release --target SY1_VST3 SY1ProductHostTest SY1UiScopeTest SY1UiEventsTest --parallel 3
       - name: Test host and UI queues
         run: |
