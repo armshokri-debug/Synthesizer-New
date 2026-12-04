@@ -299,13 +299,14 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
           this.port.postMessage({type:'retiredAt',frame});
           continue;
         }
+        const previousCycle=command.useCurrentBeat?this.engine.cycleAt():0;
         if (!this.applyTransport(command)) { this.error('Invalid transport'); break; }
         if (bank>=0) {
           if (!this.engine.selectPageBank(bank)) { this.error('Invalid freeze bank'); break; }
           this.pageBank=bank;this.pageEpoch=command.pageEpoch;this.lastPage=-1;this.stagedSeek=null;
         }
         if (command.id !== undefined) this.port.postMessage({type:'transportApplied', id:command.id,
-          frame, beat:this.engine.beatAt(), cycle:this.engine.cycleAt(), playing:this.engine.playing()});
+          frame, beat:this.engine.beatAt(), cycle:command.useCurrentBeat?previousCycle:this.engine.cycleAt(), playing:this.engine.playing()});
       }
       while (!this.failed && this.mixerHead !== this.mixerTail && this.mixerQueue[this.mixerHead].frame <= frame) {
         const {change,isParameter,id} = this.mixerQueue[this.mixerHead];

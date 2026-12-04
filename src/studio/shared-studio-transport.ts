@@ -3,6 +3,7 @@ import { prepareStudioScore, STUDIO_SCORE_CAPACITY } from "../engine/shared/stud
 import { getMasterVolume, masterGainFor, onMasterVolumeChange } from "../engine/bus";
 import type { SY1StudioEngine } from "./studio-engine";
 import { STUDIO_PPQ } from "./types";
+import { SharedDrumTake } from "./shared-drum-capture";
 
 type Session = Awaited<ReturnType<typeof createScalableStudioSession>>;
 type Graph = Awaited<ReturnType<Session["prepare"]>>;
@@ -81,9 +82,22 @@ export class SharedStudioTransport {
     this.position = { ...this.position, beat: command.beat, cycle: 0, playing };
     const nowFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
     if (delaySeconds > 0) this.startFrame = nowFrame + Math.ceil(delaySeconds * this.context.sampleRate);
+    else if (!this.startFrame && playing) this.startFrame = nowFrame + 1024;
     const earliest = Math.max(this.startFrame, this.cutoverFrame);
     graph.node.port.postMessage(earliest > nowFrame ? { ...prepared, frame: earliest } : prepared);
     return command.beat * STUDIO_PPQ;
+  }
+
+  createDrumTake(): SharedDrumTake | null {
+    const command=this.previousCommand;
+    if(!command||!this.currentProject)return null;
+    const sources=this.currentProject.tracks.flatMap(track=>
+      "sharedDrumHits" in track && track.sharedDrumHits?.length?
+        [{trackId:track.trackId,hits:track.sharedDrumHits}]:[]);
+    if(!sources.length)return null;
+    return new SharedDrumTake(sources,command.beat*STUDIO_PPQ,this.startFrame,
+      command.loopStart*STUDIO_PPQ,(command.loop?command.loopEnd:command.endBeat)*STUDIO_PPQ,
+      command.loop,command.bpm*STUDIO_PPQ/(60*this.context.sampleRate));
   }
 
   private controlKey(): string {

@@ -4,6 +4,7 @@ import { STUDIO_MACRO_KEYS, studioMacroSupported } from "./studio-macro-keys";
 import { drumPatternMidi } from "./track-drum-patterns";
 import {maxDrumWindowHits} from "./drum-window-density";
 import { LiveDrumSequence } from "./live-drum-sequence";
+import { compileSharedDrumScore, SharedDrumTake, type SharedDrumPosition } from "./shared-drum-capture";
 import { arpStepBeats } from "./track-arpeggiator";
 /**
  * SY-1 Studio — Multi-Track Studio Engine, Shared Audio-Clock Transport,
@@ -309,6 +310,29 @@ export class SY1StudioEngine {
   private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
   private sharedRecordingCycle = 0;
+  private sharedDrumRecordOrigin: number | null = null;
+  private sharedDrumTake: SharedDrumTake | null = null;
+  private sharedDrumBatch = false;
+
+  private captureSharedDrumPosition(position: SharedDrumPosition): void {
+    const take=this.sharedDrumTake;
+    if(!take||!this.recording)return;
+    let changed=false;
+    this.sharedDrumBatch=true;
+    try {
+      take.advance(position,(id,hit)=>{
+        const track=this.getTrack(id);
+        if(!track?.armed)return;
+        track.addEvent({type:"noteOn",tick:hit.tick,midi:hit.midi,velocity:hit.velocity});
+        track.addEvent({type:"noteOff",tick:hit.end,midi:hit.midi});
+        changed=true;
+      });
+    } finally {this.sharedDrumBatch=false;}
+    if(changed){
+      this.capturingSharedEvent=true;
+      try {this.notify();}finally{this.capturingSharedEvent=false;}
+    }
+  }
   private sharedTransportActive(): boolean {
     return import.meta.env?.MODE === "candidate" && !this.nativeSession && !this.clockNowOverride && typeof window !== "undefined";
   }
@@ -346,6 +370,7 @@ export class SY1StudioEngine {
     const transport = new SharedStudioTransport(this, context, position => {
       if (this.sharedTransport !== transport || this.sharedPreparing) return;
       this.playheadTick = position.beat * STUDIO_PPQ;
+      this.captureSharedDrumPosition(position);
       if (position.playing) {
         started = true;
         this.finishSharedRecordingCycle(position.cycle);
@@ -393,6 +418,7 @@ export class SY1StudioEngine {
       if (this.recording) {
         this.recordingStartAt = startAt;
         if (this.recorder) this.recorder.startAt = startAt;
+        this.sharedDrumTake=transport.createDrumTake();
       }
     } catch (reason) {
       if (this.sharedTransport === transport) this.sharedError(reason);
@@ -616,6 +642,7 @@ export class SY1StudioEngine {
   }
 
   private notify(): void {
+    if (this.sharedDrumBatch) return;
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
     this.stateListeners.forEach((cb) => cb());
   }
@@ -1087,6 +1114,7 @@ export class SY1StudioEngine {
 
   // ------------------------------------------------------------- transport ----
   setBars(bars: number): void {
+    if(this.sharedDrumRecordOrigin!==null)return;
     this.fallbackFiniteScores();
     const next = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(Number(bars) || 8)));
     if (next === this.bars) return;
@@ -1105,12 +1133,14 @@ export class SY1StudioEngine {
   }
 
   setLoopEnabled(on: boolean): void {
+    if(this.sharedDrumRecordOrigin!==null)return;
     this.fallbackFiniteScores();
     this.loopEnabled = !!on;
     this.notify();
   }
 
   setLoopRange(startBar: number, endBar: number): void {
+    if(this.sharedDrumRecordOrigin!==null)return;
     this.fallbackFiniteScores();
     const s = Math.max(1, Math.min(this.bars, Math.round(startBar)));
     const e = Math.max(s, Math.min(this.bars, Math.round(endBar)));
@@ -1120,6 +1150,7 @@ export class SY1StudioEngine {
   }
 
   setBpm(nextBpm: number): void {
+    if(this.sharedDrumRecordOrigin!==null)return;
     const clamped = Math.max(40, Math.min(240, Math.round(nextBpm)));
     if (this.isolatedTempo) {
       this.handleTempoChange(clamped);
@@ -1355,7 +1386,7 @@ export class SY1StudioEngine {
       }
       this.nativeSession.record(patternOverdubTrackId,options.midiOnly??false);
     }catch(e){this.nativeSession.error(e);}return;}
-    if (this.recording || this.preparingRecord || this.finalizingRecord || this.preparingFiniteScores) return;
+    if (this.recording || this.preparingRecord || this.finalizingRecord || this.preparingFiniteScores || this.sharedPreparing || this.sharedStopping) return;
     this.recordedDrumHits.clear();
     this.patternOverdub.clear();
     this.patternCapturedEvents = new WeakSet();
@@ -1364,10 +1395,35 @@ export class SY1StudioEngine {
     this.preparingRecord = true;
     const shared = this.sharedTransportActive();
     this.sharedCaptureMix = shared && !options.midiOnly;
-    const patternTrackId = options.patternTrackId ?? this.drumPreview?.track.id;
+    const patternTrackId = options.patternTrackId ?? this.drumPreview?.track.id ?? this.sharedDrumPreview?.id;
     this.stopDrumPreview();
-    const epoch = this.transportEpoch;
+    this.sharedDrumRecordOrigin=null;
+    this.sharedDrumTake=null;
     try {
+      const explicit=patternTrackId?this.getTrack(patternTrackId):undefined;
+      const armed=this.tracks.filter(t=>t.armed);
+      const defaultTargets=armed.length?armed:[this.getFocusedTrack()];
+      const drumTargets=shared&&!options.onStart?this.tracks.filter(t=>t.isDrumTrack()&&
+        (t===explicit||(defaultTargets.includes(t)&&(this.liveDrums.has(t.id)||
+          (!t.events.length&&!t.getRegions(this.getTotalTicks()).length))))):[];
+      if(drumTargets.length){
+        // Explicit drum Record is a bar-aligned take. If Play is already
+        // running, pause once and restart that measure on the same engine;
+        // ordinary synth/MIDI punch-in retains its existing behavior.
+        if(this.playing)await this.pause();
+        let tick=Math.floor(this.playheadTick/STUDIO_TICKS_PER_BAR)*STUDIO_TICKS_PER_BAR;
+        if(tick>=this.getTotalTicks())tick=0;
+        if(this.loopEnabled&&(tick<this.getLoopStartTick()||tick>=this.getLoopEndTick()))tick=this.getLoopStartTick();
+        this.playheadTick=tick;
+        this.sharedDrumRecordOrigin=tick;
+        for(const t of drumTargets){
+          t.armed=true;
+          if(t.freezeMode==="frozen")t.freezeMode="live";
+          this.liveDrums.set(t.id,new LiveDrumSequence());
+          this.patternOverdub.set(t.id,new Set());
+        }
+      }
+      const epoch = this.transportEpoch;
       if (!shared && !this.clockNowOverride) {
         await this.ensureAudio();
       }
@@ -1419,7 +1475,13 @@ export class SY1StudioEngine {
         this.dispatchRecordingStart(this.nowAudioTime());
         this.notify();
       }
-    } finally { this.preparingRecord = false; }
+    } catch(reason) {
+      if(shared)this.sharedError(reason);
+      else throw reason;
+    } finally {
+      this.preparingRecord = false;
+      if(!this.recording){this.sharedDrumTake=null;this.sharedDrumRecordOrigin=null;}
+    }
   }
 
   /** Pause retains the current musical position; explicit Stop keeps its rewind behavior. */
@@ -1440,7 +1502,13 @@ export class SY1StudioEngine {
     const position = shared && !this.sharedPreparing ? await shared.pause() : null;
     const stopAt = position ? position.frame / shared!.output.context.sampleRate : this.nowAudioTime();
     this.sharedPreparing = false;
-    if (shared) this.playheadTick = Math.round((position ?? shared.position).beat * STUDIO_PPQ);
+    if (shared) {
+      const confirmed=position??shared.position;
+      this.captureSharedDrumPosition(confirmed);
+      this.playheadTick = Math.round(confirmed.beat * STUDIO_PPQ);
+    }
+    this.sharedDrumTake=null;
+    this.sharedDrumRecordOrigin=null;
     this.stopDrumPreview();
     this.flushDrumCapture(this.nowAudioTime(), true);
     this.cancelTransportDrums();
@@ -2461,22 +2529,13 @@ export class SY1StudioEngine {
       if (!this.isLiveDrumEnabled(prepared.trackId)) return prepared;
       const track = this.getTrack(prepared.trackId)!;
       const bank = track.getTrackDrumBank();
-      // Compile active step patterns to the same MIDI timeline as Piano Roll notes.
-      const events: StudioMidiEvent[] = [...prepared.events];
-      let seed = 0x32efa553;
-      const random = () => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return seed / 0x100000000;
-      };
-      for (let cursor = 0; cursor < limit;) {
-        const pattern = drumPatternMidi(bank.patterns[bank.selected], track.patch, project.editableProject.bpm, random);
-        for (const event of pattern.events) {
-          const tick = event.tick + cursor;
-          if (tick < limit) events.push({ ...event, tick });
-        }
-        cursor += pattern.length;
-      }
-      return { ...prepared, events };
+      const capturing=this.recording&&track.armed&&this.sharedDrumRecordOrigin!==null;
+      const origin=capturing?this.sharedDrumRecordOrigin!:0;
+      const first=capturing?(editable.loopEnabled?(editable.loopStartBar-1)*STUDIO_TICKS_PER_BAR:origin):0;
+      const end=capturing&&editable.loopEnabled?editable.loopEndBar*STUDIO_TICKS_PER_BAR:limit;
+      const existing=capturing&&this.recordingMode==="replace"?[]:prepared.events;
+      const score=compileSharedDrumScore(bank.patterns[bank.selected],track.patch,editable.bpm,existing,origin,first,end);
+      return { ...prepared, events:score.events, sharedDrumHits:capturing?score.hits:undefined };
     }) };
   }
 
