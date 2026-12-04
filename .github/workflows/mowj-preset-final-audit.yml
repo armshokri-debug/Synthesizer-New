@@ -1,0 +1,58 @@
+name: MOWJ final preset and focus acceptance
+on:
+  push:
+    branches: [audit/preset-lifecycle-final]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47292268046 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/candidate"
+          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = '7b4184441cc2d56d8c1fd869e16532044013a8c1'
+      - name: Install supported WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Verify focus continuity and drum recording
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:4178/source-commit.txt && break; sleep 1; done
+          node scripts/mowj-focus-webkit-check.mjs
+          node scripts/mowj-drum-webkit-check.mjs
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - run: npm ci
+      - name: Restore exact candidate and audit its compiled DSP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 47292268046 --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir "$RUNNER_TEMP/candidate"
+          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = '7b4184441cc2d56d8c1fd869e16532044013a8c1'
+          bun --preload ./tests/vite-worklet-preload.js scripts/mowj-preset-payloads.ts "$RUNNER_TEMP/presets.json"
+          node --expose-gc scripts/mowj-wasm-preset-audit.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/presets.json"
