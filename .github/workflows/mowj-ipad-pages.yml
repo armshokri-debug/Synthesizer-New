@@ -64,6 +64,7 @@ jobs:
           node scripts/mowj-drum-record-check.mjs
           node scripts/mowj-focus-continuity-check.mjs
           node scripts/mowj-arp-record-check.mjs
+          node scripts/mowj-edit-gestures-check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-ipad-web

@@ -791,7 +791,7 @@ export function renderStudioHtml(): string {
       return `<div class="st-track${isFocused ? " is-focused" : ""}" data-track-id="${escapeHtml(t.id)}" data-track-idx="${idx}" style="--trk-color:${color}">
         <div class="st-track-ctl">
           <div class="st-track-top">
-            <button type="button" class="st-track-focus" data-st-action="focus-track" data-track-id="${escapeHtml(t.id)}" aria-label="Select ${escapeHtml(mDef.name)}" title="Select track">${renderTrackIconHtml(t.isDrumTrack())}</button>
+            <button type="button" class="st-track-focus" data-st-action="focus-track" data-track-id="${escapeHtml(t.id)}" aria-label="Select ${escapeHtml(mDef.name)}" title="Select track regions · drag to move all · Option-drag to copy">${renderTrackIconHtml(t.isDrumTrack())}</button>
             <select class="st-select st-machine-sel" data-st-select="machine" data-track-id="${escapeHtml(t.id)}" aria-label="${escapeHtml(t.name)} instrument" title="Change instrument">
               ${machineOptionsHtml(t.machineId)}
             </select>

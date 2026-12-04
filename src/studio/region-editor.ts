@@ -107,6 +107,7 @@ export class RegionEditor {
   }
   selectAll(trackId?: string): void {
     this.selectMany((trackId ? this.regions(trackId) : this.all()).map(r => r.id));
+    if(trackId)this.host.focus(trackId);
   }
 
   clearSelection(): void { this.selected.clear(); }

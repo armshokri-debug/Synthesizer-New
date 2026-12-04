@@ -5,6 +5,7 @@ import { studioEngine } from "../studio/studio-engine";
 import { STUDIO_PPQ, STUDIO_TICKS_PER_BAR } from "../studio/types";
 import type { SY1TrackEngine } from "../studio/track-engine";
 import { escapeHtml } from "../engine/params";
+import { studioMenuPositioner, dragGhost } from "./studio-edit-feedback";
 
 function formatGuideTick(tick: number): string {
   const safe = Math.max(0, Math.round(tick));
@@ -59,6 +60,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   menu.setAttribute("role", "dialog");
   menu.setAttribute("aria-label", "Region actions");
   document.body.append(menu);
+  const menuPosition=studioMenuPositioner(menu);
 
   let snapGuideEl: HTMLElement | null = null;
   function ensureSnapGuide(canvas: HTMLElement): HTMLElement {
@@ -118,7 +120,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     }
   }
 
-  function closeMenu() { menu.hidden = true; }
+  function closeMenu() { menuPosition.close(); }
 
   function openMenu(x: number, y: number, trackId: string, tick: number) {
     const count = editor.selection().length;
@@ -155,9 +157,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const details=document.createElement("details"),summary=document.createElement("summary");
     summary.textContent="More…";details.append(summary);
     more.forEach(action=>appendAction(details,action));menu.append(details);
-    menu.hidden = false;
-    menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
+    menuPosition.open(x,y);
     menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
   }
 
@@ -190,6 +190,10 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     origWidthCss: string;
     movingRegions: MidiRegion[];
     movingElements: HTMLElement[];
+    ghosts:Map<string,HTMLElement>;
+    header:boolean;
+    lastX:number;
+    lastY:number;
   } | null = null;
   let suppressClickUntil = 0;
   // Empty-space drag selects whole MIDI regions, never modifies their contents.
@@ -231,19 +235,55 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if(commit){editor.selectMany([...b.initial,...b.hits]);controls.render();}
     else drawSelection(editor.selection());
   }
-  // Resolve the destination lane using its actual vertical bounds, even under pointer capture.
-  function laneShift(d:NonNullable<typeof drag>,y:number):number{
+  // Resolve a visible destination, including cross-track selections.
+  // Invalid lanes never silently fall back to the source track.
+  function laneShift(d:NonNullable<typeof drag>,x:number,y:number):number|null{
     const lanes=[...container.querySelectorAll<HTMLElement>("[data-st-lane]")];
-    const source=lanes.indexOf(d.laneEl),dest=lanes.findIndex(el=>{const r=el.getBoundingClientRect();return y>=r.top&&y<r.bottom;});
-    if(source<0||dest<0)return 0;
+    const source=lanes.indexOf(d.laneEl),dest=lanes.findIndex(el=>{
+      const b=el.getBoundingClientRect(),clip=el.closest(".st-arr-scroll")?.getBoundingClientRect();
+      return x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom&&(!clip||
+        (x>=clip.left&&x<clip.right&&y>=clip.top&&y<clip.bottom));
+    });
+    if(source<0||dest<0)return null;
+    const ids=studioEngine.getTracks().map(t=>t.id),shift=dest-source;
+    return d.movingRegions.every(region=>!!ids[ids.indexOf(region.trackId)+shift])?shift:null;
+  }
+  const rawDelta=(d:NonNullable<typeof drag>,x:number)=>d.header?
+    (x-d.laneEl.getBoundingClientRect().left)*d.tickScale-Math.min(...d.movingRegions.map(r=>r.startTick)):
+    (x-d.start)*d.tickScale;
+  function clearGhosts(d:NonNullable<typeof drag>){
+    for(const ghost of d.ghosts.values())ghost.remove();
+    d.ghosts.clear();
+    for(const el of d.movingElements)el.classList.remove("st-edit-source-dim");
+    container.classList.remove("st-invalid-drop");
+  }
+  function showMove(d:NonNullable<typeof drag>,x:number,y:number,copy:boolean){
+    d.lastX=x;d.lastY=y;d.copy=copy;
+    const delta=rawDelta(d,x),preview=previewMoveRegions(d.movingRegions,delta,delta===0?0:editor.grid,d.totalTicks);
+    const shift=laneShift(d,x,y);
+    if(!preview||shift===null){clearGhosts(d);hideSnapGuide();container.classList.add("st-invalid-drop");return;}
+    container.classList.remove("st-invalid-drop");d.trackDelta=shift;
+    const lanes=[...container.querySelectorAll<HTMLElement>("[data-st-lane]")];
     const ids=studioEngine.getTracks().map(t=>t.id);
-    const shift=dest-source;
-    return d.movingRegions.every(r=>!!ids[ids.indexOf(r.trackId)+shift])?shift:0;
+    for(const region of d.movingRegions){
+      const el=d.movingElements.find(item=>item.dataset.regionId===region.id);
+      const lane=lanes[ids.indexOf(region.trackId)+shift],host=lane?.querySelector<HTMLElement>(".st-lane-notes");
+      if(!el||!host)continue;
+      let ghost=d.ghosts.get(region.id);
+      if(!ghost){ghost=dragGhost(el,host);d.ghosts.set(region.id,ghost);}
+      if(ghost.parentElement!==host)host.append(ghost);
+      ghost.style.left=(region.startTick+preview.shift)/d.totalTicks*100+"%";
+      ghost.style.width=region.length/d.totalTicks*100+"%";
+      ghost.classList.toggle("is-copy",copy);
+      el.classList.toggle("st-edit-source-dim",!copy);
+    }
+    showSnapGuide(lanes[lanes.indexOf(d.laneEl)+shift]??d.laneEl,preview.guideTick,d.totalTicks,editor.grid);
   }
   let lastTap: { id: string; at: number; x: number; y: number } | null = null;
 
   function resetDragVisuals(activeDrag: NonNullable<typeof drag>) {
     hideSnapGuide();
+    clearGhosts(activeDrag);
     activeDrag.element.style.left = activeDrag.origLeftCss;
     activeDrag.element.style.width = activeDrag.origWidthCss;
     activeDrag.element.style.transform = "";
@@ -256,9 +296,15 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
 
   container.addEventListener("pointerdown", event => {
     const target = event.target as HTMLElement;
-    const element = target.closest<HTMLElement>("[data-region-id]");
-    if (event.button !== 0 || target.closest(".st-region-more")) return;
-    const position = locate(target, event.clientX);
+    let element = target.closest<HTMLElement>("[data-region-id]");
+    if (event.button !== 0 || target.closest(".st-region-more")||studioEngine.getTransportSnapshot().recording) return;
+    const header=target.closest<HTMLElement>(".st-track-focus");
+    if(header){
+      const lane=header.closest(".st-track")?.querySelector<HTMLElement>("[data-st-lane]");
+      element=lane?.querySelector<HTMLElement>("[data-region-id]")??null;
+      if(!element)return;
+    }
+    const position = locate(element??target, event.clientX);
     if(!position)return;
     if(!element){
       if(box)endBox(false);
@@ -272,7 +318,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const region = position && editor.regions(position.trackId).find(item => item.id === id);
     if (!position || !region) return;
     const edge = target.closest<HTMLElement>("[data-region-edge]")?.dataset.regionEdge as "left" | "right" | "loop" | undefined;
-    const movingRegions = !edge && editor.has(id) && editor.selectedRegions().length > 0
+    const movingRegions = header?editor.regions(position.trackId):!edge && editor.has(id) && editor.selectedRegions().length > 0
       ? editor.selectedRegions()
       : [region];
     const movingIdSet = new Set(movingRegions.map(r => r.id));
@@ -295,9 +341,10 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       origLeftCss: element.style.left,
       origWidthCss: element.style.width,
       movingRegions,
-      movingElements
+      movingElements,
+      ghosts:new Map(),header:!!header,lastX:event.clientX,lastY:event.clientY
     };
-    if (event.pointerType === "touch" && !edge) drag.timer = window.setTimeout(() => {
+    if (event.pointerType === "touch" && !edge && !header) drag.timer = window.setTimeout(() => {
       if (!drag || drag.moved) return;
       drag = null;
       suppressClickUntil = performance.now() + 500;
@@ -336,20 +383,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       drag.element.classList.add("is-dragging");
       showSnapGuide(drag.laneEl, preview.guideTick, total, editor.grid);
     } else {
-      const preview = previewMoveRegions(drag.movingRegions, deltaTicks, editor.grid, total);
-      const shiftPx = preview ? preview.shift / drag.tickScale : dx;
-      drag.trackDelta=laneShift(drag,event.clientY);drag.copy=event.altKey;
-      const lanes=[...container.querySelectorAll<HTMLElement>("[data-st-lane]")];
-      for (const el of drag.movingElements) {
-        const source=el.closest<HTMLElement>("[data-st-lane]");
-        const dest=source?lanes[lanes.indexOf(source)+drag.trackDelta]:null;
-        const dy=source&&dest?dest.getBoundingClientRect().top-source.getBoundingClientRect().top:0;
-        el.style.transform = `translate(${shiftPx.toFixed(1)}px,${dy.toFixed(1)}px)`;
-        el.classList.add("is-dragging");
-      }
-      if (preview) {
-        showSnapGuide(drag.laneEl, preview.guideTick, total, editor.grid);
-      }
+      showMove(drag,event.clientX,event.clientY,event.altKey);
     }
   }, true);
 
@@ -362,18 +396,29 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     resetDragVisuals(change);
     if (!change.moved || !commit) return;
     suppressClickUntil = performance.now() + 300;
-    const delta = (event.clientX - change.start) * change.tickScale;
+    const delta = rawDelta(change,event.clientX);
+    const destination=change.edge?0:laneShift(change,event.clientX,event.clientY);
+    if(destination===null)return;
     const lane = change.element.closest<HTMLElement>("[data-st-lane]");
     const region = lane?.dataset.trackId && editor.regions(lane.dataset.trackId).find(item => item.id === change.id);
     if (!region) return;
     run(() => {
-      if (!editor.has(region.id)) editor.select(region.id);
+      if(change.header)editor.selectMany(change.movingRegions.map(r=>r.id));
+      else if (!editor.has(region.id)) editor.select(region.id);
       if (change.edge) editor.resize(region.id, change.edge, (change.edge === "left" ? region.startTick : region.startTick + region.length) + delta);
-      else editor.move(delta,laneShift(change,event.clientY),event.altKey);
+      else editor.move(delta,destination,event.altKey);
     });
   }
   container.addEventListener("pointerup", event => finish(event, true), true);
   container.addEventListener("pointercancel", event => finish(event, false), true);
+  container.addEventListener("lostpointercapture",event=>finish(event,false),true);
+  document.addEventListener("keydown",event=>{
+    if(drag?.moved&&!drag.edge&&event.key==="Alt")showMove(drag,drag.lastX,drag.lastY,true);
+    if(drag&&event.key==="Escape"){clearTimeout(drag.timer);resetDragVisuals(drag);drag=null;event.preventDefault();event.stopImmediatePropagation();}
+  },true);
+  document.addEventListener("keyup",event=>{
+    if(drag?.moved&&!drag.edge&&event.key==="Alt")showMove(drag,drag.lastX,drag.lastY,false);
+  },true);
   window.addEventListener("blur", () => {
     endBox(false);
     if (drag) {
@@ -386,10 +431,14 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   container.addEventListener("click", event => {
     const target = event.target as HTMLElement;
     const element = target.closest<HTMLElement>("[data-region-id]");
-    if (suppressClickUntil > performance.now() && (target.closest("[data-st-lane]") || event.target === container)) {
+    if (suppressClickUntil > performance.now() && (target.closest("[data-st-lane],.st-track-focus") || event.target === container)) {
       event.stopImmediatePropagation(); return;
     }
     if (!element) {
+      const trackButton=target.closest<HTMLElement>(".st-track-focus");
+      if(trackButton?.dataset.trackId){
+        event.stopImmediatePropagation();run(()=>editor.selectAll(trackButton.dataset.trackId));return;
+      }
       if (target.closest("[data-st-lane], [data-st-action='focus-track']") && editor.selection().length) {
         editor.clearSelection();
         if (target.closest("[data-st-action='focus-track']")) setTimeout(controls.render, 0);
@@ -436,14 +485,17 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
 
   container.addEventListener("contextmenu", event => {
     const target = event.target as HTMLElement;
-    const position = locate(target, event.clientX);
+    const header=target.closest<HTMLElement>(".st-track-ctl");
+    const lane=header?.closest(".st-track")?.querySelector<HTMLElement>("[data-st-lane]");
+    const position = locate(lane??target, event.clientX);
     if (!position) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if(box?.active)return;
     const id = target.closest<HTMLElement>("[data-region-id]")?.dataset.regionId;
     if (id && !editor.has(id)) editor.select(id);
-    if(!id){editor.clearSelection();studioEngine.setFocusedTrack(position.trackId);}
+    if(header)editor.selectAll(position.trackId);
+    else if(!id){editor.clearSelection();studioEngine.setFocusedTrack(position.trackId);}
     controls.render();
     openMenu(event.clientX, event.clientY, position.trackId, position.tick);
   }, true);
@@ -452,7 +504,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if (!menu.hidden && !menu.contains(event.target as Node) && !(event.target as HTMLElement).closest?.(".st-region-more")) closeMenu();
   });
   document.addEventListener("keydown", event => {
-    if (container.hidden) { closeMenu(); return; }
+    if (!studioEngine.isActive()||container.hidden) { closeMenu(); return; }
     if (!(event.target instanceof HTMLElement)) return;
     const target = event.target;
     if(event.key==="Escape"&&box){endBox(false);event.preventDefault();return;}
@@ -461,6 +513,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const modifier = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     const noteEditor = target.closest("#st-piano-roll");
+    // Note and arrangement shortcuts must never run for the same keypress.
     const selected = editor.selection().length > 0;
     const focusedId = target.closest<HTMLElement>("[data-region-id]")?.dataset.regionId;
     let action: (() => void) | undefined;

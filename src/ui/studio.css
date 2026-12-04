@@ -3318,3 +3318,13 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
 @media(min-width:1000px){html:not(.is-plugin) #sy1-studio .st-arr-toolbar{flex-wrap:nowrap;}}
 @media(max-width:999px){html:not(.is-plugin) #sy1-studio .st-dock{grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);}html:not(.is-plugin) #sy1-studio .st-dock>.st-dock-tabs{grid-row:1;flex-direction:row;align-items:center;padding:5px 8px;gap:5px;}html:not(.is-plugin) #sy1-studio .st-dock>.st-dock-tabs .st-dock-tab{width:auto;min-height:36px;}html:not(.is-plugin) #sy1-studio .st-dock-body{grid-column:1/3;}}
 @media(max-width:600px){html:not(.is-plugin) #sy1-studio .st-arr-toolbar{padding:4px;gap:4px;}html:not(.is-plugin) #sy1-studio .st-arr-tb-right{gap:4px;}html:not(.is-plugin) #sy1-studio .st-arr-toolbar .st-arr-zoom-range{width:56px;}html:not(.is-plugin) #sy1-studio .mw-snap-field span{display:none;}html:not(.is-plugin) #sy1-studio .mw-snap-field select{min-width:52px;}html:not(.is-plugin) #sy1-studio .st-dock>.st-dock-tabs{padding:4px;}}
+
+/* Shared arrangement and note editing feedback. Ghosts live in the destination
+   lane, not inside a clipped source region; originals stay untouched. */
+.st-region-menu{z-index:2147483000;box-sizing:border-box;overscroll-behavior:contain;overflow:auto;}
+.st-region-menu summary{position:sticky;top:0;background:#22242a;}
+.st-edit-ghost{pointer-events:none!important;z-index:30!important;opacity:.74!important;outline:2px dashed #ffd58c!important;outline-offset:-2px;cursor:grabbing!important;transform:none!important;}
+.st-edit-ghost.is-copy::after{content:"+";position:absolute;right:3px;top:2px;background:#ffd58c;color:#15120e;border-radius:3px;font-size:12px;font-weight:bold;line-height:16px;width:16px;text-align:center;}
+.st-edit-source-dim{opacity:.32!important;}
+.st-invalid-drop,.st-invalid-drop *{cursor:no-drop!important;}
+.st-track-focus{touch-action:none;cursor:grab;}

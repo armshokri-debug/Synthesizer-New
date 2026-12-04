@@ -710,6 +710,8 @@ function previewNote(midi: number, velocity = 0.82, durationMs = 220): void {
 }
 
 /** Attach Piano Roll delegated events once on the Studio root container. */
+import { studioMenuPositioner, dragGhost } from "./studio-edit-feedback";
+
 export function bindPianoRollEvents(container: HTMLElement, requestRender: () => void, onError: (message: string) => void): void {
   let heldAuditionKey: { midi: number; pointerId: number; el: HTMLElement } | null = null;
   let noteDrag: {
@@ -734,6 +736,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     lastAuditionMidi: number;
     lastDeltaMidi: number;
     el: HTMLElement;
+    ghosts:Map<number,HTMLElement>;
   } | null = null;
   let velDrag: {
     index: number;
@@ -813,6 +816,22 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       onError(error instanceof Error ? error.message : String(error));
       requestRender();
     }
+  };
+
+  const duplicateSelectedNotes=()=>{
+    const track=studioEngine.getFocusedTrack(),spans=editorNotes(track.id);
+    const selected=spans.filter((_,i)=>state.selectedIndices.has(i));
+    if(!selected.length)return;
+    const first=Math.min(...selected.map(n=>n.startTick)),end=Math.max(...selected.map(n=>n.endTick));
+    const shift=end-first;
+    if(end+shift>editorLength(track.id)){onError("Extend the MIDI region or arrangement before duplicating these notes.");return;}
+    state.selectedIndices=new Set(selected.map((_,i)=>spans.length+i));
+    commitSpans([...spans,...selected.map(n=>({...n,startTick:n.startTick+shift,endTick:n.endTick+shift}))],true);
+  };
+  const clearNoteGhosts=(d:NonNullable<typeof noteDrag>)=>{
+    for(const g of d.ghosts.values())g.remove();
+    d.ghosts.clear();
+    container.querySelectorAll(".st-edit-source-dim").forEach(el=>el.classList.remove("st-edit-source-dim"));
   };
 
   const runQuantize = (allNotes: boolean) => {
@@ -1273,7 +1292,8 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   // Contextual editing is explicit: right click never destroys data.
   const noteMenu=document.createElement("div");
   noteMenu.className="st-region-menu st-note-context";noteMenu.hidden=true;document.body.append(noteMenu);
-  const closeNoteMenu=()=>{noteMenu.hidden=true;};
+  const noteMenuPosition=studioMenuPositioner(noteMenu);
+  const closeNoteMenu=()=>noteMenuPosition.close();
   document.addEventListener("pointerdown",e=>{if(!noteMenu.contains(e.target as Node))closeNoteMenu();});
   document.addEventListener("keydown",e=>{if(e.key==="Escape")closeNoteMenu();});
   document.addEventListener("sy1-view-change",closeNoteMenu);
@@ -1291,6 +1311,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     const actions:[string,()=>void,boolean][]=[
       ["Select All",()=>{selectAllPianoRollNotes();requestRender();},true],
       ["Deselect",()=>{state.selectedIndices.clear();requestRender();},state.selectedIndices.size>0],
+      ["Duplicate (⌘ D)",duplicateSelectedNotes,state.selectedIndices.size>0],
       ["Quantize",()=>runQuantize(false),true],
       ["Delete selected notes",deleteSelectedNotes,state.selectedIndices.size>0]
     ];
@@ -1298,9 +1319,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       const button=document.createElement("button");button.type="button";button.textContent=label;button.disabled=!enabled;
       button.addEventListener("click",()=>{closeNoteMenu();action();});noteMenu.append(button);
     }
-    noteMenu.hidden=false;
-    noteMenu.style.left=Math.max(8,Math.min(e.clientX,innerWidth-noteMenu.offsetWidth-8))+"px";
-    noteMenu.style.top=Math.max(8,Math.min(e.clientY,innerHeight-noteMenu.offsetHeight-8))+"px";
+    noteMenuPosition.open(e.clientX,e.clientY);
   });
 
   const activateMarquee = (
@@ -1400,6 +1419,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         touchPan = null;
         if (noteDrag) {
           noteDrag.el.classList.remove("is-dragging");
+          clearNoteGhosts(noteDrag);
           noteDrag = null;
         }
         const pts = Array.from(activeTouchPointers.values());
@@ -1553,7 +1573,8 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         collapseToIndexOnTapUp,
         lastAuditionMidi: origSpans[idx].midi,
         lastDeltaMidi: 0,
-        el: noteEl
+        el: noteEl,
+        ghosts:new Map()
       };
       noteEl.classList.add("is-dragging");
       syncSelectionDOM(origSpans);
@@ -1763,14 +1784,15 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         const leftPx = (nextStart / noteDrag.totalTicks) * noteDrag.gridWidth;
         const topPx = nextRow * noteDrag.rowHeight + 2;
         const el = si === noteDrag.index ? noteDrag.el : notesRoot?.querySelector<HTMLElement>(`[data-pr-note-idx="${si}"]`);
-        if (el) {
-          el.style.left = `${leftPx.toFixed(1)}px`;
-          el.style.top = `${topPx}px`;
+        if (el&&notesRoot) {
+          let ghost=noteDrag.ghosts.get(si);
+          if(!ghost){ghost=dragGhost(el,notesRoot);noteDrag.ghosts.set(si,ghost);}
+          ghost.style.left=leftPx.toFixed(1)+"px";ghost.style.top=topPx+"px";
+          ghost.classList.toggle("is-copy",e.altKey);
+          el.classList.toggle("st-edit-source-dim",!e.altKey);
         }
         const stemEl = velLane?.querySelector<HTMLElement>(`[data-pr-vel-idx="${si}"]`);
-        if (stemEl) {
-          stemEl.style.left = `${leftPx.toFixed(1)}px`;
-        }
+        if (stemEl&&!e.altKey) stemEl.style.left = `${leftPx.toFixed(1)}px`;
         if (si === noteDrag.index) {
           const nextMidi = noteDrag.rowMidis[nextRow];
           if (nextMidi !== noteDrag.lastAuditionMidi) {
@@ -1835,6 +1857,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       const drag = noteDrag;
       noteDrag = null;
       drag.el.classList.remove("is-dragging");
+      clearNoteGhosts(drag);
       if (!e || e.type === "pointercancel") { requestRender(); return; }
 
       if (drag.mode === "velocity") {
@@ -1899,7 +1922,13 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         }
       }
 
-      commitSpans(nextSpans, true);
+      if(drag.mode==="move"&&e.altKey){
+        const copies=drag.selectedList.flatMap(i=>nextSpans[i]?[nextSpans[i]]:[]);
+        if(copies.every((n,i)=>n.startTick===drag.origSpans[drag.selectedList[i]].startTick&&n.midi===drag.origSpans[drag.selectedList[i]].midi)){requestRender();return;}
+        const originals=drag.origSpans.map(s=>({...s}));
+        state.selectedIndices=new Set(copies.map((_,i)=>originals.length+i));
+        commitSpans([...originals,...copies],true);
+      }else commitSpans(nextSpans, true);
     }
   };
 
@@ -1955,6 +1984,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       requestRender();
       return;
     }
+    if(e.key==="Escape"&&noteDrag){endPointerOps();e.preventDefault();return;}
     if (e.key === "Escape" && (state.selectedIndices.size > 0 || state.multiSelectMode) && active?.closest("#st-piano-roll")) {
       e.preventDefault();
       state.selectedIndices.clear();
@@ -1963,6 +1993,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       return;
     }
     if (state.selectedIndices.size === 0 || !active?.closest("#st-piano-roll")) return;
+    if(mod&&key==="d"){e.preventDefault();e.stopPropagation();duplicateSelectedNotes();return;}
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     e.preventDefault();
     deleteSelectedNotes();
