@@ -26,34 +26,55 @@ function energy(left, right, frames) {
 
 for (const rate of [44100, 48000]) {
   const bpm = 120;
-  const frames = 16384;
+  const frames = 32768;
   const engine = createStudioWasm(module, rate, project, undefined, undefined, 4);
   const left = new Float32Array(frames);
   const right = new Float32Array(frames);
   try {
     assert(engine.transport(0, bpm, true, false, 0, 4), 'transport refused the opening position');
-    const render = (until) => {
-      for (let i = 0; i < until; i += BLOCK) {
-        assert(engine.renderClocked(left, right, i, BLOCK, false), `render failed at frame ${i}`);
+    // The renderer's clock advances once per rendered block, so the scene is
+    // rendered as one continuous run with a cursor rather than replayed.
+    let cursor = 0;
+    const renderUntil = (until) => {
+      for (; cursor < until; cursor += BLOCK) {
+        assert(engine.renderClocked(left, right, cursor, BLOCK, false), `render failed at frame ${cursor}`);
       }
     };
-    render(1024);
+    renderUntil(1024);
     const before = energy(left, right, 1024);
     assert(before > 0, 'the scene produced no sound before the transition');
     const beatBefore = engine.beatAt(0);
 
-    // A live track's part is replaced while the transport runs.
+    // While the first note is held, a part that would cut it must be refused:
+    // the renderer keeps the state it is sounding and does not lose the note.
+    assert(
+      !engine.replaceScore([
+        {
+          track: 0,
+          events: prepareStudioScore([{ tick: 4, type: 'noteOn', midi: 60, velocity: 0.8 }])
+        }
+      ]),
+      'the renderer replaced a part that would cut a held note'
+    );
+    assert(engine.playing(), 'the transport stopped after a refused replacement');
+
+    // The part is released, so the same track's part is replaced from the point
+    // the renderer has not played yet: the prefix is identical and the new part
+    // adds note 67 a beat later.
+    renderUntil(3072);
     assert(
       engine.replaceScore([
         {
           track: 0,
           events: prepareStudioScore([
-            { tick: 240, type: 'noteOn', midi: 67, velocity: 0.9 },
-            { tick: 300, type: 'noteOff', midi: 67 }
+            { tick: 4, type: 'noteOn', midi: 60, velocity: 0.8 },
+            { tick: 48, type: 'noteOff', midi: 60 },
+            { tick: 480, type: 'noteOn', midi: 67, velocity: 0.9 },
+            { tick: 540, type: 'noteOff', midi: 67 }
           ])
         }
       ]),
-      'the renderer refused a part replacement'
+      'the renderer refused a part replacement ahead of its position'
     );
     // In-place state changes: another graph is never built and the clock is kept.
     for (const [key, value] of [
@@ -68,11 +89,12 @@ for (const rate of [44100, 48000]) {
     }
 
     // The replaced part must be what plays: capture the notes it sends after
-    // the swap. Track 0's old part played note 60, the new one plays 67.
+    // the swap. Track 0 played note 60; its replaced part plays note 67.
     assert(engine.setCapture(true), 'capture refused');
     const notes = new Set();
-    for (let i = 1024; i < frames; i += BLOCK) {
-      assert(engine.renderClocked(left, right, i, BLOCK, false), `render failed at frame ${i}`);
+    while (cursor < frames) {
+      const start = cursor;
+      renderUntil(start + BLOCK);
       const count = engine.captureCount();
       for (let event = 0; event < count; event++) {
         const slot = event * 8;
@@ -81,7 +103,7 @@ for (const rate of [44100, 48000]) {
     }
     assert(engine.setCapture(false), 'capture refused to stop');
     assert(notes.has(67), 'the replaced part did not play after the swap');
-    assert(!notes.has(60), "the replaced part's old note still played after the swap");
+    assert(!notes.has(60), 'the replaced part still played its old note');
 
     assert(engine.playing(), 'the transport stopped across the transitions');
     assert(!engine.pageMissed(), 'a page was missed across the transitions');
