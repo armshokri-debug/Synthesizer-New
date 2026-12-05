@@ -1,0 +1,26 @@
+name: Preserve exact architecture checkpoint be0b071
+on:
+  push:
+    branches: [audit/mowj-exact-be0b071]
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          git fetch origin refs/heads/dev/mowj-architecture
+          test "$(git rev-parse FETCH_HEAD)" = "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
+          base64 -d < .github/mowj-be0b071.bundle.b64 > "$RUNNER_TEMP/exact.bundle"
+          echo "5afb4ceda152697b0949e1d5646ee3ac42764b0e2d4af591096ce6890c094149  $RUNNER_TEMP/exact.bundle" | sha256sum -c
+          git bundle verify "$RUNNER_TEMP/exact.bundle"
+          git fetch "$RUNNER_TEMP/exact.bundle" refs/heads/dev/mowj-rt-closure
+          test "$(git rev-parse FETCH_HEAD)" = "be0b0716bd59dbf18980acafb75d09b0af1ad0e2"
+          test "$(git rev-parse FETCH_HEAD^)" = "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
+          git diff --exit-code "cfc541686689e906aee9f0c1e3c0d7f807a6aefa" "be0b0716bd59dbf18980acafb75d09b0af1ad0e2" -- .github/workflows
+          git push origin "be0b0716bd59dbf18980acafb75d09b0af1ad0e2:refs/heads/dev/mowj-architecture"
+          test "$(git ls-remote origin refs/heads/dev/mowj-architecture | cut -f1)" = "be0b0716bd59dbf18980acafb75d09b0af1ad0e2"
