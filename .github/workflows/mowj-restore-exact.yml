@@ -1,0 +1,25 @@
+name: Preserve exact MOWJ checkpoint
+on:
+  push:
+    branches: [audit/mowj-exact-checkpoint-cfc5416]
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          git fetch origin refs/heads/dev/mowj-architecture
+          test "$(git rev-parse FETCH_HEAD)" = "09eaa050ff700a3890469da0479788e04403fca1"
+          base64 -d .github/mowj-cfc5416.bundle.b64 > "$RUNNER_TEMP/exact.bundle"
+          echo "7fe00cab0ebb4cc7b65aa547d054eed5b7478961abb7bb9128e05e07cbec0dea  $RUNNER_TEMP/exact.bundle" | sha256sum -c
+          git bundle verify "$RUNNER_TEMP/exact.bundle"
+          git fetch "$RUNNER_TEMP/exact.bundle" refs/heads/dev/mowj-rt-closure
+          test "$(git rev-parse FETCH_HEAD)" = "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
+          test "$(git rev-parse FETCH_HEAD^)" = "09eaa050ff700a3890469da0479788e04403fca1"
+          git push origin "cfc541686689e906aee9f0c1e3c0d7f807a6aefa:refs/heads/dev/mowj-architecture"
+          test "$(git ls-remote origin refs/heads/dev/mowj-architecture | cut -f1)" = "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
