@@ -52,6 +52,9 @@ interface RegionControls {
   error(message: string): void;
 }
 
+let regionGestureActive = false;
+export function isRegionGestureActive(): boolean { return regionGestureActive; }
+
 export function bindRegionControls(container: HTMLElement, controls: RegionControls): void {
   const editor = studioEngine.regions;
   const menu = document.createElement("div");
@@ -216,7 +219,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   }
   function activateBox(){
     if(!box||box.active)return;
-    box.active=true;clearTimeout(box.timer);
+    box.active=true;regionGestureActive=true;clearTimeout(box.timer);
     box.frame.hidden=false;
     box.frame.style.left=box.startX+"px";box.frame.style.top=box.startY+"px";
     try{container.setPointerCapture(box.pointer);}catch{}
@@ -231,11 +234,11 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   function endBox(commit:boolean,x?:number,y?:number){
     if(!box)return;
     if(commit&&box.active&&x!==undefined&&y!==undefined)updateBox(x,y);
-    const b=box;box=null;clearTimeout(b.timer);b.frame.remove();
+    const b=box;box=null;regionGestureActive=!!drag;clearTimeout(b.timer);b.frame.remove();
     if(!b.active)return;
     suppressClickUntil=performance.now()+350;
     if(commit){editor.selectMany([...b.initial,...b.hits]);controls.render();}
-    else drawSelection(editor.selection());
+    else {drawSelection(editor.selection());controls.render();}
   }
   // Resolve a visible destination, including cross-track selections.
   // Invalid lanes never silently fall back to the source track.
@@ -304,7 +307,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   container.addEventListener("pointerdown", event => {
     const target = event.target as HTMLElement;
     let element = target.closest<HTMLElement>("[data-region-id]");
-    if (event.button !== 0 || target.closest(".st-region-more")||studioEngine.getTransportSnapshot().recording) return;
+    if (drag || box || event.button !== 0 || target.closest(".st-region-more")||studioEngine.getTransportSnapshot().recording) return;
     const header=target.closest<HTMLElement>(".st-track-focus");
     if(header){
       const lane=header.closest(".st-track")?.querySelector<HTMLElement>("[data-st-lane]");
@@ -352,9 +355,11 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       movingElements,
       ghosts:new Map(),header:!!header,lastX:event.clientX,lastY:event.clientY
     };
+    // Keep the source DOM alive for the entire pointer session, including tap selection.
+    regionGestureActive=true;
     if (event.pointerType === "touch" && !edge && !header) drag.timer = window.setTimeout(() => {
       if (!drag || drag.moved) return;
-      drag = null;
+      drag = null;regionGestureActive=false;
       suppressClickUntil = performance.now() + 500;
       if (!editor.has(id)) editor.select(id);
       controls.render();
@@ -362,7 +367,8 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     }, 480);
   }, true);
 
-  container.addEventListener("pointermove", event => {
+  // Window owns the gesture; touch retains implicit capture on its original target.
+  window.addEventListener("pointermove", event => {
     if(box&&box.pointer===event.pointerId){
       const dist=Math.hypot(event.clientX-box.startX,event.clientY-box.startY);
       if(!box.active&&dist>5){if(box.touch){endBox(false);return;}activateBox();}
@@ -376,8 +382,9 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if (!drag.moved) {
       drag.moved = true;
       clearTimeout(drag.timer);
-      try { container.setPointerCapture(event.pointerId); } catch {}
+      // Do not transfer capture to a shell: losing the old capture is not cancellation.
     }
+    if(event.cancelable)event.preventDefault();
     const deltaTicks = dx * drag.tickScale;
     const total = drag.totalTicks;
     if (drag.edge) {
@@ -399,16 +406,17 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if(box&&box.pointer===event.pointerId){endBox(commit,event.clientX,event.clientY);return;}
     if (!drag || drag.pointer !== event.pointerId) return;
     const change = drag;
-    drag = null;
+    drag = null;regionGestureActive=false;
     clearTimeout(change.timer);
     resetDragVisuals(change);
-    if (!change.moved || !commit) return;
+    if (!commit) {controls.render();return;}
+    if (!change.moved) return;
     suppressClickUntil = performance.now() + 300;
     const delta = rawDelta(change,event.clientX);
     const destination=change.edge?0:laneShift(change,event.clientX,event.clientY);
-    if(destination===null)return;
+    if(destination===null){controls.render();return;}
     const region=editor.regions(change.sourceTrackId).find(item=>item.id===change.id);
-    if (!region) return;
+    if (!region) {controls.render();return;}
     run(() => {
       if(change.header)editor.selectMany(change.movingRegions.map(r=>r.id));
       else if (!editor.has(region.id)) editor.select(region.id);
@@ -416,12 +424,15 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       else if(!event.altKey||delta!==0||destination!==0)editor.move(delta,destination,event.altKey);
     });
   }
-  container.addEventListener("pointerup", event => finish(event, true), true);
-  container.addEventListener("pointercancel", event => finish(event, false), true);
-  container.addEventListener("lostpointercapture",event=>finish(event,false),true);
+  window.addEventListener("pointerup", event => finish(event, true), true);
+  window.addEventListener("pointercancel", event => finish(event, false), true);
+  // Capture loss is not pointerup/cancel (especially on WebKit). The same
+  // window-owned lifecycle as the approved Piano Roll handles actual termination.
+  window.addEventListener("dragstart",event=>{if(drag)event.preventDefault();},true);
+  container.addEventListener("touchmove",event=>{if((drag||box?.active)&&event.cancelable)event.preventDefault();},{passive:false});
   document.addEventListener("keydown",event=>{
     if(drag?.moved&&!drag.edge&&event.key==="Alt")showMove(drag,drag.lastX,drag.lastY,true);
-    if(drag&&event.key==="Escape"){clearTimeout(drag.timer);resetDragVisuals(drag);drag=null;event.preventDefault();event.stopImmediatePropagation();}
+    if(drag&&event.key==="Escape"){clearTimeout(drag.timer);resetDragVisuals(drag);drag=null;regionGestureActive=false;controls.render();event.preventDefault();event.stopImmediatePropagation();}
   },true);
   document.addEventListener("keyup",event=>{
     if(drag?.moved&&!drag.edge&&event.key==="Alt")showMove(drag,drag.lastX,drag.lastY,false);
@@ -431,7 +442,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if (drag) {
       clearTimeout(drag.timer);
       resetDragVisuals(drag);
-      drag = null;
+      drag = null;regionGestureActive=false;controls.render();
     }
   });
 
@@ -494,7 +505,8 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if (!position) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if(box?.active)return;
+    if(box?.active||drag?.moved)return;
+    if(drag){clearTimeout(drag.timer);resetDragVisuals(drag);drag=null;regionGestureActive=false;}
     const id = target.closest<HTMLElement>("[data-region-id]")?.dataset.regionId;
     if (id && !editor.has(id)) editor.select(id);
     if(header)editor.selectAll(position.trackId);

@@ -10,7 +10,7 @@ import { renderInstrumentControl } from "./instrument-controls";
 import { renderOrientalPanelHtml } from "./oriental-view";
 import { getScale } from "../engine/scales";
 import { snapRegionTick } from "../studio/midi-regions";
-import { bindRegionControls, renderRegions } from "./studio-regions";
+import { bindRegionControls, renderRegions, isRegionGestureActive } from "./studio-regions";
 import { applyInstrumentHostPage } from "./panel-page";
 /**
  * SY-1 Studio UI — Phase 4 Professional DAW Workspace
@@ -1211,7 +1211,7 @@ let studioRenderRevision = 0;
 export function renderStudioPanel(): void {
   const container = document.getElementById("sy1-studio");
   if(!container||!studioEngine.isActive())return;
-  if(isPianoRollNoteGestureActive())return;
+  if(isPianoRollNoteGestureActive()||isRegionGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
   if(container.hidden)return;
   studioRenderRevision++;
@@ -1563,7 +1563,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       renderQueued = false;
       // Audition/worklet readiness can notify while a real pointer is held.
       // Do not replace the note grid or its live destination preview mid-drag.
-      if (studioEngine.isActive() && requestedRenderRevision === studioRenderRevision && !isPianoRollNoteGestureActive()) renderStudioPanel();
+      if (studioEngine.isActive() && requestedRenderRevision === studioRenderRevision && !isPianoRollNoteGestureActive() && !isRegionGestureActive()) renderStudioPanel();
     };
     if (studioEngine.isPlaying()) requestAnimationFrame(render);
     else queueMicrotask(render);

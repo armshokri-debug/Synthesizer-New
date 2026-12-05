@@ -2605,6 +2605,7 @@ html.is-studio:not(.is-studio-instrument) .sy1-shell::after {
 .st-midi-region {
   pointer-events: auto;
   touch-action: none;
+  -webkit-touch-callout: none;
   user-select: none;
   cursor: grab;
   min-width: 4px;
