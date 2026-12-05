@@ -49,7 +49,21 @@ try {
           instrumentPage: !!studio?.querySelector('.st-instrument-page,.st-embedded-chassis'),
           machine: panel?.dataset.machine ?? null,
           page: panel?.dataset.page ?? null,
+          tehranView: panel?.getAttribute('data-tehran-view') ?? null,
           trackId: panel?.dataset.trackId ?? null,
+          hiddenBy: (() => {
+            if (!sections) return [];
+            const hits = [];
+            for (const sheet of document.styleSheets) {
+              let rules;
+              try { rules = sheet.cssRules; } catch { continue; }
+              for (const rule of rules) {
+                if (!rule.selectorText || !rule.style || rule.style.display !== 'none') continue;
+                try { if (sections.matches(rule.selectorText)) hits.push(rule.selectorText); } catch {}
+              }
+            }
+            return hits.slice(0, 4);
+          })(),
           sections: sections ? sections.children.length : -1,
           onPage: sections ? [...sections.children].filter(el => el.classList.contains('is-on-page')).length : -1,
           rendered: sections ? [...sections.children].filter(el => el.getClientRects().length).length : -1,
