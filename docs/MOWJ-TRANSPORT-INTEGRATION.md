@@ -91,18 +91,45 @@ returning releases the Studio host.
 ## WebKit startup profile
 
 `webkit-startup-profile.yml` builds the candidate, installs the pinned
-Playwright WebKit and runs the startup-profile parity script against it. On
-the Ubuntu runner WebKit 26.0 loads the app and takes a trusted Play tap,
-but never reaches first PCM: the wait for `firstPcmMs` and a non-zero output
-peak times out (job `145564878262`), with the container falling back to
-ALSA and reporting no audio device.
+Playwright WebKit and runs the startup-profile parity script against it.
 
-So the stage attribution after the Worker reply cannot be closed on this
-runner: it stops before the render clock produces its first frame, and a
-profile without PCM cannot separate Worker startup, module transfer, import
-evaluation and message delivery. The workflow stays in place for a bench
-that has an audio device, and the earlier laboratory marks remain the only
-WebKit evidence.
+First run (job `145564878262`): the container had no audio device, the
+browser reached a trusted Play tap, and the wait for `firstPcmMs` and a
+non-zero output peak timed out.
+
+Second run (job `145571885737`): a controlled virtual audio device is now
+up — PulseAudio 16.1 with `mowj-out`, a 48 kHz null sink, confirmed by
+`pactl` — and the same wait still times out. So the missing PCM is not the
+absent device: the Linux WebKit port in this headless container does not
+advance the candidate's render clock.
+
+The stage attribution after the Worker reply therefore remains open, and it
+is not obtainable from this runner. It needs WebKit on macOS or iOS (the Mac
+bench or the iPad), where the earlier laboratory marks came from. The
+workflow stays so that bench can run the same profile unchanged.
+
+## Native deadline qualification
+
+`native-deadline-qualification.yml` compiles the matrix and its arithmetic
+control with the same flags, runs the control on three pinned cores, the
+matrix on one, then the full Studio path with PCM hashes. Run `145571144868`
+at `4d3c009`:
+
+| Measurement | Result |
+| --- | --- |
+| Control, no MOWJ DSP, cores 1/2/3 | CPU peak 182.82 / 133.27 / 136.50 µs, **0 late of 4096** on each |
+| DSP matrix, 32 configurations, core 2 | **0 wall and 0 CPU misses of 256** in every case |
+| Tightest budget, 48 kHz / 32 frames / 8 engines | peak 156.98 µs of 666.67 µs (24 %) |
+| 48 kHz / 256 frames / 8 engines | peak 1084.51 µs of 5333.33 µs (20 %) |
+| Studio path, 44.1 kHz / 32 / 4 tracks | callbacks 13782, p99 154.37 µs, peak 270.48 µs, 0 misses, hash `4b3fbd19bafef145` |
+| Studio path, 48 kHz / 32 / 4 tracks | callbacks 15000, p99 149.54 µs, peak 233.01 µs, 0 misses, hash `66b94726cd0ca814` |
+
+The two PCM hashes are identical to the run that had one late callback
+(`828.01 µs` at 48 kHz / 32 on callback 2292, job `145570505565`), so the
+audio is deterministic while the callback tail is not: that single event is
+an executor tail, not a DSP change, and it did not recur in the next run of
+the same binaries. Until a bench repeats it, the 48 kHz / 32 gate stays
+unqualified for the Studio path while the DSP matrix is clean.
 
 ## Not established here
 
