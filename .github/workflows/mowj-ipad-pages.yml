@@ -63,6 +63,12 @@ jobs:
           # C++ ABI and its controls. It never touches the production Pages
           # tree: the candidate is published to the separate preview site.
           node scripts/mowj-transport-queue-check.mjs
+          # Gate the exact candidate-mode build, not the legacy production-mode build.
+          node scripts/mowj-responsive-play-check.mjs
+          node scripts/mowj-edit-gestures-check.mjs
+          node scripts/mowj-shared-transport-check.mjs
+          node scripts/mowj-drum-record-check.mjs
+          node scripts/mowj-transport-overlap-check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: piano-roll-ghost-evidence
