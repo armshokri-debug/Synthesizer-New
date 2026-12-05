@@ -1,7 +1,7 @@
-name: MOWJ Mac and Ableton qualification candidate
+name: Exact MOWJ Mac product qualification
 on:
   push:
-    branches: [dev/mowj-mac-qualification]
+    branches: [audit/mowj-native-product-cfc5416]
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,10 @@ jobs:
       VITE_SY1_NATIVE_STUDIO_CANDIDATE: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: cfc541686689e906aee9f0c1e3c0d7f807a6aefa
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = cfc541686689e906aee9f0c1e3c0d7f807a6aefa
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -64,7 +68,7 @@ jobs:
           cp plugin/qualification/* validation.log "$name/"
           (
             cd "$name"
-            printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            printf '%s\n' 'cfc541686689e906aee9f0c1e3c0d7f807a6aefa' > source-commit.txt
             printf '%s\n' "$SY1_ARCH" > architecture.txt
             codesign --verify --deep --strict VST3/SY-1.vst3
             shasum -a 256 VST3/SY-1.vst3/Contents/MacOS/SY-1 > SHA256.txt
