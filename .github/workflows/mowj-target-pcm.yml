@@ -1,0 +1,52 @@
+name: Compare the nine native float PCM captures
+on:
+  push:
+    branches: [audit/mowj-target-pcm]
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: ubuntu-24.04
+            label: linux
+          - host: macos-15
+            label: arm-macos
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir pcm
+          c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/product_sustain_stress.cpp -o "$RUNNER_TEMP/capture"
+          "$RUNNER_TEMP/capture" --capture-pcm pcm | tee hashes.txt
+          tar -czf "pcm-${{ matrix.label }}.tar.gz" pcm hashes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcm-${{ matrix.label }}
+          path: pcm-${{ matrix.label }}.tar.gz
+          compression-level: 0
+  compare:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pcm-*
+      - run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install numpy==2.2.6
+          for variant in linux arm-macos; do tar -xzf "pcm-$variant/pcm-$variant.tar.gz" -C "pcm-$variant"; done
+          "$RUNNER_TEMP/venv/bin/python" native/rebuild/tests/compare_stress_pcm.py pcm-linux/pcm pcm-arm-macos/pcm | tee measured-pcm.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: measured-pcm
+          path: measured-pcm.jsonl

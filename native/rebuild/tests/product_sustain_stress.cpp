@@ -27,13 +27,23 @@ static double micros(){
   return timestamp.tv_sec*1e6+timestamp.tv_nsec/1e3;
 }
 int main(int argc,char** argv){
+ const bool capture=argc==3&&std::strcmp(argv[1],"--capture-pcm")==0;
  const bool profile=argc==2&&std::strcmp(argv[1],"--profile")==0;
- const bool matrix=profile||(argc==2&&std::strcmp(argv[1],"--matrix")==0);
+ const bool matrix=capture||profile||(argc==2&&std::strcmp(argv[1],"--matrix")==0);
  if(argc!=1&&!matrix)return 2;
  for(int frames:{32,64,128,256}){
  if(!matrix&&frames!=32)continue;
  for(double rate:{44100.,48000.})for(int count:{1,4,6,8}){
    if(!matrix&&count!=1&&count!=8)continue;
+   // Capture only the nine matrix cases with differing Ubuntu/ARM hashes.
+   std::unique_ptr<std::FILE,decltype(&std::fclose)> pcm(nullptr,&std::fclose);
+   if(capture){
+     if(count==1||(frames!=128&&(frames!=256||rate!=44100)))continue;
+     const auto path=std::string(argv[2])+"/"+std::to_string(int(rate))+"-"+
+       std::to_string(frames)+"-"+std::to_string(count)+".f32";
+     pcm.reset(std::fopen(path.c_str(),"wb"));
+     if(!pcm){std::perror(path.c_str());return 1;}
+   }
    std::vector<std::unique_ptr<Engine>> engines;
    for(int i=0;i<count;++i){auto e=std::make_unique<Engine>(rate);e->selectProgram(i%2);e->setProductChoice("oriental","off");e->setProductChoice("arpOn","off");e->setProductChoice("polyMode","poly");std::array<double,128> standard{};e->setProductTuning(standard);for(uint8_t n:{48,55,60,64,67,72}){const uint8_t msg[]{0x90,n,100};e->midi(msg,3);}engines.push_back(std::move(e));}
    uint64_t hash=1469598103934665603ULL;double peak=0,maximum=0,wallMaximum=0,total=0;unsigned late=0,wallLate=0;constexpr int blocks=4096;const double deadline=frames*1e6/rate;
@@ -74,12 +84,24 @@ int main(int argc,char** argv){
           std::printf("LATE %.0f %d %d block=%d cpu=%.2f wall=%.2f automation=%.2f render=%.2f\n",
             rate,frames,count,b,elapsed,wall,automationCpu,renderCpu);
       }
+      if(pcm){
+        // Block-major, then instance, then interleaved stereo frames.
+        std::array<float,512> interleaved{};
+        for(int i=0;i<count;++i){
+          for(int j=0;j<frames;++j){interleaved[2*j]=left[i][j];interleaved[2*j+1]=right[i][j];}
+          if(std::fwrite(interleaved.data(),sizeof(float),2*frames,pcm.get())!=size_t(2*frames)){
+            std::perror("PCM fixture write");
+            return 1;
+          }
+        }
+      }
       // Preserve the deterministic PCM hash without charging verification to DSP.
       for(int i=0;i<count;++i)for(int j=0;j<frames;++j)for(float sample:{left[i][j],right[i][j]}) {
         assert(std::isfinite(sample));peak=std::max(peak,double(std::abs(sample)));
         uint32_t bits;std::memcpy(&bits,&sample,sizeof(bits));hash=(hash^bits)*1099511628211ULL;
       }
    }
+   if(pcm&&std::fflush(pcm.get())!=0){std::perror("PCM fixture flush");return 1;}
    if(profile){
 #if defined(RUSAGE_THREAD)
      if(haveUsage&&getrusage(RUSAGE_THREAD,&meterAfter)==0)
@@ -96,7 +118,7 @@ int main(int argc,char** argv){
    }
    assert(peak>1e-6&&allocs==0&&frees==0);
    std::printf("PCM %.0f %d %016llx\n",rate,count,static_cast<unsigned long long>(hash));
-   std::printf("STRESS %.0f Hz %d instances / %d frames: mean %.2f us, peak %.2f us, deadline %.2f us, CPU misses %u/%d, wall misses %u/%d, wall peak %.2f us (excludes PCM verification)\n",rate,count,frames,total/blocks,maximum,deadline,late,blocks,wallLate,blocks,wallMaximum);
+   if(!capture)std::printf("STRESS %.0f Hz %d instances / %d frames: mean %.2f us, peak %.2f us, deadline %.2f us, CPU misses %u/%d, wall misses %u/%d, wall peak %.2f us (excludes PCM verification)\n",rate,count,frames,total/blocks,maximum,deadline,late,blocks,wallLate,blocks,wallMaximum);
  }
  }
  std::puts("PASS: held six-note chords, full cutoff/res sweeps, finite PCM and zero scoped C++ allocations/frees");
