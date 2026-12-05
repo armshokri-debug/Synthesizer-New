@@ -35,6 +35,22 @@ and `MOWJ-Mac-Ableton-arm64.zip` with the qualification kit, source commit
 and architecture. Results: Intel `10 m 36 s` (job 145617092182) and ARM
 `2 m 53 s` (job 145617091903), both passed at `f96e2c8`.
 
+## Approved city designs
+
+`city-performance.ts` is the approved function exactly as `a4c064e` has it: a
+Studio track's faceplate keeps its city view. The city layouts hide their
+sections and tabs only on the standalone `#sy1-panel` host; the Studio host marks
+itself with `data-studio-instrument`, so the Studio instrument page keeps the
+whole approved faceplate — the V16 artwork, sections, tabs, top bar with the
+Studio button, Edit Sound, Edit MIDI and the keyboard geometry — while the
+standalone performance workspace stays exactly as approved. The page filter and the
+sound view are unchanged. The already-approved design checkpoints are
+`28c4b0c`, `70f47d0` and `a4c064e`.
+
+`preview` publishes only after the iPad build of the release and the browser
+design gates of the same release have both passed, so the independent site never
+carries an unvalidated candidate.
+
 ## Independent iPad preview
 
 `verify` in `mowj-ipad-pages.yml` builds the experimental preview (no shared

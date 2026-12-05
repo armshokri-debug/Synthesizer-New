@@ -214,6 +214,23 @@ jobs:
           test -s site/sw.js
           test -s site/manifest.webmanifest
           test -s site/shared-studio/studio.wasm
+      - name: Require the browser design gates for that release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ad30daac7c2766c38298cfadee0f1648f4cd9535
+        run: |
+          set -euo pipefail
+          # The candidate is published only after the browser gates have
+          # rendered and measured the approved city design for this release.
+          id=""
+          for _ in $(seq 1 80); do
+            id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow studio-integration-check.yml \
+              --commit "$RELEASE" --status completed --limit 1 --json databaseId,conclusion \
+              --jq '.[0] | select(.conclusion=="success") | .databaseId')
+            test -n "$id" && break
+            sleep 15
+          done
+          test -n "$id" || { echo "studio-integration-check.yml has no successful run for $RELEASE" >&2; exit 1; }
       - name: Publish the candidate to the independent preview site
         env:
           PREVIEW_TOKEN: ${{ secrets.PREVIEW_TOKEN }}
