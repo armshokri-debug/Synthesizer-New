@@ -37,10 +37,17 @@ job to a separate GitHub Pages site, which attaches its exact URL and checksums
 as `mowj-preview-published`. The production site, its service worker and the
 stable `ipad/` release are never touched, and no file on Main changes.
 
-One-time approval for that separate site: create the preview repository, add a
-`PREVIEW_TOKEN` secret with contents write on it and a `PREVIEW_REPOSITORY`
-variable (`owner/name`), and set its Pages source to GitHub Actions. Until
-then the `preview` job records that it did not publish.
+The independent preview site is the public repository
+`armshokri-debug/Synthesizer-Preview`; its URL is
+https://armshokri-debug.github.io/Synthesizer-Preview/?studio=1. The `preview`
+job publishes the verified candidate to that repository's `main` branch and
+attaches the URL and checksums as `mowj-preview-published`.
+
+Two settings remain, and only those: add a fine-grained `PREVIEW_TOKEN` secret
+with Contents: write on that repository (the `PREVIEW_REPOSITORY` variable is
+optional and defaults to its name), and set its Pages source to "Deploy from a
+branch", branch `main`, folder `/`. Until then the `preview` job records that
+it did not publish.
 
 AI Studio is a source backup destination only: the app publishes from its own
 accepted candidate, and the checked-in assets under `public/shared-studio` stay

@@ -204,24 +204,29 @@ jobs:
           PREVIEW_REPOSITORY: ${{ vars.PREVIEW_REPOSITORY }}
         run: |
           set -euo pipefail
-          if [[ -z "${PREVIEW_TOKEN:-}" || -z "${PREVIEW_REPOSITORY:-}" ]]; then
-            echo '::warning::Preview not published: add the PREVIEW_TOKEN secret and the PREVIEW_REPOSITORY variable, then re-run this job.'
+          repository="${PREVIEW_REPOSITORY:-armshokri-debug/Synthesizer-Preview}"
+          if [[ -z "${PREVIEW_TOKEN:-}" ]]; then
+            echo "::warning::Preview not published: add the PREVIEW_TOKEN secret with contents write on ${repository}, then re-run this job."
             exit 0
           fi
           # The preview site is this exact candidate, checksummed without its
           # own manifest, so the device loads the verified bytes.
           (cd site && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
-          url="https://${PREVIEW_REPOSITORY%%/*}.github.io/${PREVIEW_REPOSITORY#*/}/?studio=1"
+          url="https://${repository%%/*}.github.io/${repository#*/}/?studio=1"
           printf '%s\n' "$url" | tee preview-url.txt
-          git clone --depth 1 "https://x-access-token:${PREVIEW_TOKEN}@github.com/${PREVIEW_REPOSITORY}.git" preview
-          find preview -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a site/. preview/
+          git clone --depth 1 "https://x-access-token:${PREVIEW_TOKEN}@github.com/${repository}.git" preview
           (
             cd preview
+            # The site is the preview repository's main branch, the one its
+            # Pages publishes; nothing else from that repository is kept.
+            git checkout --orphan preview-main
+            git rm -r --cached --quiet .
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+            cp -a ../site/. .
             git add -A
             git -c user.name='MOWJ Preview' -c user.email='preview@mowj.invalid' \
               commit -m "Publish the accepted studio candidate ${GITHUB_SHA}"
-            git push
+            git push origin HEAD:refs/heads/main --force
           )
           echo "Preview: $url" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

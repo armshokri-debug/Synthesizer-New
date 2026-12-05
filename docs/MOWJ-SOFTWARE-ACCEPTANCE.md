@@ -50,10 +50,17 @@ worker derives its cache prefix from the deployment path (`sy1-` at a site root,
 and the root service worker cannot serve it. The preview URL and the
 checksums are attached as `mowj-preview-published`.
 
-The one approval needed is the external site itself, once: create the preview
-repository, add a `PREVIEW_TOKEN` secret with contents write on it and a
-`PREVIEW_REPOSITORY` variable (`owner/name`), and set its Pages source to
-GitHub Actions. No file on Main and no permission on this repository changes.
+The independent preview site is the public repository
+`armshokri-debug/Synthesizer-Preview`, served at
+`https://armshokri-debug.github.io/Synthesizer-Preview/?studio=1`. The `preview`
+job publishes the verified candidate to its `main` branch and attaches the URL
+and checksums as `mowj-preview-published`.
+
+Two settings remain, and only those: add a fine-grained `PREVIEW_TOKEN` secret
+with Contents: write on that repository (the `PREVIEW_REPOSITORY` variable is
+optional and defaults to its name), and set its Pages source to "Deploy from a
+branch", branch `main`, folder `/`. Until then the `preview` job records that
+it did not publish, and nothing on Main or the production site changes.
 
 ## One commit for every artifact
 
