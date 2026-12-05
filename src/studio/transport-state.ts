@@ -257,6 +257,22 @@ export class StudioTransportMachine {
     return this.getState();
   }
 
+  /**
+   * Adopt a run owned by an external transport, where another engine is the
+   * clock authority (the native session). The caller has already performed the
+   * work, so this emits no action; the epoch still moves, so no queued Play or
+   * earlier completion can act on the adopted run.
+   */
+  adopt(playing: boolean, recording: boolean, tick = this.tick): TransportState {
+    this.epoch++;
+    this.tick = clampTick(tick);
+    this.recordIntent = playing && recording;
+    this.countInBeats = 0;
+    this.pendingPlayEpoch = null;
+    this.phase = !playing ? "stopped" : recording ? "recording" : "playing";
+    return this.getState();
+  }
+
   /** A seek or a graph replacement moved the position while stopped. */
   setPosition(tick: number): TransportState {
     this.tick = clampTick(tick);
@@ -328,6 +344,16 @@ export class StudioTransportMachine {
   }
 
   private requestPause(): TransportDecision {
+    if (this.phase === "preparing") {
+      // Pausing a start that never reached the clock cancels the preparation
+      // and keeps the musical position; there is no take to finalize.
+      this.epoch++;
+      this.pendingPlayEpoch = null;
+      this.phase = "stopped";
+      this.recordIntent = false;
+      this.countInBeats = 0;
+      return this.decide(["hold-position"], null);
+    }
     if (!this.isRunning()) return this.decide([], "illegal");
     this.epoch++;
     this.pendingPlayEpoch = null;

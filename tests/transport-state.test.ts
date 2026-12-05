@@ -202,6 +202,28 @@ describe("transport state machine", () => {
     expect(queued.state.phase).toBe("stopping");
   });
 
+  test("Pausing a start aborts the preparation and keeps the position", () => {
+    const machine = new StudioTransportMachine();
+    const start = machine.request("play", { tick: 480 });
+    const pause = machine.request("pause");
+    expect(pause.actions).toEqual(["hold-position"]);
+    expect(pause.state.phase).toBe("stopped");
+    expect(pause.state.tick).toBe(480);
+    expect(machine.settle(start.state.epoch, "ready").refusal).toBe("stale");
+  });
+
+  test("The native owner adopts its run without emitting engine actions", () => {
+    const machine = new StudioTransportMachine();
+    const recording = machine.adopt(true, true, 1920);
+    expect(recording.phase).toBe("recording");
+    expect(recording.recordIntent).toBe(true);
+    expect(recording.tick).toBe(1920);
+    const stopped = machine.adopt(false, false, 1920);
+    expect(stopped.phase).toBe("stopped");
+    expect(stopped.recordIntent).toBe(false);
+    expect(machine.isRunning()).toBe(false);
+  });
+
   test("Only the running render clock owns the musical position", () => {
     const machine = new StudioTransportMachine(240);
     expect(machine.advance(2000).tick).toBe(240);

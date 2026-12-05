@@ -25,6 +25,7 @@ import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-transport";
+import { StudioTransportMachine, type TransportDecision } from "./transport-state";
 import { prepareStudioModules } from "../engine/shared/studio-node.mjs";
 import { MAX_WEB_LIVE } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
@@ -252,7 +253,11 @@ export class SY1StudioEngine {
     },80);
   }
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
-  private sharedPreparing = false;
+  /** A shared graph is being prepared for a Play that has not started yet. */
+  private get sharedPreparing(): boolean {
+    const state = this.transportState.getState();
+    return state.phase === "preparing" && !state.recordIntent;
+  }
   private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
   private sharedRecordingCycle = 0;
@@ -308,6 +313,9 @@ export class SY1StudioEngine {
       this.captureSharedDrumPosition(position);
       if (position.playing) {
         started = true;
+        // The count-in is over: the machine opens capture at this anchor and
+        // only here, so a Stop during count-in never finalizes an empty take.
+        this.transportState.beginCapture();
         this.finishSharedRecordingCycle(position.cycle);
         const at = position.frame / context.sampleRate;
         this.dispatchRecordingStart(at);
@@ -329,7 +337,12 @@ export class SY1StudioEngine {
     return transport;
   }
 
-  private async playShared(countInSeconds: number): Promise<void> {
+  private async playShared(countInSeconds: number, approved?: TransportDecision): Promise<void> {
+    // The machine decides whether this Play starts a run, queues behind a Stop
+    // receipt or is refused while another start owns the graph.
+    const decision = approved ?? this.transportState.request("play", { tick: this.playheadTick });
+    if (decision.refusal || !decision.actions.includes("prepare")) return;
+    const epoch = decision.state.epoch;
     const requestedAt=performance.now(),requestedEpoch=Date.now();
     const trace:StudioStartupTrace | undefined = new URLSearchParams(location.search).has("startupProfile") ? {
       userActivation:navigator.userActivation?.isActive??null,
@@ -338,8 +351,6 @@ export class SY1StudioEngine {
       main:[]
     } : undefined;
     const mark=trace?(label:string)=>trace.main.push({label,ms:performance.now()-requestedAt}):undefined;
-    if (!this.sharedStopping && (this.playing || this.finalizingRecord || this.sharedPreparing)) return;
-    const epoch = this.transportEpoch;
     // Resume in the Play gesture, including Play while a Stop receipt is in flight.
     // WebKit can require transient activation even for an existing context.
     mark?.("unlockRequested");
@@ -359,7 +370,6 @@ export class SY1StudioEngine {
     this.masterBus = null;
     this.unsubMasterVol?.();
     this.unsubMasterVol = null;
-    this.sharedPreparing = true;
     const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
     const standby=this.sharedStandby;
     if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
@@ -390,9 +400,11 @@ export class SY1StudioEngine {
         if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
           throw Error("Shared Studio WAV capture unavailable");
       },requestedAt,requestedEpoch,trace);
-      if (epoch !== this.transportEpoch) return;
+      // The graph is prepared. The machine decides whether this run still
+      // starts the clock or a newer Stop has superseded it.
+      const settled = this.transportState.settle(epoch, "ready");
+      if (settled.refusal || !settled.actions.includes("start-clock")) return;
       const startAt = transport.startFrame / context.sampleRate;
-      this.playing = true;
       this.playheadTick = transport.position.beat * STUDIO_PPQ;
       this.anchorAudioTime = startAt;
       if(!countInSeconds&&this.clickEnabled)
@@ -410,9 +422,9 @@ export class SY1StudioEngine {
         this.sharedDrumTake=transport.createDrumTake();
       }
     } catch (reason) {
+      this.transportState.settle(epoch, "failed");
       if (this.sharedTransport === transport) this.sharedError(reason);
     } finally {
-      if (epoch === this.transportEpoch) this.sharedPreparing = false;
       this.notify();
     }
   }
@@ -471,14 +483,34 @@ export class SY1StudioEngine {
     if(!this.nativeSession)return;
     const changed=this.playing!==playing||this.recording!==recording||(!playing&&this.playheadTick!==tick);
     this.nativeCountInBeat=playing&&Number.isInteger(countInBeat)&&countInBeat>=1&&countInBeat<=4?countInBeat:0;
-    this.playheadTick=Math.max(0,Math.min(this.getTotalTicks(),tick));this.playing=playing;this.recording=recording;
+    this.playheadTick=Math.max(0,Math.min(this.getTotalTicks(),tick));
+    // The native engine owns this clock: adopt its run instead of deciding one.
+    this.transportState.adopt(playing,recording,this.playheadTick);
     if(changed)this.notify();
   }
-  private playing = false;
-  private recording = false;
-  private transportEpoch = 0;
-  private preparingRecord = false;
-  private finalizingRecord = false;
+  /**
+   * One authoritative transport state machine. Every Play, Record, Stop, Pause
+   * and Seek is routed through it, so its phases are the only source of truth
+   * and the engine keeps no second copy of them. The contract lives in
+   * `transport-state.ts`; the native session is the one external owner and
+   * publishes into it through `adopt`.
+   */
+  private readonly transportState = new StudioTransportMachine();
+  /** The render clock is anchored: count-in, playback or capture. */
+  private get playing(): boolean { return this.transportState.isRunning(); }
+  /** Record is armed through count-in and capturing once the anchor arrives. */
+  private get recording(): boolean {
+    const state = this.transportState.getState();
+    return state.recordIntent || state.phase === "recording";
+  }
+  private get transportEpoch(): number { return this.transportState.getState().epoch; }
+  /** A Record is preparing its graph or its capture boundary. */
+  private get preparingRecord(): boolean {
+    const state = this.transportState.getState();
+    return state.phase === "preparing" && state.recordIntent;
+  }
+  /** A take is closing behind a Stop or Pause receipt. */
+  private get finalizingRecord(): boolean { return this.transportState.getState().phase === "stopping"; }
   private countInStart: number | null = null;
   private countInEnd: number | null = null;
   // The capture boundary is not the moving transport anchor (which changes at loops).
@@ -666,7 +698,7 @@ export class SY1StudioEngine {
     if(!on)this.clearSharedStandby();
     if (this.nativeSession) {
       try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
-      this.playing=false;this.recording=false;this.notify();return;
+      this.transportState.adopt(false,false,this.playheadTick);this.notify();return;
     }
     if (on) {
       if (this.sharedTransportActive()) {
@@ -1340,13 +1372,17 @@ export class SY1StudioEngine {
     this.seekToTick((b - 1) * STUDIO_TICKS_PER_BAR);
   }
 
-  async play(countInSeconds = 0): Promise<void> {
-    if (this.sharedTransportActive()) return this.playShared(countInSeconds);
+  async play(countInSeconds = 0, approved?: TransportDecision): Promise<void> {
+    if (this.sharedTransportActive()) return this.playShared(countInSeconds, approved);
     if(this.nativeSession){try{if(countInSeconds)throw Error("Native count-in unavailable");this.nativeSession.play();}catch(e){this.nativeSession.error(e);}return;}
-    if (this.playing || this.finalizingRecord || this.preparingFiniteScores) return;
+    if (this.preparingFiniteScores) return;
+    // One decision per gesture: a Record start passes its own decision in
+    // rather than asking the machine for a second, conflicting intent.
+    const decision = approved ?? this.transportState.request("play", { tick: this.playheadTick });
+    if (decision.refusal || !decision.actions.includes("prepare")) return;
+    const epoch = decision.state.epoch;
     this.stopDrumPreview();
-    const epoch = this.transportEpoch;
-    if (!this.clockNowOverride) {
+    if (decision.actions.includes("unlock-audio") && !this.clockNowOverride) {
       await this.ensureAudio();
     }
     if (epoch !== this.transportEpoch || this.playing) return;
@@ -1387,7 +1423,8 @@ export class SY1StudioEngine {
         if(this.finiteScoreTracks.size||this.finiteDrumCursors.size)startLead=startFrame/ctx.sampleRate-now;
       }finally{this.preparingFiniteScores=false;}
     }
-    this.playing = true;
+    const settled = this.transportState.settle(epoch, "ready");
+    if (settled.refusal || !settled.actions.includes("start-clock")) return;
     this.anchorAudioTime = now + startLead;
     if (this.recording) {
       this.recordingStartAt = this.anchorAudioTime;
@@ -1396,8 +1433,10 @@ export class SY1StudioEngine {
     this.anchorTick = this.playheadTick;
     this.anchorBpm = this.bpm;
     this.cursorAudioTime = now + startLead;
-    this.countInStart = countInSeconds > 0 ? now : null;
-    this.countInEnd = countInSeconds > 0 ? now + countInSeconds : null;
+    // Capture does not open during count-in; the machine opens it at the anchor.
+    const countIn = settled.actions.includes("start-count-in");
+    this.countInStart = countIn ? now : null;
+    this.countInEnd = countIn ? now + countInSeconds : null;
     this.cursorTick = this.playheadTick;
     this.playbackOpenNotes.clear();
     this.playbackSustainDown.clear();
@@ -1425,13 +1464,22 @@ export class SY1StudioEngine {
       }
       this.nativeSession.record(patternOverdubTrackId,options.midiOnly??false);
     }catch(e){this.nativeSession.error(e);}return;}
-    if (this.recording || this.preparingRecord || this.finalizingRecord || this.preparingFiniteScores || this.sharedPreparing || this.sharedStopping) return;
+    if (this.preparingFiniteScores) return;
+    // The machine decides Record from rest, punch-in during playback, or a
+    // refusal while another start or a closing take owns the transport.
+    const recordDecision = this.transportState.request("record", {
+      tick: this.playing
+        ? this.playheadTick
+        : Math.floor(this.playheadTick / STUDIO_TICKS_PER_BAR) * STUDIO_TICKS_PER_BAR,
+      countInBeats: this.countInEnabled ? 4 : 0
+    });
+    if (recordDecision.refusal) return;
+    const recordEpoch = recordDecision.state.epoch;
     this.recordedDrumHits.clear();
     this.patternOverdub.clear();
     this.patternCapturedEvents = new WeakSet();
     // Keep already scheduled live hits so punch-in captures those that sound
     // after the recording boundary, not just hits scheduled after Record.
-    this.preparingRecord = true;
     this.clearSharedStandby();
     const shared = this.sharedTransportActive();
     this.sharedCaptureMix = shared && !options.midiOnly;
@@ -1507,7 +1555,6 @@ export class SY1StudioEngine {
       for (const track of this.tracks) {
         track.beginRegionTake(total, track.armed ? this.recordingMode : "overdub");
       }
-      this.recording = true;
       this.recordingStartAt = this.playing
         ? Math.max(this.nowAudioTime(), this.pendingLoopWrap ? -Infinity : this.anchorAudioTime) : null;
       if(this.recorder)this.recorder.startAt=this.recordingStartAt;
@@ -1524,7 +1571,8 @@ export class SY1StudioEngine {
       if(this.playing)this.fallbackRecordingScores();
 
       if (!this.playing) {
-        await this.play(this.countInEnabled ? 4 * 60 / this.bpm : 0);
+        // Record from rest performs the start of the run it already owns.
+        await this.play(this.countInEnabled ? 4 * 60 / this.bpm : 0, recordDecision);
       } else {
         if(shared&&drumTargets.length){
           const transport=this.sharedTransport!;
@@ -1547,41 +1595,68 @@ export class SY1StudioEngine {
       }
       else throw reason;
     } finally {
-      this.preparingRecord = false;
+      // A preparation that never reached the clock must not leave the machine
+      // claiming a run; a start that took over settled it already.
+      if (this.transportState.getState().phase === "preparing") this.transportState.settle(recordEpoch, "failed");
       if(!this.recording){this.sharedDrumTake=null;this.sharedDrumRecordOrigin=null;}
     }
   }
 
   async togglePlayback(): Promise<void> {
-    if (this.sharedStopping || !this.getTransportSnapshot().playing) await this.play();
-    else await this.pause();
+    // A running clock pauses. Everything else, including a Play behind a Stop
+    // receipt, goes through the machine, which owns that decision.
+    if (this.transportState.isRunning()) return this.pause();
+    return this.play();
   }
 
   /** Pause retains the current musical position; explicit Stop keeps its rewind behavior. */
   async pause(): Promise<void> { await this.stop(true); }
 
   async stop(preservePosition = false): Promise<void> {
+    const shared = this.sharedTransport;
+    // Capture the run before the machine leaves it: the take, the position rule
+    // and the parked graph are decided from this one snapshot.
+    const run = {
+      wasPlaying: this.playing,
+      wasRecording: this.recording,
+      preparing: this.sharedPreparing || this.preparingRecord,
+      // The running position must be read while the machine still owns it: a
+      // paused run keeps it, and a rewound one discards it.
+      tick: this.playing ? Math.round(this.getCurrentTick(this.nowAudioTime())) : this.playheadTick
+    };
+    this.transportState.request(preservePosition ? "pause" : "stop");
     if (this.sharedStopping) {
-      this.transportEpoch++;
+      // A receipt is already closing this take. The newer Stop invalidated the
+      // Play queued behind it, and the outgoing receipt keeps finalizing.
       return this.sharedStopping;
     }
-    const shared = this.sharedTransport;
-    if(shared||this.sharedPreparing||!this.active)this.clearSharedStandby();
-    if (!shared) return this.finishStop(preservePosition);
-    if (!this.sharedStopping) {
-      this.sharedStopping = this.finishStop(preservePosition, shared).finally(() => {
-        this.sharedStopping = null;this.scheduleSharedStandby();
-      });
-    }
+    if(shared||run.preparing||!this.active)this.clearSharedStandby();
+    if (!shared) return this.finishStop(preservePosition, undefined, run);
+    this.sharedStopping = this.finishStop(preservePosition, shared, run).finally(() => {
+      this.sharedStopping = null;this.scheduleSharedStandby();
+    });
     return this.sharedStopping;
   }
 
-  private async finishStop(preservePosition: boolean, shared?: SharedStudioTransport): Promise<void> {
-    if(this.nativeSession){try{this.nativeSession.stop(preservePosition);if(!preservePosition&&!this.recording){this.liveDrums.clear();this.notify();}}catch(e){this.nativeSession.error(e);}return;}
-    this.transportEpoch++;
-    const position = shared && !this.sharedPreparing ? await shared.pause() : null;
+  /** Continue a Play the machine accepted while this take receipt was closing. */
+  private continueAcceptedPlay(decision: TransportDecision): void {
+    if (this.sharedTransportActive()) void this.playShared(0, decision);
+    else void this.play(0, decision);
+  }
+
+  private async finishStop(
+    preservePosition: boolean,
+    shared?: SharedStudioTransport,
+    run: { wasPlaying: boolean; wasRecording: boolean; preparing: boolean; tick: number } = {
+      wasPlaying: this.playing,
+      wasRecording: this.recording,
+      preparing: false,
+      tick: this.playheadTick
+    }
+  ): Promise<void> {
+    if(this.nativeSession){try{this.nativeSession.stop(preservePosition);if(!preservePosition&&!run.wasRecording){this.liveDrums.clear();this.notify();}}catch(e){this.nativeSession.error(e);}return;}
+    const position = shared && !run.preparing ? await shared.pause() : null;
     const stopAt = position ? position.frame / shared!.output.context.sampleRate : this.nowAudioTime();
-    this.sharedPreparing = false;
     if (shared) {
       const confirmed=position??shared.position;
       this.captureSharedDrumPosition(confirmed);
@@ -1592,7 +1667,7 @@ export class SY1StudioEngine {
     this.stopDrumPreview();
     this.flushDrumCapture(this.nowAudioTime(), true);
     this.cancelTransportDrums();
-    if (!preservePosition || this.recording) this.liveDrums.clear();
+    if (!preservePosition || run.wasRecording) this.liveDrums.clear();
     else for (const sequence of this.liveDrums.values()) sequence.reset();
     this.pendingDrumCapture = []; this.recordedDrumHits.clear();
     this.patternOverdub.clear();
@@ -1605,8 +1680,7 @@ export class SY1StudioEngine {
     this.finishRecordingLoopBoundary(this.nowAudioTime());
     this.metronome.cancel();
     this.countInStart = this.countInEnd = null;
-    const wasPlaying = this.playing;
-    const wasRecording = this.recording;
+    const { wasPlaying, wasRecording } = run;
 
     if (this.schedulerTimer !== null) {
       clearInterval(this.schedulerTimer);
@@ -1614,7 +1688,7 @@ export class SY1StudioEngine {
     }
 
     const now = this.nowAudioTime();
-    const stopTick = wasPlaying ? Math.round(this.getCurrentTick(now)) : this.playheadTick;
+    const stopTick = wasPlaying ? run.tick : this.playheadTick;
 
     if (wasRecording) {
       this.closeLiveRecordedNotes(stopTick);
@@ -1625,11 +1699,8 @@ export class SY1StudioEngine {
         if (regions) previous.set(track.id, regions);
       }
       this.regions.registerTake(previous);
-      this.recording = false;
-      this.finalizingRecord = true;
     }
 
-    this.playing = false;
     this.sharedTransport = null;
     this.pendingLoopWrap = null;
     this.playheadTick = preservePosition ? stopTick : 0;
@@ -1639,7 +1710,7 @@ export class SY1StudioEngine {
     this.allNotesOff();
     if(shared){
       let retained=false;
-      if(position&&!wasRecording&&this.active&&!this.preparingRecord&&shared.output.context.state==="running"){
+      if(position&&!wasRecording&&this.active&&!run.preparing&&shared.output.context.state==="running"){
         try{retained=await shared.parkForReuse(this.playheadTick);}catch{}
       }
       if(retained&&this.active){
@@ -1653,7 +1724,15 @@ export class SY1StudioEngine {
     }
     if (wasRecording) {
       try { await this.stopLiveMixRecorder(stopAt); }
-      finally { this.finalizingRecord = false; this.notify(); }
+      finally {
+        // Close the take receipt. A Play the machine accepted while it was
+        // closing continues here, already unlocked inside that gesture.
+        const closed = this.transportState.settle(this.transportEpoch, "ready");
+        this.notify();
+        if (closed.actions.includes("prepare")) this.continueAcceptedPlay(closed);
+      }
+    } else {
+      this.transportState.settle(this.transportEpoch, "ready");
     }
   }
 
@@ -1717,6 +1796,11 @@ export class SY1StudioEngine {
    */
   stepScheduler(nowAudioTime: number): void {
     if(this.nativeSession || this.sharedTransport)return;
+    // Releasing the count-in opens capture; nothing is captured before it.
+    if (this.transportState.getState().phase === "countIn" &&
+        this.countInEnd !== null && nowAudioTime >= this.countInEnd) {
+      this.transportState.beginCapture();
+    }
     if (!this.playing) { this.stepDrumPreview(nowAudioTime); return; }
     // A direct patch change, panic or engine swap may invalidate the opt-in path.
     const invalid=[...this.finiteScoreTracks].filter(id=>{const t=this.getTrack(id);return !t?.isFiniteScoreArmed()||!t.canUseFiniteScore()||(this.recording&&t.armed);});
