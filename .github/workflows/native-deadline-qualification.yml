@@ -45,12 +45,12 @@ jobs:
         if: always()
         run: |
           {
+            echo "## studio probe (full Studio path)"
+            grep -E '^(PASS|FAIL|LATE)|misses|hash' "$RUNNER_TEMP/studio.log" | tail -8 || true
+            echo "## matrix (DSP engine only)"
+            grep -E 'misses' "$RUNNER_TEMP/matrix.log" | tail -4 || true
             echo "## control (no MOWJ DSP)"
-            grep -iE 'miss|peak|deadline' "$RUNNER_TEMP"/control.log 2>/dev/null | tail -6 || true
-            echo "## matrix"
-            grep -E 'misses' "$RUNNER_TEMP/matrix.log" || true
-            echo "## studio probe"
-            grep -E 'PASS|FAIL|miss|hash' "$RUNNER_TEMP/studio.log" | tail -10 || true
+            grep -iE 'miss|peak' "$RUNNER_TEMP"/control.log 2>/dev/null | tail -8 || true
           } | tee "$RUNNER_TEMP/summary.md"
       - uses: actions/upload-artifact@v4
         if: always()
