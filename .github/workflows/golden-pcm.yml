@@ -1,6 +1,7 @@
 name: Golden PCM fixtures
 # Renders one versioned performance through every worklet processor and its
-# pinned architecture checkpoint, with the portable classes in the same run.
+# pinned architecture checkpoint, with the portable classes and the drum engines
+# in the same run.
 # It is a software gate only: no browser, no device, no deployment.
 on:
   push:
@@ -10,7 +11,11 @@ on:
     paths:
       - 'diagnostics/golden-pcm/**'
       - 'scripts/golden-pcm.ts'
+      - 'scripts/golden-pcm-drums.ts'
+      - 'scripts/lib/offline-web-audio.ts'
       - 'src/engine/worklet/**'
+      - 'src/engine/drums.ts'
+      - 'src/engine/drum-models.ts'
       - '.github/workflows/golden-pcm.yml'
 permissions:
   contents: read
@@ -29,5 +34,7 @@ jobs:
       - run: npm ci
       - name: Worklet processors against the pinned checkpoint
         run: bun scripts/golden-pcm.ts
+      - name: Drum engines against the pinned checkpoint
+        run: bun scripts/golden-pcm-drums.ts
       - name: Portable classes against their pinned references
         run: bun scripts/audio-dsp-parity.ts

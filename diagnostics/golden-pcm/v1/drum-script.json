@@ -1,0 +1,73 @@
+{
+  "version": "drum-v1",
+  "description": "One scripted drum performance, rendered by every drum engine. Times are in frames so the same fixture applies at any sample rate. The engines have no worklet processor: the runner builds this scene into a deterministic node graph (scripts/lib/offline-web-audio.ts). A runner must not edit this file to pass: a mismatch is a DSP or contract change.",
+  "blocks": 360,
+  "framesPerBlock": 128,
+  "tolerance": 0,
+  "toleranceNote": "0 means bit-exact, which is the only fair budget for the same source rendered twice through the same model. The model is not a browser, so this run does not claim Chrome's samples.",
+  "engines": [
+    {"id": "analog-drum", "kitModel": "analog", "drumGlue": 0},
+    {"id": "glue-drum", "kitModel": "analog", "drumGlue": 1}
+  ],
+  "rates": [44100, 48000, 96000],
+  "patch": {
+    "kitModel": "analog",
+    "drumGlue": 0,
+    "kickTune": -4, "kickDecay": 1.2, "kickTone": 0.4, "kickLevel": 0.9, "kickPan": 0, "kickColor": 0, "kickDrive": 0.25, "kickSend": 0.2,
+    "snareTune": 2, "snareDecay": 1.4, "snareTone": 0.6, "snareLevel": 0.8, "snarePan": -0.3, "snareColor": -0.4, "snareDrive": 0.35, "snareSend": 0.6,
+    "clapTune": 0, "clapDecay": 1, "clapTone": 0.5, "clapLevel": 0.7, "clapPan": 0.4, "clapColor": 0.3, "clapDrive": 0, "clapSend": 0.8,
+    "chTune": 3, "chDecay": 0.9, "chTone": 0.7, "chLevel": 0.6, "chPan": 0.2, "chColor": 0.5, "chDrive": 0.2, "chSend": 0.4,
+    "ohTune": 3, "ohDecay": 1.6, "ohTone": 0.6, "ohLevel": 0.55, "ohPan": 0.2, "ohColor": 0, "ohDrive": 0, "ohSend": 0.5,
+    "tomTune": 5, "tomDecay": 1.1, "tomTone": 0.45, "tomLevel": 0.75, "tomPan": -0.6, "tomColor": -0.2, "tomDrive": 0.3, "tomSend": 0.5,
+    "rimTune": -2, "rimDecay": 0.8, "rimTone": 0.8, "rimLevel": 0.5, "rimPan": 0.6, "rimColor": 0.2, "rimDrive": 0, "rimSend": 0.7,
+    "bellTune": 0, "bellDecay": 1.8, "bellTone": 0.55, "bellLevel": 0.5, "bellPan": -0.2, "bellColor": 0.7, "bellDrive": 0.15, "bellSend": 0.9
+  },
+  "hits": [
+    {"block": 0, "atFrames": 0, "voice": "kick", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "snare", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "clap", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "ch", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "tom", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "rim", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "bell", "vel": 0.7},
+    {"block": 0, "atFrames": 0, "voice": "oh", "vel": 0.7},
+
+    {"block": 20, "atFrames": 0, "voice": "kick", "vel": 0.3},
+    {"block": 20, "atFrames": 0, "voice": "snare", "vel": 0.2},
+    {"block": 30, "atFrames": 64, "voice": "clap", "vel": 0.4},
+
+    {"block": 40, "atFrames": 0, "voice": "oh", "vel": 0.9},
+    {"block": 45, "atFrames": 32, "voice": "ch", "vel": 0.8},
+    {"block": 60, "atFrames": 0, "voice": "oh", "vel": 0.6},
+
+    {"block": 80, "atFrames": 64, "voice": "tom", "vel": 0.85},
+    {"block": 80, "atFrames": 64, "voice": "rim", "vel": 0.5},
+    {"block": 80, "atFrames": 64, "voice": "bell", "vel": 0.9},
+
+    {"block": 120, "atFrames": 0, "voice": "kick", "vel": 1},
+    {"block": 120, "atFrames": 0, "voice": "snare", "vel": 1},
+    {"block": 120, "atFrames": 0, "voice": "clap", "vel": 0.5},
+
+    {"block": 150, "atFrames": 16, "voice": "ch", "vel": 0.9},
+    {"block": 160, "atFrames": 96, "voice": "oh", "vel": 0.9},
+    {"block": 150, "atFrames": 32, "voice": "kick", "vel": 0.5},
+    {"block": 155, "atFrames": 0, "voice": "kick", "vel": 0.5},
+    {"block": 160, "atFrames": 0, "voice": "kick", "vel": 0.5},
+
+    {"block": 200, "atFrames": 32, "voice": "kick", "vel": 0.9},
+    {"block": 200, "atFrames": 32, "voice": "snare", "vel": 0.9},
+    {"block": 200, "atFrames": 32, "voice": "tom", "vel": 0.9},
+    {"block": 200, "atFrames": 32, "voice": "rim", "vel": 0.9},
+    {"block": 200, "atFrames": 32, "voice": "bell", "vel": 0.9},
+    {"block": 200, "atFrames": 32, "voice": "clap", "vel": 0.9},
+
+    {"block": 280, "atFrames": 0, "voice": "oh", "vel": 0.8},
+    {"block": 300, "atFrames": 0, "voice": "ch", "vel": 0.8},
+
+    {"block": 320, "atFrames": 0, "voice": "kick", "vel": 0.6},
+    {"block": 320, "atFrames": 0, "voice": "snare", "vel": 0.6},
+    {"block": 320, "atFrames": 0, "voice": "tom", "vel": 0.6},
+    {"block": 340, "atFrames": 0, "voice": "kick", "vel": 1},
+    {"block": 350, "atFrames": 0, "voice": "bell", "vel": 0.35}
+  ]
+}
