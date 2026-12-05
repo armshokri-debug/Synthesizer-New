@@ -186,27 +186,30 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Collect the verified iPad build of this commit
+      - name: Collect the verified iPad build of the frozen release
         env:
           GH_TOKEN: ${{ github.token }}
+          # The frozen release candidate. The preview publishes the artifact
+          # that run verified, not the generic desktop build and not a rebuild.
+          RELEASE: ad30daac7c2766c38298cfadee0f1648f4cd9535
         run: |
           set -euo pipefail
-          # The preview is the mowj-ipad-web artifact the iPad workflow
-          # verified for this commit, not the generic desktop build.
           id=""
           for _ in $(seq 1 40); do
             id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow mowj-ipad-pages.yml \
-              --commit "$GITHUB_SHA" --status completed --limit 1 --json databaseId,conclusion \
+              --commit "$RELEASE" --status completed --limit 1 --json databaseId,conclusion \
               --jq '.[0] | select(.conclusion=="success") | .databaseId')
             test -n "$id" && break
             sleep 15
           done
-          test -n "$id" || { echo "mowj-ipad-pages.yml has no successful run for $GITHUB_SHA" >&2; exit 1; }
+          test -n "$id" || { echo "mowj-ipad-pages.yml has no successful run for $RELEASE" >&2; exit 1; }
           gh run download "$id" --repo "$GITHUB_REPOSITORY" --name mowj-ipad-web --dir site
-      - name: The site is the verified iPad build of this exact commit
+      - name: The site is the verified iPad build of that release
+        env:
+          RELEASE: ad30daac7c2766c38298cfadee0f1648f4cd9535
         run: |
           set -euo pipefail
-          test "$(cat site/source-commit.txt)" = "$GITHUB_SHA"
+          test "$(cat site/source-commit.txt)" = "$RELEASE"
           test -s site/index.html
           test -s site/sw.js
           test -s site/manifest.webmanifest
