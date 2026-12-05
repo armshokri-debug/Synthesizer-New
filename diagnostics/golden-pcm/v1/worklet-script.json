@@ -5,7 +5,7 @@
   "framesPerBlock": 128,
   "tolerance": 0,
   "toleranceNote": "0 means bit-exact, which is the only fair budget for the same implementation rendered twice. A runner that compares across languages must take its tolerance from the language pair, not from this file.",
-  "engines": ["analog", "sy1", "fm", "vector"],
+  "engines": ["analog", "sy1", "fm", "vector", "strings"],
   "rates": [44100, 48000, 96000],
   "script": [
     {
