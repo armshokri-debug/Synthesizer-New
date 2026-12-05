@@ -3,8 +3,11 @@ name: WebKit startup stage profile
 # stage marks, so the launch stages are attributed from a real run instead of
 # from the laboratory samples quoted in the documents. No deployment.
 on:
-  push:
-    branches: [dev/mowj-transport-state]
+  # Kept for a bench that renders Web Audio under WebKit (macOS or iOS). The
+  # Linux port in the hosted runner reaches a trusted Play tap but never its
+  # first PCM, with or without a virtual audio device, so re-running it on each
+  # push would repeat a known environment limit instead of measuring anything.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
