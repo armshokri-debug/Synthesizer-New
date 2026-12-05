@@ -266,9 +266,9 @@ export class SY1StudioEngine {
   private sharedDrumTake: SharedDrumTake | null = null;
   private sharedDrumBatch = false;
 
-  private captureSharedDrumPosition(position: SharedDrumPosition): void {
+  private captureSharedDrumPosition(position: SharedDrumPosition, capture = this.recording): void {
     const take=this.sharedDrumTake;
-    if(!take||!this.recording)return;
+    if(!take||!capture)return;
     let changed=false;
     this.sharedDrumBatch=true;
     try {
@@ -1664,7 +1664,7 @@ export class SY1StudioEngine {
     const stopAt = position ? position.frame / shared!.output.context.sampleRate : this.nowAudioTime();
     if (shared) {
       const confirmed=position??shared.position;
-      this.captureSharedDrumPosition(confirmed);
+      this.captureSharedDrumPosition(confirmed,run.wasRecording);
       this.playheadTick = Math.round(confirmed.beat * STUDIO_PPQ);
     }
     this.sharedDrumTake=null;
@@ -1692,8 +1692,9 @@ export class SY1StudioEngine {
       this.schedulerTimer = null;
     }
 
-    const now = this.nowAudioTime();
-    const stopTick = wasPlaying ? run.tick : this.playheadTick;
+    // The shared renderer acknowledges the actual pause boundary after the
+    // initial command. A cached UI tick can precede already captured notes.
+    const stopTick = shared ? this.playheadTick : (wasPlaying ? run.tick : this.playheadTick);
 
     if (wasRecording) {
       this.closeLiveRecordedNotes(stopTick);

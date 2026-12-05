@@ -96,7 +96,7 @@ try {
       const notes = engine.exportProject().tracks[0].events.filter(e => e.midi === 72);
       check(notes.length === 2 && notes[0].type === 'noteOn' && notes[1].type === 'noteOff' &&
         notes[0].tick > 0 && notes[1].tick > notes[0].tick, 'recorded note pair');
-      check(!snapshot().playing && !snapshot().recording && snapshot().currentTick >= notes[1].tick, 'Pause');
+      check(!snapshot().playing && !snapshot().recording && snapshot().currentTick >= notes[1].tick, 'Pause '+JSON.stringify({snapshot:snapshot(),notes}));
       const pausedTick = snapshot().currentTick;
       await engine.stop();
       engine.setRecordingSettings({ countIn: true, mode: 'overdub' });
