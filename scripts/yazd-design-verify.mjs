@@ -1,3 +1,6 @@
+// The approved three-view city design: Main shows the artwork alone, Edit Sound
+// shows the sound controls, Edit MIDI shows the MIDI editor, and the three views
+// are mutually exclusive. Real screenshots of every view on desktop and iPad.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
@@ -13,35 +16,71 @@ try{
  await cdp.send("Emulation.setDeviceMetricsOverride",{width:1440,height:850,deviceScaleFactor:1,mobile:false});
  await cdp.send("Page.navigate",{url:process.env.SY1_URL||"http://127.0.0.1:4178/"});
  for(let i=0;i<150;i++){if(await cdp.evaluate("!!window.SY1_STUDIO"))break;await sleep(50);}
- await cdp.evaluate(`(async()=>{await SY1_STUDIO.ready;SY1_STUDIO.open();const e=SY1_STUDIO.engine;e.setTrackMachine(e.getFocusedTrack().id,"sy1");document.querySelector("#st-tab-instrument").click();})()`);
+ await cdp.evaluate(`(async()=>{await SY1_STUDIO.ready;SY1_STUDIO.open();const e=SY1_STUDIO.engine;e.setTrackMachine(e.getFocusedTrack().id,"yazd");document.querySelector("#st-tab-instrument").click();})()`);
  await sleep(100);
  const geometry=()=>cdp.evaluate(`(()=>{const r=s=>{const x=document.querySelector(s).getBoundingClientRect();return {w:x.width,h:x.height,y:x.y}};return {shell:r(".sy1-shell"),keys:r(".kb-main"),bar:r(".kb-bar"),key:r(".kb .key:not(.black)")};})()`);
  const baseline=await geometry();
  await cdp.evaluate('document.querySelector("#st-inst-back-btn").click()');
- await cdp.evaluate('SY1_STUDIO.engine.setTrackMachine(SY1_STUDIO.engine.getFocusedTrack().id,"yazd");document.querySelector("#st-tab-instrument").click()');
+ await cdp.evaluate('SY1_STUDIO.engine.setTrackMachine(SY1_STUDIO.engine.getFocusedTrack().id,"sy1");document.querySelector("#st-tab-instrument").click()');
  await sleep(100);
  const revised=await geometry();
  assert.equal(revised.keys.h,baseline.keys.h,"keyboard height must be shared");
  assert.equal(revised.shell.w,baseline.shell.w,"chassis width must be shared");
  assert(Math.abs(revised.keys.w-baseline.keys.w)<=30,"original skin padding only");
  console.log("YAZD shared geometry",JSON.stringify({baseline,revised}));
- const inspect=()=>cdp.evaluate(`(()=>{const p=document.querySelector("#sy1-panel .synth-panel"),s=p.querySelector(".synth-sections");return {machine:p.dataset.machine,sections:s.children.length,keys:[...p.querySelectorAll(".st-inst-knob")].map(k=>k.dataset.stParam),scroll:s.scrollHeight-s.clientHeight,overflow:s.scrollWidth-s.clientWidth,visible:[...s.children].filter(el=>el.getClientRects().length).length,identity:!!p.querySelector(".yazd-identity"),style:getComputedStyle(p,"::before").backgroundImage,keyboard:document.querySelector(".kb-area").getBoundingClientRect().height};})()`);
- const initial=await inspect();
- assert.equal(initial.machine,"yazd");assert.equal(initial.sections,9);assert.equal(initial.visible,9);assert.equal(initial.keys.length,35);assert(initial.identity);assert(initial.style.includes("url("));assert(initial.overflow<=2);assert(initial.scroll<=8,JSON.stringify(initial));assert(initial.keyboard>100);
+ await cdp.evaluate('SY1_STUDIO.engine.setTrackMachine(SY1_STUDIO.engine.getFocusedTrack().id,"yazd");');
+ await sleep(100);
+ const state=()=>cdp.evaluate(`(()=>{const p=document.querySelector("#sy1-panel .synth-panel"),seen=el=>!!el&&el.getClientRects().length>0;
+  const s=p.querySelector(".synth-sections"),t=p.querySelector(".synth-tabs"),art=getComputedStyle(p,"::before");
+  return {machine:p.dataset.machine,view:p.dataset.tehranView||"",sections:s.children.length,visible:[...s.children].filter(seen).length,
+   tabs:seen(t),knobs:[...p.querySelectorAll(".st-inst-knob")].length,knobsVisible:[...p.querySelectorAll(".st-inst-knob")].filter(seen).length,
+   art:art.backgroundImage,artShown:art.display!=="none",midi:seen(p.querySelector(".tehran-midi")),pianoRoll:!!p.querySelector("#st-piano-roll"),
+   identity:!!p.querySelector(".yazd-identity"),actions:!!p.querySelector("[data-tehran-action=sound]")&&!!p.querySelector("[data-tehran-action=midi]"),
+   keyboard:document.querySelector(".kb-area").getBoundingClientRect().height};})()`);
+ const main=await state();
+ assert.equal(main.machine,"yazd");
+ assert.equal(main.view,"main");
+ assert.equal(main.sections,9);
+ assert.equal(main.visible,0,"Main shows the city artwork alone");
+ assert.equal(main.knobsVisible,0,"no parameter cards over the artwork");
+ assert.equal(main.tabs,false,"no sound-editing tabs over the artwork");
+ assert.equal(main.midi,false,"no MIDI editor over the artwork");
+ assert.equal(main.artShown,true);
+ assert(main.art.includes("url("));
+ assert(main.identity);
+ assert(main.actions);
+ assert(main.keyboard>100);
  mkdirSync("design-preview",{recursive:true});
  const snap=async name=>{const shot=await cdp.send("Page.captureScreenshot",{format:"png"});writeFileSync("design-preview/"+name+".png",Buffer.from(shot.data,"base64"));};
- await snap("Yazd-desktop");
- const checkGlass=await cdp.evaluate(`(()=>{const card=document.querySelector(".synth-sec"),k=document.querySelector(".synth-panel[data-machine=yazd] .synth-scope");return {background:getComputedStyle(card).backgroundImage,scope:k instanceof HTMLCanvasElement};})()`);
- assert(checkGlass.background.includes("rgba"));assert(checkGlass.scope);
- await cdp.send("Emulation.setDeviceMetricsOverride",{width:1440,height:775,deviceScaleFactor:1,mobile:false});await sleep(100);
- const laptop=await inspect();assert(laptop.overflow<=2);assert(laptop.scroll<=8,JSON.stringify({scroll:laptop.scroll,visible:laptop.visible}));
- const clipped=await cdp.evaluate(`(()=>{const s=document.querySelector(".synth-sections"),r=s.getBoundingClientRect();return [...s.querySelectorAll(".sk-val")].filter(k=>k.getBoundingClientRect().bottom>r.bottom+8).length;})()`);assert.equal(clipped,0,"no clipped parameter values on laptop");await snap("Yazd-laptop");
- await cdp.send("Emulation.setDeviceMetricsOverride",{width:1440,height:850,deviceScaleFactor:1,mobile:false});await sleep(50);
- await cdp.evaluate('document.querySelector("[data-st-page=osc]").click()');await snap("Yazd-osc");
- for(const page of ["osc","filter","motion","space","all"]){await cdp.evaluate(`document.querySelector('[data-st-page=${page}]').click()`);const state=await inspect();assert.deepEqual(state.keys,initial.keys);assert(state.visible>0);}
- await cdp.send("Emulation.setDeviceMetricsOverride",{width:1024,height:768,deviceScaleFactor:1,mobile:false});
- await sleep(100);const tablet=await inspect();assert(tablet.overflow<=2);await snap("Yazd-tablet");
- await cdp.evaluate('document.querySelector("#st-inst-back-btn").click()');
- assert(await cdp.evaluate('!document.getElementById("sy1-studio").hidden'));
- console.log("PASS: Yazd design retains all nine sections and controls, desktop fit, page tabs, tablet width and Studio return",JSON.stringify({desktop:initial,tablet}));
+ const views=async label=>{
+  await snap("Yazd-"+label+"-main");
+  await cdp.evaluate('document.querySelector("[data-tehran-action=sound]").click()');await sleep(120);
+  const sound=await state();
+  assert.equal(sound.view,"sound");
+  assert.equal(sound.visible,9,"Edit Sound shows every sound control");
+  assert(sound.knobsVisible>0);
+  assert.equal(sound.tabs,true);
+  assert.equal(sound.artShown,false,"Edit Sound hides the city artwork");
+  assert.equal(sound.midi,false);
+  await snap("Yazd-"+label+"-sound");
+  await cdp.evaluate('document.querySelector("[data-tehran-action=midi]").click()');await sleep(120);
+  const midi=await state();
+  assert.equal(midi.view,"midi");
+  assert.equal(midi.visible,0,"Edit MIDI shows no sound controls");
+  assert.equal(midi.tabs,false);
+  assert.equal(midi.artShown,false,"Edit MIDI hides the city artwork");
+  assert(midi.midi,"Edit MIDI shows the MIDI editor");
+  assert(midi.pianoRoll);
+  await snap("Yazd-"+label+"-midi");
+  await cdp.evaluate('document.querySelector("[data-tehran-action=midi]").click()');await sleep(120);
+  assert.equal((await state()).view,"main");
+  return {sound,midi};
+ };
+ const desktop=await views("desktop");
+ await cdp.send("Emulation.setDeviceMetricsOverride",{width:1024,height:768,deviceScaleFactor:1,mobile:true});await sleep(150);
+ const ipad=await views("ipad");
+ const tablet=await state();
+ assert(tablet.visible===0&&tablet.artShown);
+ assert.equal(tablet.sections,9);
+ console.log("PASS: Yazd three-view design on desktop and iPad",JSON.stringify({desktop,ipad}));
 }finally{cdp?.close();chrome.kill();chrome.once("exit",()=>{try{rmSync(profile,{recursive:true,force:true});}catch{}});}

@@ -74,6 +74,17 @@ try {
   assert.equal(view.tick, baseline.tick);
   assert.deepEqual(view.regions, baseline.regions);
 
+  // Main shows the city artwork alone, so the original controls are reached
+  // through Edit Sound before any faceplate knob is exercised.
+  await cdp.evaluate(`(() => {
+    const button = document.querySelector("#sy1-panel [data-tehran-action=sound]");
+    if (!button) throw new Error("Edit Sound must be available from Main");
+    button.click();
+  })()`);
+  await sleep(120);
+  const soundsShown = await cdp.evaluate(`[...document.querySelectorAll("#sy1-panel .sk")].filter(k => k.getClientRects().length).length`);
+  assert(soundsShown > 0, "Edit Sound must show the original instrument controls");
+
   // Exercise a real faceplate control via its existing keyboard interaction.
   const editResult = await cdp.evaluate(`(() => {
     const e = SY1_STUDIO.engine;
