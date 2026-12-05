@@ -41,12 +41,20 @@ jobs:
           taskset -c 2 "$RUNNER_TEMP/studio-probe" 10 --require-deadlines --block 32 \
             | tee "$RUNNER_TEMP/studio.log"
           echo "studio exit=${PIPESTATUS[0]}"
+      - name: Sustained callback budget, one minute at 48 kHz and 32 frames
+        run: |
+          set -uo pipefail
+          taskset -c 2 "$RUNNER_TEMP/studio-probe" 60 --require-deadlines --block 32 \
+            | tee "$RUNNER_TEMP/sustained.log"
+          echo "sustained exit=${PIPESTATUS[0]}"
       - name: Summarise misses against the control
         if: always()
         run: |
           {
             echo "## studio probe (full Studio path)"
             grep -E '^(PASS|FAIL|LATE)|misses|hash' "$RUNNER_TEMP/studio.log" | tail -8 || true
+            echo "## sustained probe (one minute)"
+            grep -E '^(PASS|FAIL|LATE)|misses|hash' "$RUNNER_TEMP/sustained.log" | tail -8 || true
             echo "## matrix (DSP engine only)"
             grep -E 'misses' "$RUNNER_TEMP/matrix.log" | tail -4 || true
             echo "## control (no MOWJ DSP)"
