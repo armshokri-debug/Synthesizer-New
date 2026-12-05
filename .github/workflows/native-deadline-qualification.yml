@@ -1,0 +1,60 @@
+name: Native deadline qualification
+# Re-measures the callback deadline matrix of the C++ core on an independent
+# runner, against a fixed-arithmetic control with no MOWJ DSP. It does not
+# qualify a physical device: the docs' criteria still apply to both benches.
+on:
+  push:
+    branches: [dev/mowj-transport-state]
+permissions:
+  contents: read
+jobs:
+  deadline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the matrix and its arithmetic control
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread \
+            native/rebuild/tests/deadline_probe.cpp -o "$RUNNER_TEMP/deadline"
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread \
+            native/rebuild/tests/deadline_clock_control.cpp -o "$RUNNER_TEMP/control"
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread \
+            native/web/studio_abi.cpp native/web/studio_deadline_probe.cpp -o "$RUNNER_TEMP/studio-probe"
+      - name: Fixed-arithmetic control, no MOWJ DSP
+        run: |
+          set -uo pipefail
+          echo "affinity: $(taskset -pc $$)"
+          for core in 1 2 3; do
+            echo "--- control on core $core"
+            taskset -c "$core" "$RUNNER_TEMP/control" || echo "control exit=$?"
+          done
+      - name: Every DSP configuration on a pinned core
+        run: |
+          set -uo pipefail
+          taskset -c 2 "$RUNNER_TEMP/deadline" | tee "$RUNNER_TEMP/matrix.log"
+          echo "matrix exit=${PIPESTATUS[0]}"
+      - name: Eight-engine callback budget with PCM hashes
+        run: |
+          set -uo pipefail
+          taskset -c 2 "$RUNNER_TEMP/studio-probe" 10 --require-deadlines --block 32 \
+            | tee "$RUNNER_TEMP/studio.log"
+          echo "studio exit=${PIPESTATUS[0]}"
+      - name: Summarise misses against the control
+        if: always()
+        run: |
+          {
+            echo "## control (no MOWJ DSP)"
+            grep -iE 'miss|peak|deadline' "$RUNNER_TEMP"/control.log 2>/dev/null | tail -6 || true
+            echo "## matrix"
+            grep -E 'misses' "$RUNNER_TEMP/matrix.log" || true
+            echo "## studio probe"
+            grep -E 'PASS|FAIL|miss|hash' "$RUNNER_TEMP/studio.log" | tail -10 || true
+          } | tee "$RUNNER_TEMP/summary.md"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-deadline-qualification
+          path: ${{ runner.temp }}/summary.md
+          if-no-files-found: warn

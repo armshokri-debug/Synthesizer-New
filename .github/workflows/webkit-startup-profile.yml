@@ -25,6 +25,18 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Start a virtual audio device for the browser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1 -n \
+            --load="module-native-protocol-unix socket=/tmp/pulse-native auth-anonymous=1" \
+            --load="module-null-sink sink_name=mowj-out rate=48000 channels=2" \
+            --load="module-always-sink" || true
+          pactl set-default-sink mowj-out
+          pactl info | head -4
+          echo "PULSE_SERVER=unix:/tmp/pulse-native" >> "$GITHUB_ENV"
+          echo "SDL_AUDIODRIVER=pulseaudio" >> "$GITHUB_ENV"
       - name: Cold and warm startup marks under WebKit
         env:
           PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
