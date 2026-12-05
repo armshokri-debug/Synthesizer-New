@@ -131,8 +131,12 @@ try {
   assert.deepEqual(empty, [], 'Every city machine must render its sections ' + JSON.stringify(evidence));
   const hidden = evidence.report.filter(entry => entry.opened.rendered <= 0);
   assert.deepEqual(hidden, [], 'Every rendered section must keep a box on the instrument page ' + JSON.stringify(evidence));
-  const inert = evidence.report.filter(entry => !entry.keyEdit);
+  // A drum machine opened on its sequencer page shows steps rather than
+  // faceplate keys, so the edit rule applies to every faceplate that has a
+  // visible key, and at least one must prove the path end to end.
+  const inert = evidence.report.filter(entry => entry.visibleKeys > 0 && !entry.keyEdit);
   assert.deepEqual(inert, [], 'A visible faceplate key must edit the focused track ' + JSON.stringify(evidence.report));
+  assert.ok(evidence.report.some(entry => entry.keyEdit), 'At least one faceplate key must edit the focused track');
   assert.equal(evidence.afterBack.hostStudioInstrument, null, 'Returning must release the Studio host ' + JSON.stringify(evidence.afterBack));
   assert.ok(evidence.afterBack.hostHidden, 'Returning must hide the standalone faceplate ' + JSON.stringify(evidence.afterBack));
   assert.deepEqual(evidence.errors, [], 'No page errors');

@@ -37,7 +37,7 @@ jobs:
           curl -fsS http://127.0.0.1:4178/ >/dev/null
           status=0
           MOWJ_STARTUP_PROFILE=1 BROWSER=webkit \
-            node scripts/gemini-engine-parity.mjs > "$RUNNER_TEMP/webkit.log" 2>&1 || status=$?
+            node scripts/gemini-engine-parity.mjs http://127.0.0.1:4178/ > "$RUNNER_TEMP/webkit.log" 2>&1 || status=$?
           echo "profile exit=$status"
           { grep -E '^GEMINI_(PARITY|OVERLAPPING_RESTART)' "$RUNNER_TEMP/webkit.log" || true; } | head -3
           { tail -20 "$RUNNER_TEMP/webkit.log" || true; }
