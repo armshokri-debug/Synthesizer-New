@@ -87,12 +87,17 @@ jobs:
           cmp "$RUNNER_TEMP/live-root.html" "$RUNNER_TEMP/pages/index.html" || { echo 'Live root differs from saved deployment; refusing to overwrite it.'; exit 1; }
           # The stable release and its service worker are never replaced: the
           # experimental candidate goes to its own versioned path, and the root
-          # service worker must still be the checked-in one.
+          # service worker must stay the archived one, byte for byte.
           test ! -e "$RUNNER_TEMP/pages/$path"
           test -s "$RUNNER_TEMP/pages/sw.js"
-          cmp "$RUNNER_TEMP/pages/sw.js" public/sw.js || { echo 'Stable service worker differs from the checked-in one; refusing to publish.'; exit 1; }
+          before=$(sha256sum "$RUNNER_TEMP/pages/sw.js" | cut -d' ' -f1)
           mkdir -p "$RUNNER_TEMP/pages/ipad-experimental"
           mv dist "$RUNNER_TEMP/pages/$path"
+          after=$(sha256sum "$RUNNER_TEMP/pages/sw.js" | cut -d' ' -f1)
+          test "$before" = "$after"
+          # The preview has its own service worker under its own scope, so the
+          # root one never serves it and needs no change.
+          test -s "$RUNNER_TEMP/pages/$path/sw.js"
           url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/$path/?studio=1"
           printf '%s\n' "$url" | tee "$RUNNER_TEMP/preview-url.txt"
           echo "Experimental iPad preview: $url" >> "$GITHUB_STEP_SUMMARY"
