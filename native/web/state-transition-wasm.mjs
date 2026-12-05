@@ -20,9 +20,8 @@ const project = JSON.parse(readFileSync(process.argv[3] ?? 'studio-payload.json'
 const BLOCK = 128;
 const FRAMES = 65536;
 const BPM = 120;
-// A swapped-in note two beats in: one second at 120 bpm, so 48000 frames at
-// 48 kHz. The comparison window starts there and the scene ends 0.36 s later.
-const WINDOW = 48000;
+// A swapped-in note two beats in: one second at 120 bpm, so `rate` frames. The
+// comparison window starts there and the scene ends 0.36 s later.
 const PLAYED_PART = project.tracks[0].events;
 
 /** Sum of squares over both channels, so a silent window is measurable. */
@@ -103,10 +102,11 @@ for (const rate of [44100, 48000]) {
   const swapped = run(rate, true);
   const plain = run(rate, false);
   assert(swapped.accepted, 'the renderer refused a part replacement ahead of its position');
-  const tail = energy(swapped.left, swapped.right, WINDOW, FRAMES);
-  const other = energy(plain.left, plain.right, WINDOW, FRAMES);
+  const window = rate;
+  const tail = energy(swapped.left, swapped.right, window, FRAMES);
+  const other = energy(plain.left, plain.right, window, FRAMES);
   let difference = 0;
-  for (let i = WINDOW; i < FRAMES; i++) {
+  for (let i = window; i < FRAMES; i++) {
     difference = Math.max(
       difference,
       Math.abs(swapped.left[i] - plain.left[i]),
