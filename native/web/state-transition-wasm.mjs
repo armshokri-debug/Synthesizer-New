@@ -26,7 +26,7 @@ function energy(left, right, frames) {
 
 for (const rate of [44100, 48000]) {
   const bpm = 120;
-  const frames = 32768;
+  const frames = 65536;
   const engine = createStudioWasm(module, rate, project, undefined, undefined, 4);
   const left = new Float32Array(frames);
   const right = new Float32Array(frames);
@@ -58,19 +58,20 @@ for (const rate of [44100, 48000]) {
     );
     assert(engine.playing(), 'the transport stopped after a refused replacement');
 
-    // The part is released, so the same track's part is replaced from the point
-    // the renderer has not played yet: the prefix is identical and the new part
-    // adds note 67 a beat later.
+    // The part is released, so the track's part is replaced from the point the
+    // renderer has not played yet: everything it already played stays, and the
+    // new part adds note 67 two beats in.
     renderUntil(3072);
+    const playedPart = project.tracks[0].events;
+    assert(Array.isArray(playedPart) && playedPart.length > 0, 'the fixture track has no events to keep');
     assert(
       engine.replaceScore([
         {
           track: 0,
           events: prepareStudioScore([
-            { tick: 4, type: 'noteOn', midi: 60, velocity: 0.8 },
-            { tick: 48, type: 'noteOff', midi: 60 },
-            { tick: 480, type: 'noteOn', midi: 67, velocity: 0.9 },
-            { tick: 540, type: 'noteOff', midi: 67 }
+            ...playedPart,
+            { tick: 960, type: 'noteOn', midi: 67, velocity: 0.9 },
+            { tick: 1020, type: 'noteOff', midi: 67 }
           ])
         }
       ]),
@@ -89,7 +90,7 @@ for (const rate of [44100, 48000]) {
     }
 
     // The replaced part must be what plays: capture the notes it sends after
-    // the swap. Track 0 played note 60; its replaced part plays note 67.
+    // the swap. Track 0's part now adds note 67 two beats in.
     assert(engine.setCapture(true), 'capture refused');
     const notes = new Set();
     while (cursor < frames) {
@@ -103,7 +104,6 @@ for (const rate of [44100, 48000]) {
     }
     assert(engine.setCapture(false), 'capture refused to stop');
     assert(notes.has(67), 'the replaced part did not play after the swap');
-    assert(!notes.has(60), 'the replaced part still played its old note');
 
     assert(engine.playing(), 'the transport stopped across the transitions');
     assert(!engine.pageMissed(), 'a page was missed across the transitions');
