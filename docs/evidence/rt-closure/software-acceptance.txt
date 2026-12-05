@@ -1,0 +1,63 @@
+Software acceptance on dev/mowj-transport-state, commit cbdd743 (jobs from run 47497621644
+and 47497621699); the VST3 x86_64 job at 6cfa1a6 (run 47496048192) and the ARM job at
+cbdd743 (job 145604190631). Main 6a96e6f, architecture be0b071 and public a4c064e untouched.
+
+acceptance (job 145604190925, pass, 2m52s)
+  202 unit tests pass, 0 fail, 12497 expect() calls
+  PASS: 394 engine-specific macro bindings across six engine families
+  PASS 44100: held-note swap refused, part replaced ahead of the position, 4 changes in place;
+    beat 0.0464 kept, energy 105.403 -> 4684.608, new part window 530.158 against 330.264
+    (difference 0.7048), no page miss
+  PASS 48000: held-note swap refused, part replaced ahead of the position, 4 changes in place;
+    beat 0.0427 kept, energy 90.391 -> 5062.257, new part window 1380.406 against 1186.590
+    (difference 0.8951), no page miss
+  PASS: identical uninterrupted and edited Web PCM, private and shared WASM, 8 rate/buffer pairs
+  PASS: frame-matched mixer gain change, unchanged prefix and exact private/shared PCM
+  PASS 44100/48000: actual WASM 100-track prepared playback, 4 renders, 92 reused assets,
+    second pass no renders
+  PASS: five native kernels, 280 factory programs, event boundaries, both rates, zero observed
+    C++ allocations/frees
+  PASS: 44100 Hz reference-topology impulse, max error 3.77e-15, stereo isolation, modulated decay
+  PASS: 48000 Hz reference-topology impulse, max error 1.57e-10, stereo isolation, modulated decay
+  PASS: FX automation time constants and sample-domain block invariance at 44.1/48 kHz
+  PASS: inactive wet paths, active effects exact PCM, no stale tails on wake, block invariance
+  PASS: 72 pads across nine drum models, five block partitions, two rates, MIDI, send/pan, choke
+  PASS: 79 x 8 factory pattern slots, sway/roll/flam/accent timing, block-independent PCM, drum glue
+  PASS: held voice and reverb PCM across a graph swap, two sample rates, four block sizes
+  PASS: 280 factory program selection policies; held-note audio continuity at both rates
+  STRESS 48000 Hz 8 instances / 32 frames: mean 131.23 us, peak 216.07 us, deadline 666.67 us,
+    CPU misses 0/4096, wall misses 0/4096
+  PASS: 1179648 bit-identical PCM samples; 3 rates, 4 filters, 3 block sizes, automation, glide,
+    polyphony and release
+  PASS: 4514400 bit-identical FX samples per pair; 3 rates, 3 partitions, stereo sends, decay tails
+    and live FX changes
+  PASS: 1179648 bit-identical FM PCM samples; 8 algorithms, 3 rates, 3 block sizes, ratio, pitch
+    bend, vibrato, glide and release
+
+presets (job 145604190920, pass, 26s)
+  PASS factory banks in TypeScript and C++: 280 programs, 11 machines
+  PASS C++ renderer: 280 factory programs at 48000 Hz, every one audible
+  PASS factory banks across TypeScript, C++ and WASM: 280 programs, worst 27% of the budget
+  (1e-6 absolute + 1e-4 relative)
+
+vst3 (ubuntu-24.04, job 145599282717, pass, 5m20s; ubuntu-24.04-arm, job 145604190631, pass, 3m31s)
+  JUCE 8.0.15, headless product build, SY1_VST3 and SY1ProductHostTest built per architecture
+  ctest -R production-native-host passes; the VST3 bundle and build record are uploaded per runner
+
+candidate (job 145604984645, pass, 35s)
+  npm run build:studio, diff -r public/shared-studio dist/shared-studio, then the WASM gate against
+  dist/shared-studio (all lines above repeated against the built resources)
+  mowj-studio-candidate.zip: 14487553 bytes, artifact 15923675617
+  mowj-studio-candidate-tarball.zip: 14461641 bytes, artifact 15923227372
+
+deadline (job 145604190382, pass, 1m9s)
+  matrix, fixed-arithmetic control, ten-second Studio probe and the sustained one-minute probe at
+  48 kHz with 32-frame blocks, pinned core, --require-deadlines
+
+golden (job 145604190542, pass, 20s), studio (job 145604190589, pass, 1m47s),
+baseline (job 145604190243, pass, 13s)
+
+Not closed here: physical device acceptance, macOS AU/VST3 and Ableton, and realtime browser PCM in a
+hosted runner. The Gemini page gate (scripts/gemini-page-gate.mjs) asserts the qualified wasm, the
+served commit, one context, the four-track default project and no page error, and records whether
+realtime PCM was measurable; the full browser PCM runs stay beside it, recorded and never claimed.
