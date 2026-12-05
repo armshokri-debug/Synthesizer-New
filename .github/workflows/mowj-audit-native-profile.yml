@@ -1,0 +1,51 @@
+name: Exact MOWJ Native runner measurements
+on:
+  push:
+    branches: [audit/mowj-exact-checkpoint-cfc5416]
+permissions:
+  contents: read
+jobs:
+  profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check out the exact checkpoint from its verified bundle
+        run: |
+          set -euo pipefail
+          base64 -d .github/mowj-cfc5416.bundle.b64 > "$RUNNER_TEMP/exact.bundle"
+          git bundle verify "$RUNNER_TEMP/exact.bundle"
+          git fetch "$RUNNER_TEMP/exact.bundle" refs/heads/dev/mowj-rt-closure
+          test "$(git rev-parse FETCH_HEAD)" = "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
+          git checkout --detach "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
+      - name: Measure fixed control and scoped DSP on separate processes
+        run: |
+          set -euo pipefail
+          mkdir results
+          git rev-parse HEAD > results/revision.txt
+          uname -a > results/host.txt
+          c++ --version >> results/host.txt
+          c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/product_sustain_stress.cpp -o "$RUNNER_TEMP/stress"
+          c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/deadline_clock_control.cpp -o "$RUNNER_TEMP/control"
+          if command -v taskset >/dev/null; then
+            cpu=$(taskset -pc $$ | sed 's/.*: //; s/[-,].*//')
+            run=(taskset -c "$cpu")
+            taskset -pc $$ >> results/host.txt
+          else
+            run=()
+          fi
+          "${run[@]}" "$RUNNER_TEMP/control" | tee results/control-before.txt
+          "${run[@]}" "$RUNNER_TEMP/stress" --matrix | tee results/uninstrumented.txt
+          "${run[@]}" "$RUNNER_TEMP/stress" --profile | tee results/profile.txt
+          "${run[@]}" "$RUNNER_TEMP/control" | tee results/control-after.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mowj-native-profile-${{ matrix.host }}
+          path: results
