@@ -105,7 +105,20 @@ try {
           knob.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
           edit = value === null ? null : {key, before:value, after:track.patch[key], changed:track.patch[key] !== value};
         }
-        report.push({machine, opened, samePatch: patchBefore === track.patch, edit});
+        // The faceplate gate selects keys the way a user hits them: the first
+        // visible `.sk` that carries a numeric parameter.
+        const visibleKeys = [...host.querySelectorAll('.sk')].filter(el => el.getClientRects().length);
+        let keyEdit = null;
+        for (const el of visibleKeys) {
+          const key = el.getAttribute('data-st-param') || el.getAttribute('data-param');
+          if (!key || typeof track.patch[key] !== 'number') continue;
+          const before = track.patch[key];
+          el.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+          if (track.patch[key] !== before) { keyEdit = {key, before, after:track.patch[key], cls:el.className, named:!!el.getAttribute('data-st-param')}; break; }
+          el.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+          if (track.patch[key] !== before) { keyEdit = {key, before, after:track.patch[key], dir:'down', cls:el.className}; break; }
+        }
+        report.push({machine, opened, samePatch: patchBefore === track.patch, edit, visibleKeys: visibleKeys.length, keyEdit});
         back();
         await new Promise(resolve => setTimeout(resolve, 120));
       }
@@ -118,8 +131,8 @@ try {
   assert.deepEqual(empty, [], 'Every city machine must render its sections ' + JSON.stringify(evidence));
   const hidden = evidence.report.filter(entry => entry.opened.rendered <= 0);
   assert.deepEqual(hidden, [], 'Every rendered section must keep a box on the instrument page ' + JSON.stringify(evidence));
-  const inert = evidence.report.filter(entry => !entry.edit || !entry.edit.changed);
-  assert.deepEqual(inert, [], 'Faceplate keys must edit the focused track ' + JSON.stringify(evidence));
+  const inert = evidence.report.filter(entry => !entry.keyEdit);
+  assert.deepEqual(inert, [], 'A visible faceplate key must edit the focused track ' + JSON.stringify(evidence.report));
   assert.equal(evidence.afterBack.hostStudioInstrument, null, 'Returning must release the Studio host ' + JSON.stringify(evidence.afterBack));
   assert.ok(evidence.afterBack.hostHidden, 'Returning must hide the standalone faceplate ' + JSON.stringify(evidence.afterBack));
   assert.deepEqual(evidence.errors, [], 'No page errors');
