@@ -80,7 +80,7 @@ jobs:
         run: bash plugin/prepare.sh
       - name: Configure and build the product VST3 for this architecture
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$PWD/third_party/JUCE" \
+          cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$PWD/third_party/JUCE" \
             -DSY1_TESTS_HEADLESS=ON -DSY1_TESTS=ON
           cmake --build build --config Release --parallel "$(nproc)" \
             --target SY1_VST3 SY1ProductHostTest
