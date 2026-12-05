@@ -18,6 +18,13 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run lint
+      - name: Unit suite, failures only
+        shell: bash
+        run: |
+          set -uo pipefail
+          bun test --preload ./tests/vite-worklet-preload.js tests > /tmp/unit.log 2>&1 || true
+          grep -E '\(fail\)|^error:|Unhandled error' /tmp/unit.log | head -20
+          tail -5 /tmp/unit.log
       - run: npm run build
       - name: Instrument faceplate gates
         shell: bash

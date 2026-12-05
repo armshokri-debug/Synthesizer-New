@@ -64,8 +64,10 @@ export function exportDrumMidi(all: boolean): void {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-// drag the button straight into the DAW (Chrome / Edge, web app)
-document.addEventListener("dragstart", (e) => {
+// drag the button straight into the DAW (Chrome / Edge, web app).
+// Registering this listener at import time must not require a document: the
+// module is also reached from non-DOM consumers such as the unit tests.
+if (typeof document !== "undefined") document.addEventListener("dragstart", (e) => {
   const btn = (e.target as HTMLElement).closest?.(".drum-export");
   if (!btn || !e.dataTransfer) return;
   const plugin = (window as any).__SY1_PLUGIN__;

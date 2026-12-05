@@ -38,6 +38,9 @@ try {
         const panel = host?.querySelector('.synth-panel');
         const sections = panel?.querySelector('.synth-sections');
         const studio = document.getElementById('sy1-studio');
+        const hostRect = host?.getBoundingClientRect();
+        const firstSection = sections?.children[0];
+        const sectionRect = firstSection?.getBoundingClientRect();
         return {
           hostHidden: host?.hidden ?? null,
           hostStudioInstrument: host?.getAttribute('data-studio-instrument') ?? null,
@@ -48,10 +51,19 @@ try {
           page: panel?.dataset.page ?? null,
           trackId: panel?.dataset.trackId ?? null,
           sections: sections ? sections.children.length : -1,
+          onPage: sections ? [...sections.children].filter(el => el.classList.contains('is-on-page')).length : -1,
+          rendered: sections ? [...sections.children].filter(el => el.getClientRects().length).length : -1,
           sectionNames: sections ? [...sections.children].map(el => el.className).slice(0, 2) : [],
           keys: host ? host.querySelectorAll('.sk').length : -1,
           studioKnobs: host ? host.querySelectorAll('.st-inst-knob').length : -1,
-          valueInputs: host ? host.querySelectorAll('input,select').length : -1
+          hostBox: hostRect ? {w:Math.round(hostRect.width),h:Math.round(hostRect.height),top:Math.round(hostRect.top)} : null,
+          sectionBox: sectionRect ? {w:Math.round(sectionRect.width),h:Math.round(sectionRect.height)} : null,
+          display: {
+            host: host ? getComputedStyle(host).display : null,
+            panel: panel ? getComputedStyle(panel).display : null,
+            sections: sections ? getComputedStyle(sections).display : null,
+            section: firstSection ? getComputedStyle(firstSection).display : null
+          }
         };
       };
       await SY1_STUDIO.ready;
@@ -90,6 +102,8 @@ try {
   ]);
   const empty = evidence.report.filter(entry => entry.opened.sections <= 0);
   assert.deepEqual(empty, [], 'Every city machine must render its sections ' + JSON.stringify(evidence));
+  const hidden = evidence.report.filter(entry => entry.opened.rendered <= 0);
+  assert.deepEqual(hidden, [], 'Every rendered section must keep a box on the instrument page ' + JSON.stringify(evidence));
   const inert = evidence.report.filter(entry => !entry.edit || !entry.edit.changed);
   assert.deepEqual(inert, [], 'Faceplate keys must edit the focused track ' + JSON.stringify(evidence));
   assert.equal(evidence.afterBack.hostStudioInstrument, null, 'Returning must release the Studio host ' + JSON.stringify(evidence.afterBack));
