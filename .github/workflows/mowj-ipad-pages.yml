@@ -60,13 +60,10 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
           node native/web/studio-node-control-test.mjs
-          # The full build gates the shared transport; this isolated preview
-          # builds without shared preparation, so that check does not belong here.
-          node scripts/mowj-drum-record-check.mjs
-          node scripts/mowj-focus-continuity-check.mjs
-          node scripts/mowj-arp-record-check.mjs
-          node scripts/mowj-edit-gestures-check.mjs
-          node scripts/mowj-responsive-play-check.mjs
+          # Browser playback gates run against the full build in the studio
+          # workflow; this job verifies the isolated preview's own build, its
+          # C++ ABI and its controls, then publishes ipad/.
+          node scripts/mowj-transport-queue-check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: piano-roll-ghost-evidence
