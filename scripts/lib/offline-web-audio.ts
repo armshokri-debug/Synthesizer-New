@@ -44,9 +44,16 @@ interface ParamAnchor {
  * rebuilt only when an event is added or cancelled.
  */
 class Param {
-  private baseValue = 0;
+  private baseValue: number;
   private events: ParamEvent[] = [];
   private anchors: ParamAnchor[] | null = null;
+
+  // Web Audio starts a parameter at its own default, not at zero: a gain is 1,
+  // a frequency 350 Hz. Starting at zero would silence every gain the engines
+  // leave alone, and the run would compare silence with silence.
+  constructor(value: number) {
+    this.baseValue = value;
+  }
 
   get value(): number {
     return this.baseValue;
@@ -198,10 +205,24 @@ class GraphNode {
   param(name: string): Param {
     let value = this.params.get(name);
     if (!value) {
-      value = new Param();
+      value = new Param(this.defaultValue(name));
       this.params.set(name, value);
     }
     return value;
+  }
+
+  /** The parameter's Web Audio default, which differs by node and by name. */
+  private defaultValue(name: string): number {
+    if (name === "gain") return this.kind === "biquad" ? 0 : 1;
+    if (name === "frequency") return this.kind === "oscillator" ? 440 : 350;
+    if (name === "Q") return 1;
+    if (name === "playbackRate") return 1;
+    if (name === "threshold") return -24;
+    if (name === "knee") return 30;
+    if (name === "ratio") return 12;
+    if (name === "attack") return 0.003;
+    if (name === "release") return 0.25;
+    return 0;
   }
 
   connect(destination: GraphNode): GraphNode {

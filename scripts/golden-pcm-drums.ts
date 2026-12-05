@@ -71,7 +71,7 @@ function digest(left: Float32Array, right: Float32Array): string {
 /** Build the fixture's scene into a fresh graph and render it at one rate. */
 function render(engines: DrumEngines, engine: Engine, rate: number): {
   captures: { left: Float32Array; right: Float32Array }[];
-  peak: number;
+  peaks: number[];
 } {
   // The shared noise buffer is filled with random samples: seed the sequence so
   // one run's bytes are the same bytes in every run.
@@ -104,15 +104,19 @@ function render(engines: DrumEngines, engine: Engine, rate: number): {
     });
   }
   const captures = renderer.render();
-  let peak = 0;
-  for (const capture of captures) {
+  // Every measure point must carry sound: a path that was never connected (a
+  // gain left at zero, an edge missing) would compare silence with silence.
+  const peaks = captures.map((capture, index) => {
+    let peak = 0;
     for (const sample of [...capture.left, ...capture.right]) {
       assert(Number.isFinite(sample), "non-finite sample in " + fixture.version);
       peak = Math.max(peak, Math.abs(sample));
     }
-  }
-  assert(peak > 0, engine.id + " rendered nothing at " + rate + " Hz");
-  return { captures, peak };
+    const name = index === 0 ? "dry" : "send";
+    assert(peak > 0.001, `${engine.id} measured silence on the ${name} path at ${rate} Hz`);
+    return peak;
+  });
+  return { captures, peaks };
 }
 
 async function loadEngines(path: string): Promise<DrumEngines> {
@@ -122,6 +126,10 @@ async function loadEngines(path: string): Promise<DrumEngines> {
 const engines = process.env.DRUM_ENGINES
   ? fixture.engines.filter((engine) => process.env.DRUM_ENGINES!.split(",").map((id) => id.trim()).includes(engine.id))
   : fixture.engines;
+
+// Two engines that differ only in their glue must not render the same dry bus:
+// if they do, the glue is not reaching the comparison at all.
+const dryBus = new Map<number, { glue: number; id: string; digest: string }[]>();
 
 const path = "src/engine/drums.ts";
 const models = "src/engine/drum-models.ts";
@@ -180,14 +188,28 @@ try {
           }
         }
       }
-      assert(b.peak > 0.001, `${engine.id} rendered silence at ${rate} Hz`);
+      assert(b.peaks[0] > 0.001, `${engine.id} rendered silence on the dry path at ${rate} Hz`);
+      const bus = dryBus.get(rate) || [];
+      bus.push({ glue: engine.drumGlue, id: engine.id, digest: digest(b.captures[0].left, b.captures[0].right) });
+      dryBus.set(rate, bus);
       console.log(
-        `PASS ${engine.id} ${rate} Hz ${fixture.version}: peak ${b.peak.toFixed(6)}, ` +
+        `PASS ${engine.id} ${rate} Hz ${fixture.version}: peak ${b.peaks.map((peak) => peak.toFixed(6)).join("/")}, ` +
           `pcm ${b.captures.map((capture) => digest(capture.left, capture.right)).join("/")}, ` +
           `reference ${a.captures.map((capture) => digest(capture.left, capture.right)).join("/")}, ` +
           `max error ${maximum.toExponential(3)}, rms ${Math.sqrt(rms / Math.max(1, count)).toExponential(3)}` +
           (worst ? `, ${worst}` : "")
       );
+    }
+  }
+  for (const [rate, list] of dryBus) {
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        if (Math.abs(list[i].glue - list[j].glue) < 1e-6) continue;
+        assert(
+          list[i].digest !== list[j].digest,
+          `${list[i].id} and ${list[j].id} render the same dry bus at ${rate} Hz: the glue is not part of the comparison`
+        );
+      }
     }
   }
   console.log(
