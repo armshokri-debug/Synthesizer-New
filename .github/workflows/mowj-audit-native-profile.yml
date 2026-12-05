@@ -1,7 +1,7 @@
 name: Exact MOWJ Native runner measurements
 on:
   push:
-    branches: [audit/mowj-exact-checkpoint-cfc5416]
+    branches: [audit/mowj-native-profile-macos]
 permissions:
   contents: read
 jobs:
@@ -38,7 +38,7 @@ jobs:
             run=(taskset -c "$cpu")
             taskset -pc $$ >> results/host.txt
           else
-            run=()
+            run=(env)
           fi
           "${run[@]}" "$RUNNER_TEMP/control" | tee results/control-before.txt
           "${run[@]}" "$RUNNER_TEMP/stress" --matrix | tee results/uninstrumented.txt
