@@ -1,7 +1,7 @@
 name: DAW architecture contract
 on:
   push:
-    branches: [audit/audio-stability-foundation]
+    branches: [audit/audio-stability-foundation, dev/mowj-transport-state]
   pull_request:
     branches: [main]
     paths:
@@ -23,5 +23,9 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       - run: npm ci
+      - name: Type-check the web Studio sources
+        run: npm run lint
+      - name: Explicit transport state machine
+        run: bun test tests/transport-state.test.ts
       - name: DAW contract (failures must remain visible)
         run: bun test --preload ./tests/vite-worklet-preload.js diagnostics/daw-contract.test.ts
