@@ -42,11 +42,16 @@ jobs:
           done
           curl -fsS http://127.0.0.1:4178/ >/dev/null
           failed=0
-          # Each browser check reports its own name, so a failure stays
-          # attributable instead of aborting the whole integration session.
+          # Each browser check reports its own name and, on failure, the end of
+          # its output, so a broken check stays attributable in the log tail.
           check () {
             echo "::group::$*"
-            if "$@"; then echo "PASS $*"; else echo "::error::$* failed"; failed=1; fi
+            log="/tmp/check-$(echo "$*" | tr ' /' '__').log"
+            if "$@" >"$log" 2>&1; then echo "PASS $*"; else
+              echo "::error::$* failed"
+              failed=1
+              tail -40 "$log"
+            fi
             echo "::endgroup::"
           }
           check node scripts/studio-unified-edit-verify.mjs
