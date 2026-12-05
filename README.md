@@ -31,9 +31,17 @@ them from the run's Artifacts:
 | `MOWJ-Mac-Ableton-x86_64` | macOS Intel VST3 kit with its qualification |
 | `MOWJ-Mac-Ableton-arm64` | macOS ARM VST3 kit with its qualification |
 
+The experimental iPad preview is published under its own versioned path,
+`ipad-experimental/<commit>/`, and each accepted run attaches its exact URL as
+`mowj-ipad-preview-url`. The stable `ipad/` release and its service worker are
+never replaced by it.
+
 AI Studio is a source backup destination only: the app publishes from its own
 accepted candidate, and the checked-in assets under `public/shared-studio` stay
 a coherent set. For the build recipe and release checks, see the
 [documentation index](docs/README.md).
 
-[Open the verified iPad preview](https://armshokri-debug.github.io/Synthesizer-New/ipad/?studio=1).
+The physical iPad session is prepared by the
+[physical acceptance package](freemilk://file?path=.github/workflows/mowj-acceptance-package.yml),
+which collects the accepted candidate, both Mac kits, both Linux VST3 bundles and
+the preview URL for one exact commit.

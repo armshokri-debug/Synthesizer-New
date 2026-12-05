@@ -72,29 +72,35 @@ jobs:
         with:
           name: mowj-ipad-web
           path: dist
-      - name: Preserve the existing Pages root and add only the iPad preview
+      - name: Publish the experimental preview beside the stable release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          short="${GITHUB_SHA::12}"
+          path="ipad-experimental/$short"
           # Last verified successful root deployment, whose exact web artifact remains available.
           gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/pages"
           test -s "$RUNNER_TEMP/pages/index.html"
           curl -fsSL --retry 3 'https://armshokri-debug.github.io/Synthesizer-New/?mowj-root-check=1' -o "$RUNNER_TEMP/live-root.html"
           cmp "$RUNNER_TEMP/live-root.html" "$RUNNER_TEMP/pages/index.html" || { echo 'Live root differs from saved deployment; refusing to overwrite it.'; exit 1; }
-          test ! -e "$RUNNER_TEMP/pages/ipad"
-          # The existing root SW must not serve or cache the preview shell under the root index.
-          python3 - "$RUNNER_TEMP/pages/sw.js" <<'PY'
-          import sys
-          from pathlib import Path
-          p=Path(sys.argv[1])
-          s=p.read_text()
-          anchor='  const req = event.request;'
-          assert s.count(anchor)==1, 'Unexpected stable service-worker layout'
-          p.write_text(s.replace(anchor,anchor+'\n  if (req.url.startsWith(new URL("ipad/", self.registration.scope).href)) return;'))
-          PY
-          mv dist "$RUNNER_TEMP/pages/ipad"
+          # The stable release and its service worker are never replaced: the
+          # experimental candidate goes to its own versioned path, and the root
+          # service worker must still be the checked-in one.
+          test ! -e "$RUNNER_TEMP/pages/$path"
+          test -s "$RUNNER_TEMP/pages/sw.js"
+          cmp "$RUNNER_TEMP/pages/sw.js" public/sw.js || { echo 'Stable service worker differs from the checked-in one; refusing to publish.'; exit 1; }
+          mkdir -p "$RUNNER_TEMP/pages/ipad-experimental"
+          mv dist "$RUNNER_TEMP/pages/$path"
+          url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/$path/?studio=1"
+          printf '%s\n' "$url" | tee "$RUNNER_TEMP/preview-url.txt"
+          echo "Experimental iPad preview: $url" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-ipad-preview-url
+          path: ${{ runner.temp }}/preview-url.txt
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/pages

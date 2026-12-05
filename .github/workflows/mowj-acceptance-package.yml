@@ -1,0 +1,139 @@
+name: Physical iPad and Mac acceptance package
+# One downloadable package for the final device session: the accepted studio
+# candidate, the macOS Intel and ARM Ableton kits, the Linux VST3 bundles, the
+# experimental iPad preview URL and the acceptance protocol. Dispatch it with
+# the commit whose release run passed; it fails when any of those runs did not
+# succeed for that commit, so the package is always one exact commit.
+on:
+  workflow_run:
+    # The Mac job is the longest release workflow, so it finishes last for a
+    # commit; the package then waits for the others if it has to.
+    workflows: ["MOWJ Mac and Ableton qualification candidate"]
+    types: [completed]
+    branches: [dev/mowj-transport-state]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit whose verified artifacts the package collects
+        required: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - name: Check the checkout is the dispatched commit
+        run: |
+          set -euo pipefail
+          test -n "$SHA"
+          test "$(git rev-parse HEAD)" = "$SHA"
+      - name: Collect the verified run of each release workflow
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/acceptance"
+          collect () {
+            local workflow="$1" name="$2" id
+            for _ in $(seq 1 60); do
+              id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$SHA" \
+                --status completed --limit 1 --json databaseId,conclusion \
+                --jq '.[0] | select(.conclusion=="success") | .databaseId')
+              test -n "$id" && break
+              sleep 15
+            done
+            test -n "$id" || { echo "$workflow has no successful run for $SHA" >&2; exit 1; }
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/acceptance/$name"
+          }
+          collect "software-acceptance.yml" linux
+          collect "mowj-mac-qualification.yml" mac
+          collect "mowj-ipad-pages.yml" ipad
+      - name: Verify every artifact against that one commit
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/acceptance"
+          # Two VST3 bundles, two Mac kits and the iPad preview must all carry
+          # the one commit the package was dispatched for.
+          mapfile -t stamps < <(find "$root/linux" "$root/mac" "$root/ipad" -name 'source-commit.txt' -o -name '*.commit')
+          test "${#stamps[@]}" -ge 5
+          for stamp in "${stamps[@]}"; do
+            test "$(cat "$stamp")" = "$SHA"
+          done
+          test -s "$root/ipad/mowj-ipad-preview-url/preview-url.txt"
+          test -s "$root/linux/mowj-studio-candidate/RELEASE-CANDIDATE.md"
+          grep -q "build $SHA" "$root/linux/mowj-studio-candidate/RELEASE-CANDIDATE.md"
+      - name: Assemble the physical acceptance package
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/acceptance"
+          name="MOWJ-Physical-Acceptance-${SHA::12}"
+          package="$RUNNER_TEMP/$name"
+          mkdir -p "$package/studio" "$package/mac/x86_64" "$package/mac/arm64" \
+            "$package/linux/x86_64" "$package/linux/aarch64" "$package/ipad"
+          cp -a "$root/linux/mowj-studio-candidate/." "$package/studio/"
+          cp -a "$root/mac/MOWJ-Mac-Ableton-x86_64/." "$package/mac/x86_64/"
+          cp -a "$root/mac/MOWJ-Mac-Ableton-arm64/." "$package/mac/arm64/"
+          cp -a "$root/linux/sy1-vst3-linux-ubuntu-24.04/." "$package/linux/x86_64/"
+          cp -a "$root/linux/sy1-vst3-linux-ubuntu-24.04-arm/." "$package/linux/aarch64/"
+          cp -a "$root/ipad/mowj-ipad-web/." "$package/ipad/"
+          cp "$root/ipad/mowj-ipad-preview-url/preview-url.txt" "$package/ipad/preview-url.txt"
+          cp docs/MOWJ-PHYSICAL-ACCEPTANCE.md "$package/ACCEPTANCE.md"
+          router=$(cat "$package/ipad/preview-url.txt")
+          {
+            echo "# MOWJ Studio physical acceptance — $SHA"
+            echo
+            echo "One commit, one result set. For each bench record: OS version,"
+            echo "browser or host version, audio device, sample rate, buffer size,"
+            echo "output route and power state. A result without them is not a record."
+            echo
+            echo "## iPad / Safari"
+            echo
+            echo "Open: \`$router\`"
+            echo
+            echo "The preview is versioned under its own path; the stable release"
+            echo "and its service worker are untouched."
+            echo
+            echo "## macOS / Ableton"
+            echo
+            ls -1 "$package/mac/x86_64" "$package/mac/arm64"
+            echo
+            echo "## Linux VST3"
+            echo
+            ls -1 "$package/linux/x86_64" "$package/linux/aarch64"
+            echo
+            echo "## Protocol"
+            echo
+            echo "\`ACCEPTANCE.md\` in this package: the two benches and every step."
+          } > "$package/README.md"
+          (
+            cd "$package"
+            find . -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          (cd "$RUNNER_TEMP" && zip -q -r "$name.zip" "$name")
+          sha256sum "$RUNNER_TEMP/$name.zip" > "$RUNNER_TEMP/$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOWJ-Physical-Acceptance
+          path: |
+            ${{ runner.temp }}/MOWJ-Physical-Acceptance-*.zip
+            ${{ runner.temp }}/MOWJ-Physical-Acceptance-*.zip.sha256
+          if-no-files-found: error
+      - name: Report the package in the run summary
+        run: |
+          set -euo pipefail
+          {
+            echo "## Physical acceptance package"
+            echo
+            cat "$RUNNER_TEMP"/MOWJ-Physical-Acceptance-*/README.md
+            echo
+            echo "Artifact: \`MOWJ-Physical-Acceptance\`"
+            cat "$RUNNER_TEMP"/MOWJ-Physical-Acceptance-*.zip.sha256
+          } >> "$GITHUB_STEP_SUMMARY"

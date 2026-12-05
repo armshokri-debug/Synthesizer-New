@@ -89,6 +89,13 @@ jobs:
             --target SY1_VST3 SY1ProductHostTest
       - name: Host validation against the built VST3
         run: ctest --test-dir build --output-on-failure -R production-native-host
+      - name: Stamp the VST3 bundle with its source commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bundle=$(find build/SY1_artefacts -maxdepth 4 -name 'SY-1.vst3' -print -quit)
+          test -e "$bundle"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/vst3-${{ matrix.runner }}.commit"
       - name: Record the architecture
         run: |
           {
@@ -96,6 +103,7 @@ jobs:
             uname -m
             find build/SY1_artefacts -name '*.vst3' -maxdepth 4 -print
             ctest --test-dir build -N -R production-native-host
+            printf 'commit %s\n' "$GITHUB_SHA"
           } > "$RUNNER_TEMP/vst3-${{ matrix.runner }}.md"
       - uses: actions/upload-artifact@v4
         with:
@@ -103,6 +111,7 @@ jobs:
           path: |
             build/SY1_artefacts/**/VST3/**
             ${{ runner.temp }}/vst3-${{ matrix.runner }}.md
+            ${{ runner.temp }}/vst3-${{ matrix.runner }}.commit
           if-no-files-found: error
   candidate:
     needs: [acceptance, presets, vst3]
@@ -145,13 +154,23 @@ jobs:
             echo "| sy1-vst3-linux-ubuntu-24.04-arm | product VST3 for Linux aarch64 |"
             echo "| MOWJ-Mac-Ableton-x86_64 | macOS Intel VST3 kit (Mac qualification) |"
             echo "| MOWJ-Mac-Ableton-arm64 | macOS ARM VST3 kit (Mac qualification) |"
-            echo "| mowj-ipad-web | isolated iPad preview (iPad workflow) |"
+            echo "| mowj-ipad-web | experimental iPad preview build, published under ipad-experimental/<commit> |"
+            echo "| mowj-ipad-preview-url | the exact preview URL for the physical iPad session |"
           } > dist/RELEASE-CANDIDATE.md
       - name: Stamp the candidate
         run: |
           set -euo pipefail
           printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
           tar -czf "$RUNNER_TEMP/mowj-studio-candidate.tar.gz" -C dist .
+      - name: Every artifact carries this exact commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(cat dist/source-commit.txt)" = "$GITHUB_SHA"
+          grep -q "build $GITHUB_SHA" dist/RELEASE-CANDIDATE.md
+          # The macOS and iPad artifacts are stamped by their own workflows for
+          # this one commit; the physical acceptance package checks all of them
+          # together before the device session.
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-studio-candidate
