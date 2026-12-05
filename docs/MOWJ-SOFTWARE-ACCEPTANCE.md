@@ -144,13 +144,20 @@ downloaded from the run's page under Artifacts.
 
 ## What this does not establish
 
+- The GitHub Pages step that publishes the versioned preview is rejected by the
+  `github-pages` environment protection rule for `dev/mowj-transport-state`.
+  The verified site tree is the iPad workflow's `github-pages` artifact
+  (`verify`, 28,106,892 bytes with `ipad-experimental/e07ffff1c8aa/` beside the
+  untouched root); publishing it needs that one rule widened in
+  Settings → Environments → github-pages → Deployment branches, then its
+  `deploy` job re-run. No code change is needed.
 - No physical-device acceptance: the protocol in
   [physical acceptance](MOWJ-PHYSICAL-ACCEPTANCE.md) still needs the two
   benches. A runner, a virtual audio device and a headless browser never close
   it.
-- No macOS AU/VST3 build and no Ableton session; those need the macOS
-  qualification workflow and a Mac.
-- No realtime browser audio in this runner: the built preview loads, and the
-  Gemini-style job records Chromium and WebKit beside the gate instead of
+- No Ableton session on the user's Mac: both kits are built and validated on
+  the macOS runners, but the session itself is the bench.
+- No realtime browser audio in a hosted runner: the built preview loads, and
+  the Gemini-style job records Chromium and WebKit beside the gate instead of
   claiming a pass. `web` PCM on a device stays an item of its own.
 - The missing `52da5bc` checkpoint was not reconstructed.
