@@ -14,10 +14,11 @@ checkpoint `be0b071` and the public release `a4c064e`.
 | `vst3` | `software-acceptance.yml` | the product VST3 on Linux Intel (`ubuntu-24.04`) and Linux ARM (`ubuntu-24.04-arm`) with host validation |
 | `candidate` | `software-acceptance.yml` | needs `acceptance`, `presets` and `vst3`: the built studio, its WASM gate against the built resources, a manifest of every artifact, the downloadable candidate and tarball |
 | `mac` | `mowj-mac-qualification.yml` | the production-identity VST3 on macOS Intel (`macos-15-intel`) and ARM (`macos-15`) with pluginval and the Steinberg validator, packaged for Ableton |
-| `verify` | `mowj-ipad-pages.yml` | the isolated iPad preview: the qualified WASM, the build/C++/controls gates, and the published `ipad/` path with the root untouched |
+| `verify` | `mowj-ipad-pages.yml` | the experimental iPad build: the qualified WASM, the C++ ABI, the controls, and its own path `ipad-experimental/<commit>/`, with the stable release and its service worker byte-for-byte untouched |
 | `studio` | `studio-integration-check.yml` | the browser gates (Chrome, `vite preview`) |
 | `golden` | `golden-pcm.yml` | the worklet and drum fixtures against the pinned checkpoint |
-| `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds at 64-frame blocks and a sustained minute at 128-frame blocks |
+| `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds at 64-frame blocks and a sustained minute at 128-frame blocks; a strict miss fails the workflow, and the 32-frame run is measured and recorded without gating |
+| `package` | `mowj-acceptance-package.yml` | after the release workflows finish for one commit: the candidate, both Mac kits, both Linux VST3 bundles, the preview URL and the protocol in `MOWJ-Physical-Acceptance-<commit>.zip` |
 
 AI Studio is a source backup destination only. Its workflow is
 `workflow_dispatch` and no release gate waits for it; the resource manifest
@@ -35,10 +36,20 @@ and architecture. Results: Intel `10 m 36 s` (job 145617092182) and ARM
 
 ## Isolated iPad preview
 
-`verify` in `mowj-ipad-pages.yml` builds the isolated preview (no shared
-preparation), keeps the existing Pages root byte-identical, adds only `ipad/`
-and publishes it, so a physical iPad can open the online preview without
-touching the root deployment.
+`verify` in `mowj-ipad-pages.yml` builds the experimental preview (no shared
+preparation), keeps the published Pages root and its service worker exactly as
+they are, adds only `ipad-experimental/<commit>/` and publishes it. Each run
+attaches its exact URL as `mowj-ipad-preview-url`, so a physical iPad opens a
+versioned build without the stable release being replaced.
+
+## One commit for every artifact
+
+Every release artifact is stamped with `source-commit.txt` (the Linux candidate,
+both Mac kits and the experimental iPad build) or `<runner>.commit` (both VST3
+bundles), and each workflow checks its stamp against `GITHUB_SHA` before it
+uploads. `mowj-acceptance-package.yml` then collects the successful run of
+each workflow for one commit, checks all stamps against it and packages them
+together, so the physical session always tests one exact commit.
 
 ## Factory preset banks, in TypeScript, C++ and WASM
 
