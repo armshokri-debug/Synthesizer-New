@@ -53,8 +53,9 @@ checksums are attached as `mowj-preview-published`.
 The independent preview site is the public repository
 `armshokri-debug/Synthesizer-Preview`, served at
 `https://armshokri-debug.github.io/Synthesizer-Preview/?studio=1`. The `preview`
-job publishes the verified candidate to its `main` branch and attaches the URL
-and checksums as `mowj-preview-published`.
+job publishes the verified iPad build (`mowj-ipad-web`) of the commit to its
+`main` branch and attaches the URL and checksums as `mowj-preview-published`.
+It never publishes the generic desktop build.
 
 Two settings remain, and only those: add a fine-grained `PREVIEW_TOKEN` secret
 with Contents: write on that repository (the `PREVIEW_REPOSITORY` variable is
