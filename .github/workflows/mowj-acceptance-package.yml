@@ -5,28 +5,24 @@ name: Physical iPad and Mac acceptance package
 # the commit whose release run passed; it fails when any of those runs did not
 # succeed for that commit, so the package is always one exact commit.
 on:
-  workflow_run:
-    # The Mac job is the longest release workflow, so it finishes last for a
-    # commit; the package then waits for the others if it has to.
-    workflows: ["MOWJ Mac and Ableton qualification candidate"]
-    types: [completed]
-    branches: [dev/mowj-transport-state]
+  # A workflow_run trigger only fires from the default branch, and Main must not
+  # change, so the package is dispatched by hand for the accepted commit. It
+  # never writes to the repository.
   workflow_dispatch:
     inputs:
       sha:
-        description: The commit whose verified artifacts the package collects
-        required: false
+        description: The accepted commit whose verified artifacts the package collects
+        required: true
 permissions:
   contents: read
   actions: read
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
-      SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+      SHA: ${{ inputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:

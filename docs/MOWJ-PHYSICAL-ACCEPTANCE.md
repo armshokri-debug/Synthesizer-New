@@ -90,7 +90,21 @@ every failure in them is either resolved or explicitly accepted as a known
 limitation by a named signer. Until then the release status stays as it is in
 [MOWJ-RT-CLOSURE.md](MOWJ-RT-CLOSURE.md): scoped validation, not release.
 
-## 6. What this protocol does not cover
+## 6. The 32-frame callback target
+
+The CI deadline gate holds 64-frame blocks; the original low-latency target is
+the 32-frame block, so each device bench runs it once:
+
+```sh
+taskset -c 2 ./studio-probe 60 --require-deadlines --block 32   # Linux bench
+./studio-probe 60 --require-deadlines --block 32                  # macOS bench
+```
+
+The budget is 725.62 us at 44.1 kHz and 666.67 us at 48 kHz. Record the
+callback count and every miss. This is the device target: CI records the same
+run without gating it, because a shared runner's scheduling is above that budget.
+
+## 7. What this protocol does not cover
 
 - Native deadline qualification on other macOS hardware and other sample rates
   than the recorded matrix.

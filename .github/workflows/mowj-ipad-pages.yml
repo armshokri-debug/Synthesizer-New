@@ -3,6 +3,11 @@ on:
   push:
     branches: [dev/mowj-ipad-web, dev/mowj-transport-state]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Publish the verified site tree to GitHub Pages (needs the environment rule)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -72,45 +77,84 @@ jobs:
         with:
           name: mowj-ipad-web
           path: dist
-      - name: Publish the experimental preview beside the stable release
+      - name: Validate the whole deployed site and add the preview
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          short="${GITHUB_SHA::12}"
-          path="ipad-experimental/$short"
-          # Last verified successful root deployment, whose exact web artifact remains available.
-          gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/pages"
-          test -s "$RUNNER_TEMP/pages/index.html"
-          curl -fsSL --retry 3 'https://armshokri-debug.github.io/Synthesizer-New/?mowj-root-check=1' -o "$RUNNER_TEMP/live-root.html"
-          cmp "$RUNNER_TEMP/live-root.html" "$RUNNER_TEMP/pages/index.html" || { echo 'Live root differs from saved deployment; refusing to overwrite it.'; exit 1; }
-          # The stable release and its service worker are never replaced: the
-          # experimental candidate goes to its own versioned path, and the root
-          # service worker must stay the archived one, byte for byte.
-          test ! -e "$RUNNER_TEMP/pages/$path"
-          test -s "$RUNNER_TEMP/pages/sw.js"
-          before=$(sha256sum "$RUNNER_TEMP/pages/sw.js" | cut -d' ' -f1)
-          mkdir -p "$RUNNER_TEMP/pages/ipad-experimental"
-          mv dist "$RUNNER_TEMP/pages/$path"
-          after=$(sha256sum "$RUNNER_TEMP/pages/sw.js" | cut -d' ' -f1)
-          test "$before" = "$after"
-          # The preview has its own service worker under its own scope, so the
-          # root one never serves it and needs no change.
-          test -s "$RUNNER_TEMP/pages/$path/sw.js"
-          url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/$path/?studio=1"
+          site="https://armshokri-debug.github.io/Synthesizer-New"
+          root="$RUNNER_TEMP/pages"
+          target="ipad-experimental/${GITHUB_SHA::12}"
+          mkdir -p "$root"
+
+          # The live site must still be the deployments it was: the stable
+          # iPad release keeps its commit, and the root is the archived one
+          # file for file, not merely its page and service worker.
+          stable=$(curl -fsSL --retry 3 "$site/ipad/source-commit.txt")
+          test "$stable" = a4c064e2e1e8a9b2308641dee88cb8cc3079db68
+          gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$root"
+          test -s "$root/index.html"
+          test ! -e "$root/ipad"
+          (cd "$root" && find . -type f -print | sed 's#^\./##') | while IFS= read -r file; do
+            curl -fsSL --retry 3 "$site/$file" -o "$RUNNER_TEMP/live"
+            cmp "$RUNNER_TEMP/live" "$root/$file" ||
+              { echo "Live root $file differs from the archived deployment." >&2; exit 1; }
+          done
+
+          # The stable release shell is every file its own service worker
+          # lists, plus its page, manifest, icon and commit stamp.
+          mkdir -p "$root/ipad"
+          for file in index.html sw.js manifest.webmanifest favicon.svg source-commit.txt; do
+            curl -fsSL --retry 3 "$site/ipad/$file" -o "$root/ipad/$file"
+          done
+          python3 - "$root/ipad/sw.js" > "$RUNNER_TEMP/stable-files.txt" <<'PY'
+          import re, sys
+          source = open(sys.argv[1]).read()
+          files = re.findall(r'"(assets/[^"]+|icons/[^"]+)"', source)
+          assert files, 'the stable service worker lists no files'
+          print('\n'.join(sorted(set(files))))
+          PY
+          while IFS= read -r file; do
+            mkdir -p "$root/ipad/$(dirname "$file")"
+            curl -fsSL --retry 3 "$site/ipad/$file" -o "$root/ipad/$file"
+          done < "$RUNNER_TEMP/stable-files.txt"
+
+          # The only addition is the versioned preview; every other file in the
+          # artifact is the live site byte for byte.
+          test ! -e "$root/$target"
+          mkdir -p "$root/ipad-experimental"
+          mv dist "$root/$target"
+          printf '%s\n' "$GITHUB_SHA" > "$root/$target/source-commit.txt"
+          test -s "$root/$target/sw.js"
+          test -s "$root/index.html"
+          test -s "$root/ipad/source-commit.txt"
+
+          url="$site/$target/?studio=1"
           printf '%s\n' "$url" | tee "$RUNNER_TEMP/preview-url.txt"
-          echo "Experimental iPad preview: $url" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "site: $site"
+            echo "stable iPad release: $stable"
+            echo "root files preserved: $(cd "$root" && find . -path ./ipad -prune -o -path ./ipad-experimental -prune -o -type f -print | wc -l)"
+            echo "stable /ipad/ files preserved: $(cd "$root/ipad" && find . -type f | wc -l)"
+            echo "preview: $url"
+          } > "$RUNNER_TEMP/preview-report.txt"
+          cat "$RUNNER_TEMP/preview-report.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-ipad-preview-url
-          path: ${{ runner.temp }}/preview-url.txt
+          path: |
+            ${{ runner.temp }}/preview-url.txt
+            ${{ runner.temp }}/preview-report.txt
           if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/pages
   deploy:
     needs: verify
+    # Publishing needs the environment rule widened and is then dispatched by
+    # hand; an ordinary push never attempts a deployment.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
     runs-on: ubuntu-latest
     permissions:
       pages: write

@@ -32,9 +32,17 @@ them from the run's Artifacts:
 | `MOWJ-Mac-Ableton-arm64` | macOS ARM VST3 kit with its qualification |
 
 The experimental iPad preview is published under its own versioned path,
-`ipad-experimental/<commit>/`, and each accepted run attaches its exact URL as
-`mowj-ipad-preview-url`. The stable `ipad/` release and its service worker are
-never replaced by it.
+`ipad-experimental/<commit>/`, and each accepted run attaches its exact URL and
+a report of the preserved file counts as `mowj-ipad-preview-url`. Before it is
+added, every file of the deployed site is compared with its source: the whole
+root against the archived deployment, and the stable `ipad/` release (public
+`a4c064e`) against its own service-worker file list. The stable release and its
+service worker are never replaced.
+
+Safe preview procedure: widen the `github-pages` environment rule once
+(Settings → Environments → github-pages → Deployment branches), then dispatch
+`MOWJ iPad Web candidate` with `deploy: true` for the accepted commit. An
+ordinary push never deploys.
 
 AI Studio is a source backup destination only: the app publishes from its own
 accepted candidate, and the checked-in assets under `public/shared-studio` stay

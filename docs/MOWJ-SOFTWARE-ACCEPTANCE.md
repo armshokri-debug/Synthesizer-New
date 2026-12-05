@@ -37,19 +37,39 @@ and architecture. Results: Intel `10 m 36 s` (job 145617092182) and ARM
 ## Isolated iPad preview
 
 `verify` in `mowj-ipad-pages.yml` builds the experimental preview (no shared
-preparation), keeps the published Pages root and its service worker exactly as
-they are, adds only `ipad-experimental/<commit>/` and publishes it. Each run
-attaches its exact URL as `mowj-ipad-preview-url`, so a physical iPad opens a
-versioned build without the stable release being replaced.
+preparation) and adds only `ipad-experimental/<commit>/` to the whole deployed
+site:
+
+- the root is the archived deployment, and every file of it is compared with
+  the live URL byte for byte (`index.html`, `sw.js`, `manifest.webmanifest`,
+  the icons and every hashed asset), not only the page and the service worker;
+- the stable iPad release is verified by its `ipad/source-commit.txt` (the
+  public `a4c064e`) and its whole shell, every file its own service worker
+  lists plus its page, manifest, icon and commit stamp;
+- the preview is the only file added, and it carries its own service worker.
+
+Each deployment path gets its own cache prefix: `sy1-` at the root,
+`mowj-ipad-` under `/ipad/` and `mowj-preview-` under `/ipad-experimental/`,
+so the preview's activation can never delete the stable release's cache, and
+the root service worker cannot be made to serve it under the root shell.
+
+Each run attaches its exact URL and a report of the preserved file counts as
+`mowj-ipad-preview-url`. The `deploy` job never runs on a push: it needs the
+`github-pages` environment rule widened once in
+Settings → Environments → github-pages → Deployment branches, and is then
+dispatched by hand with `deploy: true` for the accepted commit. The verified
+`github-pages` artifact can be deployed without re-running the build.
 
 ## One commit for every artifact
 
 Every release artifact is stamped with `source-commit.txt` (the Linux candidate,
 both Mac kits and the experimental iPad build) or `<runner>.commit` (both VST3
 bundles), and each workflow checks its stamp against `GITHUB_SHA` before it
-uploads. `mowj-acceptance-package.yml` then collects the successful run of
-each workflow for one commit, checks all stamps against it and packages them
-together, so the physical session always tests one exact commit.
+uploads. `mowj-acceptance-package.yml` is dispatched by hand with the accepted commit
+(it cannot trigger from a workflow completion, because that would need a file on
+Main). It collects the successful run of each release workflow for that commit,
+checks all stamps against it and packages them together, so the physical
+session always tests one exact commit. It writes nothing to the repository.
 
 ## Factory preset banks, in TypeScript, C++ and WASM
 
@@ -144,13 +164,13 @@ downloaded from the run's page under Artifacts.
 
 ## What this does not establish
 
-- The GitHub Pages step that publishes the versioned preview is rejected by the
-  `github-pages` environment protection rule for `dev/mowj-transport-state`.
-  The verified site tree is the iPad workflow's `github-pages` artifact
-  (`verify`, 28,106,892 bytes with `ipad-experimental/e07ffff1c8aa/` beside the
-  untouched root); publishing it needs that one rule widened in
-  Settings → Environments → github-pages → Deployment branches, then its
-  `deploy` job re-run. No code change is needed.
+- The GitHub Pages step that publishes the versioned preview is a hand
+  dispatch: the `github-pages` environment protection rule for
+  `dev/mowj-transport-state` has to be widened once (Settings → Environments
+  → github-pages → Deployment branches), then the iPad workflow is dispatched
+  with `deploy: true` for the accepted commit and publishes its `github-pages`
+  artifact (28,106,892 bytes with `ipad-experimental/e07ffff1c8aa/` beside the
+  untouched root). No code change is needed.
 - No physical-device acceptance: the protocol in
   [physical acceptance](MOWJ-PHYSICAL-ACCEPTANCE.md) still needs the two
   benches. A runner, a virtual audio device and a headless browser never close
