@@ -1,0 +1,50 @@
+name: WebKit startup stage profile
+# Runs the startup-profile parity script under WebKit and prints the recorded
+# stage marks, so the launch stages are attributed from a real run instead of
+# from the laboratory samples quoted in the documents. No deployment.
+on:
+  push:
+    branches: [dev/mowj-transport-state]
+permissions:
+  contents: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build:studio
+        env:
+          VITE_MOWJ_IPAD_PREVIEW: '1'
+      - name: Install pinned WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Cold and warm startup marks under WebKit
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -uo pipefail
+          npm run preview -- --host 127.0.0.1 --port 4178 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4178/ >/dev/null
+          status=0
+          MOWJ_STARTUP_PROFILE=1 BROWSER=webkit \
+            node scripts/gemini-engine-parity.mjs > "$RUNNER_TEMP/webkit.log" 2>&1 || status=$?
+          echo "profile exit=$status"
+          { grep -E '^GEMINI_(PARITY|OVERLAPPING_RESTART)' "$RUNNER_TEMP/webkit.log" || true; } | head -3
+          { tail -20 "$RUNNER_TEMP/webkit.log" || true; }
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webkit-startup-profile
+          path: ${{ runner.temp }}/webkit.log
+          if-no-files-found: warn
