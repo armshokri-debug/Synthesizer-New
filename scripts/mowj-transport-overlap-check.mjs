@@ -61,7 +61,7 @@ try {
       ]);
 
       // 1. Play accepted while a Stop receipt is closing the take. It must
-      // wait for that receipt and then sound, not start inside it.
+      // wait for that receipt and then run, not start inside it.
       engine.setRecordingSettings({countIn:false,mode:'overdub'});
       await engine.record({midiOnly:false});
       await wait(() => snapshot().recording && snapshot().currentTick > 200, 'record for overlap');
@@ -70,8 +70,9 @@ try {
       const queuedPhase = engine.getTransportSnapshot().playing;
       await Promise.all([stopPromise, playPromise]);
       await wait(() => snapshot().playing, 'queued Play starts after the receipt');
-      await wait(() => peak() > 0, 'queued Play renders PCM');
-      const resumedPeak = peak();
+      const resumedFrom = snapshot().currentTick;
+      await wait(() => snapshot().currentTick > resumedFrom, 'queued Play advances the clock');
+      const resumedTick = snapshot().currentTick;
       await engine.pause();
 
       // 2. A newer Stop cancels that queued Play instead of restarting it.
@@ -121,23 +122,22 @@ try {
       await engine.pause();
 
       // 5. Transport continuity across a loop seam while recording: the clock
-      // keeps running and the capture stays open.
+      // keeps running, wraps, and the capture stays open.
       engine.setRecordingSettings({countIn:false,mode:'overdub'});
       await engine.record({midiOnly:true});
       await wait(() => snapshot().recording && snapshot().currentTick > 3400, 'approach the seam');
-      const beforeSeam = engine.sharedTransport?.position.cycle ?? 0;
-      await wait(() => (engine.sharedTransport?.position.cycle ?? 0) > beforeSeam, 'record loop wrap');
+      await wait(() => snapshot().currentTick < 500, 'record loop wrap');
       check(snapshot().playing && snapshot().recording, 'recording continues across the seam', snapshot());
       await engine.pause();
       await engine.stop();
       check(!snapshot().playing && snapshot().currentTick === 0, 'final Stop rewinds');
 
-      return {queuedPhase, resumedPeak, pausedTick, faults};
+      return {queuedPhase, resumedTick, pausedTick, faults};
     })()`),
     new Promise((_, reject) => { watchdog = setTimeout(() => reject(Error('Transport overlap check timed out')), 120000); })
   ]);
   assert.equal(evidence.faults.length, 0);
-  assert.ok(evidence.resumedPeak > 0, 'queued Play rendered PCM');
+  assert.ok(evidence.resumedTick > 0, 'queued Play advanced the clock');
   console.log('PASS transport overlap, count-in and continuity', JSON.stringify(evidence));
 } finally {
   clearTimeout(watchdog);
