@@ -154,8 +154,8 @@ jobs:
             echo "| sy1-vst3-linux-ubuntu-24.04-arm | product VST3 for Linux aarch64 |"
             echo "| MOWJ-Mac-Ableton-x86_64 | macOS Intel VST3 kit (Mac qualification) |"
             echo "| MOWJ-Mac-Ableton-arm64 | macOS ARM VST3 kit (Mac qualification) |"
-            echo "| mowj-ipad-web | experimental iPad preview build, published under ipad-experimental/<commit> |"
-            echo "| mowj-ipad-preview-url | the exact preview URL for the physical iPad session |"
+            echo "| mowj-ipad-web | the experimental iPad candidate build for this commit |"
+            echo "| mowj-preview-published | that candidate published to the independent preview site, with its URL |"
           } > dist/RELEASE-CANDIDATE.md
       - name: Stamp the candidate
         run: |
@@ -169,8 +169,7 @@ jobs:
           test "$(cat dist/source-commit.txt)" = "$GITHUB_SHA"
           grep -q "build $GITHUB_SHA" dist/RELEASE-CANDIDATE.md
           # The macOS and iPad artifacts are stamped by their own workflows for
-          # this one commit; the physical acceptance package checks all of them
-          # together before the device session.
+          # this one commit; the package job checks all of them together.
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-studio-candidate
@@ -180,4 +179,145 @@ jobs:
         with:
           name: mowj-studio-candidate-tarball
           path: ${{ runner.temp }}/mowj-studio-candidate.tar.gz
+          if-no-files-found: error
+  preview:
+    needs: [candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mowj-studio-candidate
+          path: site
+      - name: The candidate is this exact commit
+        run: |
+          set -euo pipefail
+          test "$(cat site/source-commit.txt)" = "$GITHUB_SHA"
+          grep -q "build $GITHUB_SHA" site/RELEASE-CANDIDATE.md
+          test -s site/sw.js
+          test -s site/index.html
+          test -s site/shared-studio/studio.wasm
+      - name: Publish the candidate to the independent preview site
+        env:
+          PREVIEW_TOKEN: ${{ secrets.PREVIEW_TOKEN }}
+          PREVIEW_REPOSITORY: ${{ vars.PREVIEW_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PREVIEW_TOKEN:-}" || -z "${PREVIEW_REPOSITORY:-}" ]]; then
+            echo '::warning::Preview not published: add the PREVIEW_TOKEN secret and the PREVIEW_REPOSITORY variable, then re-run this job.'
+            exit 0
+          fi
+          # The preview site is this exact candidate, checksummed without its
+          # own manifest, so the device loads the verified bytes.
+          (cd site && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
+          url="https://${PREVIEW_REPOSITORY%%/*}.github.io/${PREVIEW_REPOSITORY#*/}/?studio=1"
+          printf '%s\n' "$url" | tee preview-url.txt
+          git clone --depth 1 "https://x-access-token:${PREVIEW_TOKEN}@github.com/${PREVIEW_REPOSITORY}.git" preview
+          find preview -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a site/. preview/
+          (
+            cd preview
+            git add -A
+            git -c user.name='MOWJ Preview' -c user.email='preview@mowj.invalid' \
+              commit -m "Publish the accepted studio candidate ${GITHUB_SHA}"
+            git push
+          )
+          echo "Preview: $url" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-preview-published
+          path: |
+            preview-url.txt
+            site/SHA256SUMS
+          if-no-files-found: error
+  package:
+    needs: [preview]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: mowj-studio-candidate
+          path: acceptance/studio
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sy1-vst3-linux-*
+          path: acceptance/linux
+      - name: Collect the macOS and iPad runs for this commit
+        run: |
+          set -euo pipefail
+          collect () {
+            local workflow="$1" name="$2" id
+            for _ in $(seq 1 100); do
+              id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$SHA" \
+                --status completed --limit 1 --json databaseId,conclusion \
+                --jq '.[0] | select(.conclusion=="success") | .databaseId')
+              test -n "$id" && break
+              sleep 15
+            done
+            test -n "$id" || { echo "$workflow has no successful run for $SHA" >&2; exit 1; }
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --dir "acceptance/$name"
+          }
+          collect "mowj-mac-qualification.yml" mac
+          collect "mowj-ipad-pages.yml" ipad
+      - name: Every artifact carries this exact commit
+        run: |
+          set -euo pipefail
+          test "$(cat acceptance/studio/source-commit.txt)" = "$SHA"
+          for stamp in $(find acceptance -name source-commit.txt -o -name '*.commit' | grep -v 'acceptance/studio/source-commit.txt'); do
+            test "$(cat "$stamp")" = "$SHA"
+          done
+          test -s acceptance/mac/MOWJ-Mac-Ableton-x86_64/MOWJ-Mac-Ableton-x86_64.zip
+          test -s acceptance/mac/MOWJ-Mac-Ableton-arm64/MOWJ-Mac-Ableton-arm64.zip
+          test -s acceptance/ipad/mowj-ipad-web/index.html
+      - name: Assemble the package with its checksums
+        run: |
+          set -euo pipefail
+          name="MOWJ-Physical-Acceptance-${SHA::12}"
+          package="$RUNNER_TEMP/$name"
+          mkdir -p "$package/studio" "$package/mac/x86_64" "$package/mac/arm64" \
+            "$package/linux" "$package/ipad"
+          cp -a acceptance/studio/. "$package/studio/"
+          cp -a acceptance/mac/MOWJ-Mac-Ableton-x86_64/. "$package/mac/x86_64/"
+          cp -a acceptance/mac/MOWJ-Mac-Ableton-arm64/. "$package/mac/arm64/"
+          cp -a acceptance/ipad/mowj-ipad-web/. "$package/ipad/"
+          cp -a acceptance/linux/. "$package/linux/"
+          cp docs/MOWJ-PHYSICAL-ACCEPTANCE.md "$package/ACCEPTANCE.md"
+          {
+            echo "# MOWJ Studio physical acceptance — $SHA"
+            echo
+            echo "One commit, one result set. For each bench record: OS version,"
+            echo "browser or host version, audio device, sample rate, buffer size,"
+            echo "output route and power state. A result without them is not a record."
+            echo
+            echo "The 32-frame callback target is step 6 of ACCEPTANCE.md."
+            echo
+            echo "## Studio preview"
+            echo
+            echo "The independent preview site is published from the same candidate;"
+            echo "its URL is in the mowj-preview-published artifact of this run."
+            echo
+            echo "## macOS / Ableton"
+            ls -1 "$package/mac/x86_64" "$package/mac/arm64"
+            echo
+            echo "## Linux VST3"
+            ls -1 "$package/linux"
+          } > "$package/README.md"
+          # The manifest never lists itself.
+          (cd "$package" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd "$RUNNER_TEMP" && zip -q -r "$name.zip" "$name")
+          sha256sum "$RUNNER_TEMP/$name.zip" > "$RUNNER_TEMP/$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOWJ-Physical-Acceptance
+          path: |
+            ${{ runner.temp }}/MOWJ-Physical-Acceptance-*.zip
+            ${{ runner.temp }}/MOWJ-Physical-Acceptance-*.zip.sha256
           if-no-files-found: error

@@ -31,25 +31,23 @@ them from the run's Artifacts:
 | `MOWJ-Mac-Ableton-x86_64` | macOS Intel VST3 kit with its qualification |
 | `MOWJ-Mac-Ableton-arm64` | macOS ARM VST3 kit with its qualification |
 
-The experimental iPad preview is published under its own versioned path,
-`ipad-experimental/<commit>/`, and each accepted run attaches its exact URL and
-a report of the preserved file counts as `mowj-ipad-preview-url`. Before it is
-added, every file of the deployed site is compared with its source: the whole
-root against the archived deployment, and the stable `ipad/` release (public
-`a4c064e`) against its own service-worker file list. The stable release and its
-service worker are never replaced.
+The experimental iPad preview is built and verified in this repository
+(`mowj-ipad-web`, with its `source-commit.txt`) and published by the `preview`
+job to a separate GitHub Pages site, which attaches its exact URL and checksums
+as `mowj-preview-published`. The production site, its service worker and the
+stable `ipad/` release are never touched, and no file on Main changes.
 
-Safe preview procedure: widen the `github-pages` environment rule once
-(Settings → Environments → github-pages → Deployment branches), then dispatch
-`MOWJ iPad Web candidate` with `deploy: true` for the accepted commit. An
-ordinary push never deploys.
+One-time approval for that separate site: create the preview repository, add a
+`PREVIEW_TOKEN` secret with contents write on it and a `PREVIEW_REPOSITORY`
+variable (`owner/name`), and set its Pages source to GitHub Actions. Until
+then the `preview` job records that it did not publish.
 
 AI Studio is a source backup destination only: the app publishes from its own
 accepted candidate, and the checked-in assets under `public/shared-studio` stay
 a coherent set. For the build recipe and release checks, see the
 [documentation index](docs/README.md).
 
-The physical iPad session is prepared by the
-[physical acceptance package](freemilk://file?path=.github/workflows/mowj-acceptance-package.yml),
-which collects the accepted candidate, both Mac kits, both Linux VST3 bundles and
-the preview URL for one exact commit.
+The physical iPad session is prepared by the `package` job in
+[software acceptance](freemilk://file?path=.github/workflows/software-acceptance.yml),
+which collects the accepted candidate, both Mac kits, both Linux VST3 bundles,
+the iPad build and the 32-frame target in one exact-commit package.

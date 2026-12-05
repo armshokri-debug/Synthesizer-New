@@ -14,11 +14,12 @@ checkpoint `be0b071` and the public release `a4c064e`.
 | `vst3` | `software-acceptance.yml` | the product VST3 on Linux Intel (`ubuntu-24.04`) and Linux ARM (`ubuntu-24.04-arm`) with host validation |
 | `candidate` | `software-acceptance.yml` | needs `acceptance`, `presets` and `vst3`: the built studio, its WASM gate against the built resources, a manifest of every artifact, the downloadable candidate and tarball |
 | `mac` | `mowj-mac-qualification.yml` | the production-identity VST3 on macOS Intel (`macos-15-intel`) and ARM (`macos-15`) with pluginval and the Steinberg validator, packaged for Ableton |
-| `verify` | `mowj-ipad-pages.yml` | the experimental iPad build: the qualified WASM, the C++ ABI, the controls, and its own path `ipad-experimental/<commit>/`, with the stable release and its service worker byte-for-byte untouched |
+| `verify` | `mowj-ipad-pages.yml` | the experimental iPad build: the qualified WASM, the C++ ABI, the controls, and its artifact for this commit. It never touches the production Pages tree |
 | `studio` | `studio-integration-check.yml` | the browser gates (Chrome, `vite preview`) |
 | `golden` | `golden-pcm.yml` | the worklet and drum fixtures against the pinned checkpoint |
 | `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds at 64-frame blocks and a sustained minute at 128-frame blocks; a strict miss fails the workflow, and the 32-frame run is measured and recorded without gating |
-| `package` | `mowj-acceptance-package.yml` | after the release workflows finish for one commit: the candidate, both Mac kits, both Linux VST3 bundles, the preview URL and the protocol in `MOWJ-Physical-Acceptance-<commit>.zip` |
+| `preview` | `software-acceptance.yml` (job) | publishes the exact candidate to the independent preview site: its checksums are verified first, and the URL is attached as `mowj-preview-published` |
+| `package` | `software-acceptance.yml` (job) | collects the successful macOS, iPad and VST3 runs for this commit, checks every stamp, and packages them with `SHA256SUMS` as `MOWJ-Physical-Acceptance` |
 
 AI Studio is a source backup destination only. Its workflow is
 `workflow_dispatch` and no release gate waits for it; the resource manifest
@@ -34,42 +35,36 @@ and `MOWJ-Mac-Ableton-arm64.zip` with the qualification kit, source commit
 and architecture. Results: Intel `10 m 36 s` (job 145617092182) and ARM
 `2 m 53 s` (job 145617091903), both passed at `f96e2c8`.
 
-## Isolated iPad preview
+## Independent iPad preview
 
 `verify` in `mowj-ipad-pages.yml` builds the experimental preview (no shared
-preparation) and adds only `ipad-experimental/<commit>/` to the whole deployed
-site:
+preparation), checks its WASM, C++ ABI and controls, and attaches it as
+`mowj-ipad-web` with its `source-commit.txt`. It never touches the production
+Pages tree and does not attempt to reconstruct it.
 
-- the root is the archived deployment, and every file of it is compared with
-  the live URL byte for byte (`index.html`, `sw.js`, `manifest.webmanifest`,
-  the icons and every hashed asset), not only the page and the service worker;
-- the stable iPad release is verified by its `ipad/source-commit.txt` (the
-  public `a4c064e`) and its whole shell, every file its own service worker
-  lists plus its page, manifest, icon and commit stamp;
-- the preview is the only file added, and it carries its own service worker.
+`preview` (a job in `software-acceptance.yml`) takes that exact candidate,
+checksums it without its own manifest (`find . -type f ! -name SHA256SUMS`) and
+publishes it to a separate GitHub Pages repository. The candidate's service
+worker derives its cache prefix from the deployment path (`sy1-` at a site root,
+`mowj-preview-` elsewhere), so it can never delete the stable release's cache
+and the root service worker cannot serve it. The preview URL and the
+checksums are attached as `mowj-preview-published`.
 
-Each deployment path gets its own cache prefix: `sy1-` at the root,
-`mowj-ipad-` under `/ipad/` and `mowj-preview-` under `/ipad-experimental/`,
-so the preview's activation can never delete the stable release's cache, and
-the root service worker cannot be made to serve it under the root shell.
-
-Each run attaches its exact URL and a report of the preserved file counts as
-`mowj-ipad-preview-url`. The `deploy` job never runs on a push: it needs the
-`github-pages` environment rule widened once in
-Settings → Environments → github-pages → Deployment branches, and is then
-dispatched by hand with `deploy: true` for the accepted commit. The verified
-`github-pages` artifact can be deployed without re-running the build.
+The one approval needed is the external site itself, once: create the preview
+repository, add a `PREVIEW_TOKEN` secret with contents write on it and a
+`PREVIEW_REPOSITORY` variable (`owner/name`), and set its Pages source to
+GitHub Actions. No file on Main and no permission on this repository changes.
 
 ## One commit for every artifact
 
 Every release artifact is stamped with `source-commit.txt` (the Linux candidate,
 both Mac kits and the experimental iPad build) or `<runner>.commit` (both VST3
 bundles), and each workflow checks its stamp against `GITHUB_SHA` before it
-uploads. `mowj-acceptance-package.yml` is dispatched by hand with the accepted commit
-(it cannot trigger from a workflow completion, because that would need a file on
-Main). It collects the successful run of each release workflow for that commit,
-checks all stamps against it and packages them together, so the physical
-session always tests one exact commit. It writes nothing to the repository.
+uploads. `package` (a job in `software-acceptance.yml`) collects the successful macOS,
+iPad and VST3 runs for the same commit, checks every stamp against it, copies
+the studio candidate, both Mac kits, both VST3 bundles and the iPad build into
+`MOWJ-Physical-Acceptance-<commit>.zip`, and verifies its `SHA256SUMS` (which
+never lists itself). It uploads the package and its zip checksum.
 
 ## Factory preset banks, in TypeScript, C++ and WASM
 
@@ -164,13 +159,12 @@ downloaded from the run's page under Artifacts.
 
 ## What this does not establish
 
-- The GitHub Pages step that publishes the versioned preview is a hand
-  dispatch: the `github-pages` environment protection rule for
-  `dev/mowj-transport-state` has to be widened once (Settings → Environments
-  → github-pages → Deployment branches), then the iPad workflow is dispatched
-  with `deploy: true` for the accepted commit and publishes its `github-pages`
-  artifact (28,106,892 bytes with `ipad-experimental/e07ffff1c8aa/` beside the
-  untouched root). No code change is needed.
+- The independent preview site needs one external step, and it is the only one:
+  create its repository, add a `PREVIEW_TOKEN` secret with contents write on it
+  and a `PREVIEW_REPOSITORY` variable, and set its Pages source to GitHub
+  Actions. Until then the `preview` job records that it did not publish, and
+  the production Pages tree, its service worker and the stable `ipad/` release
+  are never touched.
 - No physical-device acceptance: the protocol in
   [physical acceptance](MOWJ-PHYSICAL-ACCEPTANCE.md) still needs the two
   benches. A runner, a virtual audio device and a headless browser never close
