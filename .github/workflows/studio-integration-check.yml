@@ -27,7 +27,9 @@ jobs:
       - name: Verify original instrument Edit and existing drum integration
         shell: bash
         run: |
-          set -euo pipefail
+          # The checks below report their own result instead of aborting on the
+          # first non-zero exit, so a single failure stays attributable.
+          set -uo pipefail
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           "$SY1_CHROME_BIN" --version
           export CHROME_LOG_FILE=/tmp/sy1-chromium.log
@@ -39,20 +41,30 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:4178/ >/dev/null
-          node scripts/studio-unified-edit-verify.mjs
-          node scripts/yazd-design-verify.mjs
-          node scripts/tehran-design-verify.mjs
-          node scripts/bushehr-design-verify.mjs
-          node scripts/studio-midi-workflow-verify.mjs
-          node scripts/studio-phase7-8c-verify.mjs
-          node scripts/studio-mix-recovery-verify.mjs
-          node scripts/daw-preview-cancel-pcm.mjs
-          node scripts/daw-preview-cancel-pcm.mjs arrangement
-          node scripts/daw-preview-cancel-pcm.mjs record
-          node scripts/studio-realtime-stress.mjs
-          node scripts/audio-score-stall-pcm.mjs
-          node scripts/studio-finite-score-verify.mjs
-          node scripts/studio-four-track-buffered-verify.mjs
+          failed=0
+          # Each browser check reports its own name, so a failure stays
+          # attributable instead of aborting the whole integration session.
+          check () {
+            echo "::group::$*"
+            if "$@"; then echo "PASS $*"; else echo "::error::$* failed"; failed=1; fi
+            echo "::endgroup::"
+          }
+          check node scripts/studio-unified-edit-verify.mjs
+          check node scripts/yazd-design-verify.mjs
+          check node scripts/tehran-design-verify.mjs
+          check node scripts/bushehr-design-verify.mjs
+          check node scripts/studio-midi-workflow-verify.mjs
+          check node scripts/studio-phase7-8c-verify.mjs
+          check node scripts/studio-mix-recovery-verify.mjs
+          check node scripts/daw-preview-cancel-pcm.mjs
+          check node scripts/daw-preview-cancel-pcm.mjs arrangement
+          check node scripts/daw-preview-cancel-pcm.mjs record
+          check node scripts/studio-realtime-stress.mjs
+          check node scripts/audio-score-stall-pcm.mjs
+          check node scripts/studio-finite-score-verify.mjs
+          check node scripts/studio-four-track-buffered-verify.mjs
+          check node scripts/mowj-transport-overlap-check.mjs
+          test "$failed" -eq 0
       - uses: actions/upload-artifact@v4
         with:
           name: sy1-studio-preview
