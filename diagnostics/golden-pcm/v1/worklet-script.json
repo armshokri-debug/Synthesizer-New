@@ -1,0 +1,44 @@
+{
+  "version": "golden-v1",
+  "description": "One scripted performance, rendered by every worklet processor. Times are in frames so the same fixture applies at any sample rate. A runner must not edit this file to pass: a mismatch is a DSP or contract change.",
+  "blocks": 180,
+  "framesPerBlock": 128,
+  "tolerance": 0,
+  "toleranceNote": "0 means bit-exact, which is the only fair budget for the same implementation rendered twice. A runner that compares across languages must take its tolerance from the language pair, not from this file.",
+  "engines": ["analog", "sy1", "fm", "vector"],
+  "rates": [44100, 48000, 96000],
+  "script": [
+    {
+      "block": 0,
+      "messages": [
+        {"t":"on","id":1,"midi":48,"vel":0.7,"atFrames":0},
+        {"t":"on","id":2,"midi":51,"vel":0.7,"atFrames":0},
+        {"t":"on","id":3,"midi":54,"vel":0.7,"atFrames":0},
+        {"t":"on","id":4,"midi":57,"vel":0.7,"atFrames":0},
+        {"t":"on","id":5,"midi":60,"vel":0.7,"atFrames":0},
+        {"t":"on","id":6,"midi":63,"vel":0.7,"atFrames":0},
+        {"t":"on","id":7,"midi":66,"vel":0.7,"atFrames":0},
+        {"t":"on","id":8,"midi":69,"vel":0.7,"atFrames":0}
+      ]
+    },
+    {"block": 20, "messages": [{"t":"mod","v":0.7}]},
+    {"block": 40, "messages": [{"t":"bend","v":0.3}]},
+    {"block": 60, "messages": [{"t":"glide","id":1,"midi":62,"cents":15,"glide":0.08,"atFrames":0}]},
+    {
+      "block": 80,
+      "messages": [
+        {"t":"on","id":9,"midi":60,"vel":0.8,"atFrames":64},
+        {"t":"on","id":10,"midi":61,"vel":0.8,"atFrames":64},
+        {"t":"on","id":11,"midi":62,"vel":0.8,"atFrames":64},
+        {"t":"on","id":12,"midi":63,"vel":0.8,"atFrames":64},
+        {"t":"on","id":13,"midi":64,"vel":0.8,"atFrames":64},
+        {"t":"on","id":14,"midi":65,"vel":0.8,"atFrames":64},
+        {"t":"on","id":15,"midi":66,"vel":0.8,"atFrames":64},
+        {"t":"on","id":16,"midi":67,"vel":0.8,"atFrames":64}
+      ]
+    },
+    {"block": 100, "messages": [{"t":"kill","id":9,"atFrames":48}]},
+    {"block": 110, "messages": [{"t":"off","id":10,"atFrames":32}]},
+    {"block": 130, "messages": [{"t":"alloff"}]}
+  ]
+}

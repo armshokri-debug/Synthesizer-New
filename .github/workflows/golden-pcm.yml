@@ -1,0 +1,33 @@
+name: Golden PCM fixtures
+# Renders one versioned performance through every worklet processor and its
+# pinned architecture checkpoint, with the portable classes in the same run.
+# It is a software gate only: no browser, no device, no deployment.
+on:
+  push:
+    branches: [dev/mowj-transport-state]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'diagnostics/golden-pcm/**'
+      - 'scripts/golden-pcm.ts'
+      - 'src/engine/worklet/**'
+      - '.github/workflows/golden-pcm.yml'
+permissions:
+  contents: read
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - name: Worklet processors against the pinned checkpoint
+        run: bun scripts/golden-pcm.ts
+      - name: Portable classes against their pinned references
+        run: bun scripts/audio-dsp-parity.ts
