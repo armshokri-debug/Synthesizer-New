@@ -1,0 +1,123 @@
+# MOWJ Studio — software acceptance and downloadable candidate
+
+One push to `dev/mowj-transport-state` runs one coordinated set of software
+gates and publishes a studio build that can be downloaded from the run page.
+Nothing is merged, deployed or promoted: Main stays `6a96e6f`, the architecture
+checkpoint `be0b071` and the public release `a4c064e`.
+
+## What one push runs
+
+| Job | Workflow | Runs |
+| --- | --- | --- |
+| `acceptance` | `software-acceptance.yml` | `npm run test:acceptance` (lint, 202 unit tests, controls, real WASM, real native DSP) and the C++ engines against the pinned checkpoint |
+| `presets` | `software-acceptance.yml` | every factory preset bank in TypeScript, the generated C++ constants and the compiled WASM module |
+| `vst3` | `software-acceptance.yml` | the product VST3 on Linux Intel (`ubuntu-24.04`) and Linux ARM (`ubuntu-24.04-arm`) with host validation |
+| `candidate` | `software-acceptance.yml` | the built studio, its WASM gate against the built resources, and the downloadable artifacts |
+| `studio` | `studio-integration-check.yml` | the browser gates (Chrome, `vite preview`) |
+| `golden` | `golden-pcm.yml` | the worklet and drum fixtures against the pinned checkpoint |
+| `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds and one sustained minute |
+| `verify` | `gemini-engine-parity.yml` | the qualified resources, the Gemini-style server and the built preview |
+
+## Factory preset banks, in TypeScript, C++ and WASM
+
+`scripts/factory-presets-check.ts` reads the banks the TypeScript machines
+declare, compares them with the generated `native/rebuild/factory_presets.hpp`
+(regenerated from the same sources) and then renders every program twice: once
+through the real C++ engine (`native/web/factory_preset_probe.cpp`) and once
+through the compiled `public/shared-studio/studio.wasm`.
+
+- 280 factory programs across 11 machines, identical in TypeScript and C++.
+- Every program rendered by both real renderers at 48 kHz, every one audible.
+- The C++/WASM comparison carries a stated budget of `1e-6` absolute plus
+  `1e-4` relative, because the WASM build uses SIMD and the probe is compiled
+  for the host. It is never called bit-exact.
+
+## Real-renderer PCM, not a node-graph model
+
+`native/web/compare-pcm.sh`, `compare-fx-pcm.sh` and `compare-fm-pcm.sh` build
+the same probe against `be0b071` and against the current source and compare the
+rendered files:
+
+- 1,179,648 bit-identical synth samples: 3 rates, 4 filters, 3 block sizes,
+  automation, glide, polyphony and release.
+- 4,514,400 bit-identical FX samples per pair: 3 rates, 3 partitions, stereo
+  sends, decay tails and live FX changes.
+- 1,179,648 bit-identical FM samples: 8 algorithms, 3 rates, 3 block sizes,
+  ratio, pitch bend, vibrato, glide and release.
+
+The worklet and drum fixtures (`golden-pcm.yml`) add the browser-side engines:
+`analog`, `sy1`, `fm`, `vector` and `strings` bit-exact at 44.1, 48 and 96 kHz,
+and the drum kit and its glue bus bit-exact at the same rates, with the glue
+reaching the comparison (GLUE 0 and GLUE 1 render different buses). The drum
+fixture is rendered through a deterministic node-graph model, stated as such: it
+proves the drum graph and its parameters are unchanged, not a browser's samples.
+
+## Automation, modulation and effect tails
+
+The native suite in `acceptance` covers the real C++ engines:
+
+- `fx_automation_test`: FX automation time constants and sample-domain block
+  invariance at 44.1 and 48 kHz.
+- `reverb_test`: reference-topology impulse, max error `3.77e-15` at 44.1 kHz
+  and `1.57e-10` at 48 kHz, stereo isolation and modulated decay.
+- `fx_eco_test`: inactive wet paths, active effects exact PCM, no stale tails on
+  wake, block invariance at two rates.
+- `tick_filter_ramp_test`: exact PCM for instant and ramped setters at 4 block
+  sizes and both rates.
+- `live_controls_test` and `studio_macro_test`: typed live control routing and
+  focused numeric automation with exact sample offsets.
+
+## State-preserving graph transitions
+
+- Native: `studio_playback_test` holds `held voice and reverb PCM across a
+  graph swap` at two rates and four block sizes, and drains a removed track's
+  effect tail without callback allocation.
+- WASM handover: `native/web/score-continuity.mjs` renders the shared
+  prepare/attach pair and requires `identical uninterrupted and edited Web PCM,
+  private and shared WASM, 8 rate/buffer pairs`.
+- WASM in place: `native/web/state-transition-wasm.mjs` refuses a part swap
+  that would cut a sounding note, replaces a part ahead of the renderer's
+  position and writes four parameters in place, then measures the replaced part
+  against the same run without it. Recorded results:
+  `44100: beat 0.0464 kept, energy 105.403 -> 4684.608, new part window
+  530.158 against 330.264 (difference 0.7048), no page miss` and
+  `48000: beat 0.0427 kept, energy 90.391 -> 5062.257, new part window
+  1380.406 against 1186.590 (difference 0.8951), no page miss`.
+
+## Sustained native deadline
+
+`native-deadline-qualification.yml` runs the matrix, the fixed-arithmetic
+control, the Studio probe for ten seconds and the same probe for one sustained
+minute at 48 kHz with 32-frame blocks, on a pinned core, with
+`--require-deadlines`. `product_sustain_stress` adds held six-note chords and
+full cutoff/resonance sweeps with `0/4096` CPU and wall misses at both rates.
+
+## VST3 on Intel and ARM Linux
+
+`vst3` fetches JUCE `8.0.15`, bundles the engine and the UI
+(`plugin/prepare.sh`), configures the headless product build and builds
+`SY1_VST3` plus the host simulation on `ubuntu-24.04` (x86_64) and
+`ubuntu-24.04-arm` (aarch64). `ctest -R production-native-host` runs against
+the built plugin, and each job uploads the VST3 bundle with its build record.
+The product identity, bundle id and formats are the repository's own.
+
+## Downloadable candidate
+
+`candidate` builds `npm run build:studio`, re-runs the WASM gate against the
+built resources, writes `dist/source-commit.txt` and uploads
+`mowj-studio-candidate` (the whole `dist`) and
+`mowj-studio-candidate-tarball` (`mowj-studio-candidate.tar.gz`). Both are
+downloaded from the run's page under Artifacts.
+
+## What this does not establish
+
+- No physical-device acceptance: the protocol in
+  [physical acceptance](MOWJ-PHYSICAL-ACCEPTANCE.md) still needs the two
+  benches. A runner, a virtual audio device and a headless browser never close
+  it.
+- No macOS AU/VST3 build and no Ableton session; those need the macOS
+  qualification workflow and a Mac.
+- No realtime browser audio in this runner: the built preview loads, and the
+  Gemini-style job records Chromium and WebKit beside the gate instead of
+  claiming a pass. `web` PCM on a device stays an item of its own.
+- The missing `52da5bc` checkpoint was not reconstructed.
