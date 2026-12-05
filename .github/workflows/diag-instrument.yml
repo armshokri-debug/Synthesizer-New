@@ -1,0 +1,49 @@
+name: Instrument faceplate diagnostic
+# Runs only the gates that touch the instrument host, with no chrome-log
+# tail, so a failure is readable at the end of the log. Delete once the
+# instrument host contract is green in the integration job.
+on:
+  push:
+    branches: [dev/mowj-transport-state]
+permissions:
+  contents: read
+jobs:
+  faceplate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - name: Instrument faceplate gates
+        shell: bash
+        run: |
+          set -uo pipefail
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          npm run preview -- --host 127.0.0.1 --port 4178 > /tmp/preview.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4178/ >/dev/null
+          failed=0
+          check () {
+            log="/tmp/$1.log"
+            echo "::group::$1"
+            if node "scripts/$1.mjs" >"$log" 2>&1; then
+              grep -E '^(PASS|YAZD|TEHRAN)' "$log" || echo "PASS $1"
+            else
+              echo "::error::$1 failed"
+              failed=1
+              grep -vE 'dbus|vaapi|sandbox_linux|NameHasOwner|UPower|audio_manager|socket buffer|ERROR:' "$log" | tail -30
+            fi
+            echo "::endgroup::"
+          }
+          check mowj-instrument-host-check
+          check studio-unified-edit-verify
+          check yazd-design-verify
+          check tehran-design-verify
+          exit "$failed"

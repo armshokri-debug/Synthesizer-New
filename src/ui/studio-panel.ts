@@ -11,6 +11,7 @@ import { renderOrientalPanelHtml } from "./oriental-view";
 import { getScale } from "../engine/scales";
 import { snapRegionTick } from "../studio/midi-regions";
 import { bindRegionControls, renderRegions } from "./studio-regions";
+import { applyInstrumentHostPage } from "./panel";
 /**
  * SY-1 Studio UI — Phase 4 Professional DAW Workspace
  *
@@ -108,6 +109,9 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   document.documentElement.classList.add("is-studio","is-studio-instrument");
   applySkin(getStudioMachineDef(studioEngine.getFocusedTrack().machineId).skin);
   host.innerHTML=renderProjectInstrumentHtml();
+  // The machine layouts hide every section that is not marked for the active
+  // page, so the page filter has to be applied on this host as well.
+  applyInstrumentHostPage(host,instPageFilter);
   if(library)host.querySelector(".synth-panel")?.appendChild(library);
   if(webCityUI()){
     cachedPlayheadEls=Array.from(host.querySelectorAll<HTMLElement>("[data-st-playhead]"));

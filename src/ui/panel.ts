@@ -477,6 +477,59 @@ function setConnOpen(v: boolean): void {
   if (v) updateMidiBarDOM();
 }
 
+/**
+ * Mark the sections one page shows and update the matching tabs.
+ *
+ * Every machine layout hides the `.synth-sec` elements that are not marked
+ * `.is-on-page`, and both the standalone faceplate and the Studio instrument
+ * page render that same section markup from `renderOriginalFaceplate`. The
+ * page filter therefore has to be applied on both hosts: a section rendered
+ * into the Studio page without this mark is hidden, which also hides its keys
+ * and makes the faceplate look unresponsive. Applying it in one function
+ * keeps the two hosts from drifting apart again.
+ */
+export function markPanelPage(
+  panel: HTMLElement | null,
+  page: string,
+  pages: readonly string[],
+  alsoShow?: string
+): void {
+  if (!panel) return;
+  const ids = pages.length
+    ? pages
+    : [...new Set([...panel.querySelectorAll<HTMLElement>(".synth-sec")]
+        .map((el) => el.getAttribute("data-page") || "")
+        .filter(Boolean))];
+  const valid = page === "all" || !ids.length || ids.includes(page) ? page : ids[0] ?? "all";
+  panel.setAttribute("data-page", valid);
+
+  const active = new Set<string>(valid === "all" ? ids : [valid]);
+  if (valid !== "all" && alsoShow && alsoShow !== valid) active.add(alsoShow);
+
+  const visible: HTMLElement[] = [];
+  panel.querySelectorAll<HTMLElement>(".synth-sec").forEach((el) => {
+    const on = active.has(el.getAttribute("data-page") || "");
+    el.classList.toggle("is-on-page", on);
+    el.classList.remove("is-page-first");
+    if (on) visible.push(el);
+  });
+  if (visible[0]) visible[0].classList.add("is-page-first");
+  panel.setAttribute("data-count", String(visible.length));
+
+  panel.querySelectorAll<HTMLElement>(".synth-tab").forEach((t) => {
+    const pg = t.getAttribute("data-page") || "";
+    t.classList.toggle("active", valid === "all" ? pg === "all" : active.has(pg));
+    t.setAttribute("aria-selected", pg === valid ? "true" : "false");
+  });
+}
+
+/** Apply the page filter to the Studio instrument host. The panel markup is
+ * the authority for that track's pages, so the filter is validated against
+ * the rendered sections instead of the standalone machine. */
+export function applyInstrumentHostPage(host: HTMLElement, page: string): void {
+  markPanelPage(host.querySelector<HTMLElement>(".synth-panel"), page, []);
+}
+
 function applyPageVisibility(): void {
   if (document.getElementById("sy1-panel")?.dataset.studioInstrument) return;
   const m = cityInstrumentLayout(getMachine());
@@ -484,36 +537,17 @@ function applyPageVisibility(): void {
   const shell = document.querySelector<HTMLElement>(".sy1-shell");
   if (!panel) return;
   if (!(allowAllPage() && currentPage === "all") && !m.pages.some((p) => p.id === currentPage)) currentPage = m.pages[0].id;
-  panel.setAttribute("data-page", currentPage);
 
-  const activePages = new Set<string>(currentPage === "all" ? m.pages.map(p => p.id) : [currentPage]);
   const wideFitPaged = !allowAllPage() && !!shell && shell.classList.contains("is-fit-paged") && window.innerWidth >= 761;
+  let companion: string | undefined;
   if (wideFitPaged && m.pages.length > 1) {
     const curSecs = m.sections.filter((s) => s.page === currentPage);
     if (curSecs.length === 1) {
       const idx = m.pages.findIndex((p) => p.id === currentPage);
-      const companion = m.pages[idx + 1] || m.pages[idx - 1];
-      if (companion) activePages.add(companion.id);
+      companion = (m.pages[idx + 1] || m.pages[idx - 1])?.id;
     }
   }
-
-  const visibleSecs: HTMLElement[] = [];
-  panel.querySelectorAll<HTMLElement>(".synth-sec").forEach((el) => {
-    const on = activePages.has(el.getAttribute("data-page") || "");
-    el.classList.toggle("is-on-page", on);
-    el.classList.remove("is-page-first");
-    if (on) visibleSecs.push(el);
-  });
-  if (visibleSecs[0]) visibleSecs[0].classList.add("is-page-first");
-  panel.setAttribute("data-count", String(visibleSecs.length));
-
-  panel.querySelectorAll<HTMLElement>(".synth-tab").forEach((t) => {
-    const pg = t.getAttribute("data-page") || "";
-    const isPrimary = pg === currentPage;
-    const isShown = activePages.has(pg);
-    t.classList.toggle("active", currentPage === "all" ? isPrimary : isShown);
-    t.setAttribute("aria-selected", isPrimary ? "true" : "false");
-  });
+  markPanelPage(panel, currentPage, m.pages.map((p) => p.id), companion);
 }
 
 export function setPanelPage(id: string): void {
