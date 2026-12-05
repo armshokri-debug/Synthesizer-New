@@ -26,17 +26,25 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps webkit
       - name: Start a virtual audio device for the browser
+        shell: bash
         run: |
+          set -uo pipefail
           sudo apt-get update
-          sudo apt-get install -y pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1 -n \
-            --load="module-native-protocol-unix socket=/tmp/pulse-native auth-anonymous=1" \
+          sudo apt-get install -y pulseaudio pulseaudio-utils || true
+          export PULSE_RUNTIME_PATH="$RUNNER_TEMP/pulse"
+          mkdir -p "$PULSE_RUNTIME_PATH"
+          # No session bus on this runner, so PulseAudio is started with an
+          # explicit runtime directory and a null sink it owns itself.
+          pulseaudio --daemonize=yes --exit-idle-time=-1 --log-target=stderr -n \
+            --load="module-native-protocol-unix socket=$PULSE_RUNTIME_PATH/native auth-anonymous=1" \
             --load="module-null-sink sink_name=mowj-out rate=48000 channels=2" \
             --load="module-always-sink" || true
-          pactl set-default-sink mowj-out
-          pactl info | head -4
-          echo "PULSE_SERVER=unix:/tmp/pulse-native" >> "$GITHUB_ENV"
-          echo "SDL_AUDIODRIVER=pulseaudio" >> "$GITHUB_ENV"
+          export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
+          printf 'PULSE_SERVER=%s\n' "$PULSE_SERVER" >> "$GITHUB_ENV"
+          pulsectl_status=0
+          pactl info || pulsectl_status=$?
+          echo "pactl exit=$pulsectl_status"
+          pactl list short sinks || true
       - name: Cold and warm startup marks under WebKit
         env:
           PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
