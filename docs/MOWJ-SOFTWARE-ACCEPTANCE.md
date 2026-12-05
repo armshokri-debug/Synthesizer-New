@@ -38,14 +38,15 @@ and architecture. Results: Intel `10 m 36 s` (job 145617092182) and ARM
 ## Approved city designs
 
 `city-performance.ts` is the approved function exactly as `a4c064e` has it: a
-Studio track's faceplate keeps its city view. The city layouts hide their
-sections and tabs only on the standalone `#sy1-panel` host; the Studio host marks
-itself with `data-studio-instrument`, so the Studio instrument page keeps the
-whole approved faceplate — the V16 artwork, sections, tabs, top bar with the
-Studio button, Edit Sound, Edit MIDI and the keyboard geometry — while the
-standalone performance workspace stays exactly as approved. The page filter and the
-sound view are unchanged. The already-approved design checkpoints are
-`28c4b0c`, `70f47d0` and `a4c064e`.
+city track's faceplate keeps its city view on the Studio instrument page too.
+Every city layout has the same three views, always mutually exclusive: Main
+shows the V16 artwork alone, with no parameter cards and no sound-editing tabs
+over it; Edit Sound (`data-tehran-action=sound`) hides the artwork and shows
+every sound control; Edit MIDI (`data-tehran-action=midi`) hides both and shows
+the piano roll. Bushehr keeps its own dedicated design. The page filter and the
+sound view are unchanged. The design gates measure all three views and record
+screenshots of each on desktop and iPad, and the already-approved design
+checkpoints are `28c4b0c`, `70f47d0` and `a4c064e`.
 
 `preview` publishes only after the iPad build of the release and the browser
 design gates of the same release have both passed, so the independent site never

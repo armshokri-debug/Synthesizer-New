@@ -1,8 +1,8 @@
 // The Studio instrument page renders into the standalone faceplate host
-// (#sy1-panel). This gate holds that host contract: opening the page for a
-// track renders that track's machine sections, its keys edit the focused
-// track, returning restores the standalone faceplate unchanged, and every
-// city machine renders its own sections instead of an empty shell.
+// (#sy1-panel). This gate holds that host contract: Main shows the city
+// artwork alone, Edit Sound shows that track's machine sections, its keys edit
+// the focused track, returning restores the standalone faceplate unchanged, and
+// every city machine renders its own sections instead of an empty shell.
 // Run a candidate preview first, then: node scripts/mowj-instrument-host-check.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -87,6 +87,11 @@ try {
       const open = machine => {
         engine.setTrackMachine(track.id, machine);
         document.querySelector('#st-tab-instrument').click();
+        // Main shows the city artwork alone, so the sound controls are
+        // reached through Edit Sound wherever the layout offers it.
+        const panel = document.querySelector('#sy1-panel .synth-panel');
+        const sound = document.querySelector('#sy1-panel [data-tehran-action=sound]');
+        if (panel?.dataset.tehranView === 'main' && sound) sound.click();
       };
       const back = () => document.querySelector('#st-inst-back-btn').click();
       const beforeOpen = state();
@@ -130,7 +135,7 @@ try {
   const empty = evidence.report.filter(entry => entry.opened.sections <= 0);
   assert.deepEqual(empty, [], 'Every city machine must render its sections ' + JSON.stringify(evidence));
   const hidden = evidence.report.filter(entry => entry.opened.rendered <= 0);
-  assert.deepEqual(hidden, [], 'Every rendered section must keep a box on the instrument page ' + JSON.stringify(evidence));
+  assert.deepEqual(hidden, [], 'Every rendered section must keep a box in Edit Sound ' + JSON.stringify(evidence));
   // A drum machine opened on its sequencer page shows steps rather than
   // faceplate keys, so the edit rule applies to every faceplate that has a
   // visible key, and at least one must prove the path end to end.

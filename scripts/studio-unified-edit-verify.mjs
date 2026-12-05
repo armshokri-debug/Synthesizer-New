@@ -102,7 +102,11 @@ try {
     return null;
   })()`);
   assert(editResult, "Original instrument control must edit the selected track directly");
+  // Edit Sound hides the top bar that carries the Studio button, so returning
+  // to the arrangement goes back through Main first.
   const back = () => cdp.evaluate(`(() => {
+    const sound = document.querySelector("#sy1-panel [data-tehran-action=sound]");
+    if (sound && sound.getAttribute("aria-pressed") === "true") sound.click();
     const button = document.querySelector("#sy1-panel #st-inst-back-btn");
     if (!button || !button.getClientRects().length) throw new Error("Original Studio button unavailable");
     button.click();
