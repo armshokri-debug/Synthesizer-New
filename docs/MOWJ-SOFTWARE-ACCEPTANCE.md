@@ -9,14 +9,36 @@ checkpoint `be0b071` and the public release `a4c064e`.
 
 | Job | Workflow | Runs |
 | --- | --- | --- |
-| `acceptance` | `software-acceptance.yml` | `npm run test:acceptance` (lint, 202 unit tests, controls, real WASM, real native DSP) and the C++ engines against the pinned checkpoint |
+| `acceptance` | `software-acceptance.yml` | `npm run test:acceptance` (lint, 202 unit tests, controls, real WASM, real native DSP), the vendored resource manifest, and the C++ engines against the pinned checkpoint |
 | `presets` | `software-acceptance.yml` | every factory preset bank in TypeScript, the generated C++ constants and the compiled WASM module |
 | `vst3` | `software-acceptance.yml` | the product VST3 on Linux Intel (`ubuntu-24.04`) and Linux ARM (`ubuntu-24.04-arm`) with host validation |
-| `candidate` | `software-acceptance.yml` | the built studio, its WASM gate against the built resources, and the downloadable artifacts |
+| `candidate` | `software-acceptance.yml` | needs `acceptance`, `presets` and `vst3`: the built studio, its WASM gate against the built resources, a manifest of every artifact, the downloadable candidate and tarball |
+| `mac` | `mowj-mac-qualification.yml` | the production-identity VST3 on macOS Intel (`macos-15-intel`) and ARM (`macos-15`) with pluginval and the Steinberg validator, packaged for Ableton |
+| `verify` | `mowj-ipad-pages.yml` | the isolated iPad preview: the qualified WASM, the build/C++/controls gates, and the published `ipad/` path with the root untouched |
 | `studio` | `studio-integration-check.yml` | the browser gates (Chrome, `vite preview`) |
 | `golden` | `golden-pcm.yml` | the worklet and drum fixtures against the pinned checkpoint |
-| `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds and one sustained minute |
-| `verify` | `gemini-engine-parity.yml` | the qualified resources, the Gemini-style server and the built preview |
+| `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds at 64-frame blocks and a sustained minute at 128-frame blocks |
+
+AI Studio is a source backup destination only. Its workflow is
+`workflow_dispatch` and no release gate waits for it; the resource manifest
+that it used to check is now part of `acceptance`.
+
+## macOS and Ableton
+
+`mac` builds the production-identity plugin on both macOS architectures from
+JUCE `8.0.15`, runs pluginval at strictness 10 across 44.1/48 kHz and 32-256
+frame blocks, runs the Steinberg VST3 validator, seals the bundle with
+`codesign --verify --deep --strict`, and uploads `MOWJ-Mac-Ableton-x86_64.zip`
+and `MOWJ-Mac-Ableton-arm64.zip` with the qualification kit, source commit
+and architecture. Results: Intel `10 m 36 s` (job 145617092182) and ARM
+`2 m 53 s` (job 145617091903), both passed at `f96e2c8`.
+
+## Isolated iPad preview
+
+`verify` in `mowj-ipad-pages.yml` builds the isolated preview (no shared
+preparation), keeps the existing Pages root byte-identical, adds only `ipad/`
+and publishes it, so a physical iPad can open the online preview without
+touching the root deployment.
 
 ## Factory preset banks, in TypeScript, C++ and WASM
 
