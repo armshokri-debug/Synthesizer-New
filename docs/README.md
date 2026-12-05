@@ -3,6 +3,7 @@
 | Area | Reference |
 | --- | --- |
 | Pipeline and timing audit | [DAW architecture audit](DAW-ARCHITECTURE-AUDIT.md), [audio stability](AUDIO-STABILITY-FOUNDATION.md) |
+| Transport and engine ownership | [Transport state machine integration](MOWJ-TRANSPORT-INTEGRATION.md) |
 | Regression and release gates | [Audio engine acceptance](MOWJ-AUDIO-ENGINE-ACCEPTANCE.md), [Studio test plan](SY1_STUDIO_TEST_PLAN.md) |
 | Physical iPad and Mac session | [Physical acceptance protocol](MOWJ-PHYSICAL-ACCEPTANCE.md) |
 | C++ core and host contracts | [Native overview](../native/README.md), [real-time contract](../native/REALTIME-CONTRACT.md), [VST3 bridge](native-vst3-queue-bridge.md) |
