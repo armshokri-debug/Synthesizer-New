@@ -1,7 +1,7 @@
 name: MOWJ iPad Web candidate
 on:
   push:
-    branches: [dev/mowj-ipad-web]
+    branches: [dev/mowj-ipad-web, dev/mowj-transport-state]
   workflow_dispatch:
 permissions:
   contents: read
@@ -100,3 +100,15 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/pages
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,7 +1,7 @@
-name: Gemini shared audio engine parity (no deployment)
+name: AI Studio source backup parity (not a release gate)
+# Gemini AI Studio is the source backup destination, never part of the release
+# path: this workflow runs by hand after a candidate is accepted.
 on:
-  push:
-    branches: [dev/gemini-engine-parity, dev/mowj-architecture, dev/mowj-transport-state]
   workflow_dispatch:
 permissions:
   contents: read

@@ -9,6 +9,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   acceptance:
     runs-on: ubuntu-24.04
@@ -26,6 +27,8 @@ jobs:
       - run: npm ci
       - name: TypeScript, controls, WASM and the native DSP suite
         run: npm run test:acceptance
+      - name: Vendored WASM and renderer resources match their manifest
+        run: sha256sum -c native/web/gemini-resources.sha256
       - name: Real C++ engines against the pinned architecture checkpoint
         run: |
           set -euo pipefail
@@ -102,7 +105,7 @@ jobs:
             ${{ runner.temp }}/vst3-${{ matrix.runner }}.md
           if-no-files-found: error
   candidate:
-    needs: [acceptance, presets]
+    needs: [acceptance, presets, vst3]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -121,6 +124,29 @@ jobs:
           set -euo pipefail
           diff -r public/shared-studio dist/shared-studio
           bash scripts/test-studio-wasm.sh dist/shared-studio
+      - name: Write the candidate manifest
+        run: |
+          set -euo pipefail
+          {
+            echo "# MOWJ Studio release candidate"
+            echo
+            echo "build $GITHUB_SHA"
+            echo
+            echo "Accepted in this run on Linux: the acceptance suite (unit, controls, WASM, native DSP),"
+            echo "every factory preset bank in TypeScript, C++ and WASM, and the product VST3 with host"
+            echo "validation on x86_64 and aarch64. The macOS Intel/ARM Ableton kits and the isolated"
+            echo "iPad preview are built by their own workflows and attach their own artifacts."
+            echo
+            echo "| artifact | contents |"
+            echo "| --- | --- |"
+            echo "| mowj-studio-candidate | the studio build (dist) |"
+            echo "| mowj-studio-candidate-tarball | the same build as a tarball |"
+            echo "| sy1-vst3-linux-ubuntu-24.04 | product VST3 for Linux x86_64 |"
+            echo "| sy1-vst3-linux-ubuntu-24.04-arm | product VST3 for Linux aarch64 |"
+            echo "| MOWJ-Mac-Ableton-x86_64 | macOS Intel VST3 kit (Mac qualification) |"
+            echo "| MOWJ-Mac-Ableton-arm64 | macOS ARM VST3 kit (Mac qualification) |"
+            echo "| mowj-ipad-web | isolated iPad preview (iPad workflow) |"
+          } > dist/RELEASE-CANDIDATE.md
       - name: Stamp the candidate
         run: |
           set -euo pipefail

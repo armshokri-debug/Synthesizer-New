@@ -1,7 +1,8 @@
 name: MOWJ Mac and Ableton qualification candidate
 on:
   push:
-    branches: [dev/mowj-mac-qualification]
+    branches: [dev/mowj-mac-qualification, dev/mowj-transport-state]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
