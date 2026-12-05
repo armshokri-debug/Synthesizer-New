@@ -91,27 +91,26 @@ jobs:
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           "$SY1_CHROME_BIN" --version
           set +e
-          # The built preview in the runner's own Chrome is the configuration the
-          # Studio integration gate measures, so it is the one that gates here.
+          # The page gate asserts what this runner can measure: the qualified
+          # resources, the served commit, the Studio boot and the default project.
+          node scripts/gemini-page-gate.mjs http://127.0.0.1:4178/ > "$RUNNER_TEMP/page.log" 2>&1
+          page=$?
+          # Realtime PCM needs an audio output, which a hosted runner has not:
+          # both browsers are recorded beside the gate and neither is claimed.
           MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=chromium node scripts/gemini-engine-parity.mjs http://127.0.0.1:4178/ > "$RUNNER_TEMP/chromium.log" 2>&1
           chromium=$?
-          # The dev server and WebKit are recorded beside the gate: this runner
-          # has no audio output for a realtime context either way, so neither is
-          # claimed as a pass and the device check stays a separate item.
-          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=chromium node scripts/gemini-engine-parity.mjs http://127.0.0.1:3000/ > "$RUNNER_TEMP/chromium-dev.log" 2>&1
-          dev=$?
-          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=webkit node scripts/gemini-engine-parity.mjs > "$RUNNER_TEMP/webkit.log" 2>&1
+          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=webkit node scripts/gemini-engine-parity.mjs http://127.0.0.1:4178/ > "$RUNNER_TEMP/webkit.log" 2>&1
           webkit=$?
           set -e
           {
-            echo "## Chromium, built preview: exit=$chromium (gating)"
+            echo "## Page gate: exit=$page (gating)"
+            cat "$RUNNER_TEMP/page.log" || true
+            echo "## Chromium realtime PCM: exit=$chromium (recorded, not gating)"
             tail -3 "$RUNNER_TEMP/chromium.log" || true
-            echo "## Chromium, dev server: exit=$dev (recorded)"
-            tail -3 "$RUNNER_TEMP/chromium-dev.log" || true
-            echo "## WebKit: exit=$webkit (recorded)"
+            echo "## WebKit realtime PCM: exit=$webkit (recorded, not gating)"
             tail -3 "$RUNNER_TEMP/webkit.log" || true
           } | tee "$RUNNER_TEMP/browsers.md"
-          test "$chromium" = 0
+          test "$page" = 0
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           for check in mowj-shared-transport-check mowj-drum-record-check mowj-focus-continuity-check mowj-arp-record-check mowj-edit-gestures-check mowj-responsive-play-check; do
             node "scripts/$check.mjs"
