@@ -106,7 +106,7 @@ try {
           edit = value === null ? null : {key, before:value, after:track.patch[key], changed:track.patch[key] !== value};
         }
         // The faceplate gate selects keys the way a user hits them: the first
-        // visible `.sk` that carries a numeric parameter.
+        // visible class-sk key that carries a numeric parameter.
         const visibleKeys = [...host.querySelectorAll('.sk')].filter(el => el.getClientRects().length);
         let keyEdit = null;
         for (const el of visibleKeys) {

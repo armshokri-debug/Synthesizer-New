@@ -5,11 +5,12 @@ let view:CityView="main",notice="";
 export function webCityUI(){return !(globalThis as any).__SY1_PLUGIN__ && typeof document!=="undefined" && !!document.documentElement?.classList;}
 export function cityFrameView(attrs:string):CityView|"" {
   if(!webCityUI()||!family.has(attrs.match(/data-machine="([^"]+)"/)?.[1]||""))return "";
-  // A Studio track faceplate is the sound page. The Tehran workspace summary
-  // is a standalone layout, and carrying its attribute into the Studio
-  // instrument page hid every section and tab there, because each city sheet
-  // hides them unless the view is "sound". The explicit MIDI page stays.
-  if(attrs.includes("data-track-id="))return view==="midi"?"midi":"sound";
+  // A Studio track faceplate keeps its own page system. The Tehran workspace
+  // summary and its sound view belong to the standalone layout: their
+  // attributes hide the faceplate's sections, tabs and top bar — where the
+  // Studio button lives — so they stay out of the Studio instrument page. The
+  // explicit MIDI page remains, because the Studio page renders it inline.
+  if(attrs.includes("data-track-id="))return view==="midi"?"midi":"";
   return view==="midi"&&!attrs.includes("data-track-id=")?"main":view;
 }
 export function cityView(){return view;}
