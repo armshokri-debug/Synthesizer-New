@@ -53,4 +53,24 @@ try{
  assert.ok(s.trace.some(e=>e.trusted&&e.pointerType==='touch'&&e.type==='pointermove'));assert.ok(!s.trace.some(e=>e.type==='pointercancel'));
  await cdp.evaluate('SY1_STUDIO.engine.regions.undo()');await sleep(150);s=await state();assert.equal(s.a[0].startTick,1920);assert.equal(s.b.length,0);
  console.log('PASS trusted touch selection, same-track move, cross-track move, render continuity and Undo; original MIDI events preserved',JSON.stringify(s.trace));
+ const tap=async(x,y)=>{await touch('touchStart',x,y);await sleep(50);await touch('touchEnd',x,y);await sleep(200);};
+ const menuButton=async command=>{
+  const q=await cdp.evaluate(`(()=>{const el=document.querySelector('.st-region-menu:not([hidden]) [data-region-command="'+${JSON.stringify(command)}+'"]');if(!el||el.disabled)return null;const b=el.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2,hit:document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)===el||el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))};})()`);
+  assert.ok(q?.hit,'visible menu action '+command+' '+JSON.stringify(q));await tap(q.x,q.y);
+ };
+ // Start with no selected clips and use only visible touch actions.
+ await cdp.evaluate("SY1_STUDIO.engine.regions.clearSelection();SY1_STUDIO.engine.setTrackVolume('a',.82)");await sleep(150);
+ g=await geom();await tap(g.x,g.y);s=await state();assert.deepEqual(s.selected,['touch-clip']);
+ g=await geom();await tap(g.x,g.y);await menuButton('copy');
+ assert.equal(await cdp.evaluate('SY1_STUDIO.engine.regions.canPaste()'),true);
+ const lanePoint=async(id,tick)=>cdp.evaluate(`(()=>{const lane=document.querySelector('[data-st-lane][data-track-id="'+${JSON.stringify(id)}+'"]'),b=lane.getBoundingClientRect(),sc=document.querySelector('#st-arr-scroll').getBoundingClientRect(),x=b.left+b.width*${tick}/SY1_STUDIO.engine.getTotalTicks(),y=(Math.max(b.top,sc.top)+Math.min(b.bottom,sc.bottom))/2;return {x,y,hit:document.elementFromPoint(x,y)?.closest('[data-st-lane]')?.dataset.trackId,empty:!document.elementFromPoint(x,y)?.closest('[data-region-id]')};})()`);
+ const destination=await lanePoint('b',5760);assert.equal(destination.hit,'b');assert.ok(destination.empty);await tap(destination.x,destination.y);
+ const target=await cdp.evaluate(`(()=>{const m=document.querySelector('.st-region-menu:not([hidden])');return {id:m?.dataset.destinationTrack,tick:Number(m?.dataset.destinationTick),focused:SY1_STUDIO.engine.getFocusedTrack().id}})()`);
+ assert.deepEqual(target,{id:'b',tick:5760,focused:'b'});
+ await menuButton('paste');s=await state();assert.equal(s.a.length,1);assert.equal(s.a[0].id,original.id);assert.equal(s.a[0].startTick,1920);
+ assert.equal(s.b.length,1);assert.notEqual(s.b[0].id,original.id);assert.equal(s.b[0].startTick,5760);assert.equal(s.b[0].length,original.length);assert.deepEqual(s.b[0].events,original.events);
+ const again=await lanePoint('a',7680);assert.equal(again.hit,'a');assert.ok(again.empty);await tap(again.x,again.y);await menuButton('paste');s=await state();
+ assert.equal(s.a.length,2);assert.equal(s.a.find(r=>r.id!==original.id).startTick,7680);assert.equal(s.b.length,1);
+ await cdp.evaluate('SY1_STUDIO.engine.regions.undo()');await sleep(150);s=await state();assert.equal(s.a.length,1);assert.equal(s.b.length,1);
+ console.log('PASS touch Copy menu, exact destination lane and snapped tick, repeat Paste, independent region IDs, intact source and Undo');
 }finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}

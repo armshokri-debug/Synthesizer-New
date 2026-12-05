@@ -913,12 +913,13 @@ export function renderStudioHtml(): string {
               <div class="st-menu-view"${studioMenuKind !== "project" ? " hidden" : ""}>
                 <button type="button" class="st-menu-item" role="menuitem" data-st-action="toggle-open-drawer">My Projects…</button>
                 <button type="button" class="st-menu-item" role="menuitem" data-st-action="save-project">Save project</button>
+                <details class="st-menu-group"><summary>MIDI clipboard</summary>
                 <div class="st-seg st-region-clipboard" role="group" aria-label="Region clipboard">
                   <button type="button" class="st-btn st-tiny-btn" data-st-action="copy-region"${studioEngine.regions.selection().length ? "" : " disabled"} title="Copy MIDI region (Cmd/Ctrl+C)">Copy</button>
                   <button type="button" class="st-btn st-tiny-btn" data-st-action="paste-region"${studioEngine.regions.canPaste() && !tr.recording ? "" : " disabled"} title="Paste MIDI at playhead (Cmd/Ctrl+V)">Paste</button>
                   <button type="button" class="st-btn st-tiny-btn" data-st-action="paste-region-in-place"${studioEngine.regions.canPaste() && !tr.recording ? "" : " disabled"} title="Paste at original position (Cmd/Ctrl+Shift+V)">Paste in place</button>
-                </div>
-                <div class="st-menu-sep"></div>
+                </div></details>
+                <details class="st-menu-group"><summary>Export / Import</summary>
               ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="export-shared-wav"${exporting||exportingStems?" disabled":""}>Export shared-engine WAV</button>`:""}
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-wav" data-st-action="export-wav"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Mix</button>
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-stems" data-st-action="export-stems"${exporting || exportingStems ? " disabled" : ""}>Export 24-bit WAV Stems</button>
@@ -927,10 +928,10 @@ export function renderStudioHtml(): string {
               <div class="st-menu-sep"></div>
               <button type="button" class="st-menu-item" role="menuitem" id="st-export-project" data-st-action="export-project">Export .sy1studio</button>
               <button type="button" class="st-menu-item" role="menuitem" id="st-import-project-btn" data-st-action="trigger-import-project"${tr.recording ? " disabled" : ""}>Import .sy1studio</button>
-
-                <div class="st-menu-sep"></div>
+                </details><details class="st-menu-group"><summary>Track actions</summary>
                 ${mowjWeb && import.meta.env?.MODE==="candidate" ? `<button type="button" class="st-menu-item" role="menuitem" data-st-action="toggle-freeze" data-track-id="${escapeHtml(focused.id)}"${tr.recording?" disabled":""}>${studioEngine.getTrackFrozen(focused.id)?"Unfreeze":"Freeze"} ${escapeHtml(focusedMachine.name)}</button>`:""}
                 <button type="button" class="st-menu-item st-menu-destructive" role="menuitem" data-st-action="clear-track" data-track-id="${escapeHtml(focused.id)}"${studioEngine.regions.regions(focused.id).length === 0 ? " disabled" : ""}>Clear ${escapeHtml(focusedMachine.name)} Track…</button>
+                </details>
               </div>
             </div>
             <input type="file" id="st-import-file" accept=".sy1studio,.json,application/json" hidden />
