@@ -69,6 +69,7 @@ jobs:
           check node scripts/studio-finite-score-verify.mjs
           check node scripts/studio-four-track-buffered-verify.mjs
           check node scripts/mowj-transport-overlap-check.mjs
+          check node scripts/mowj-instrument-host-check.mjs
           test "$failed" -eq 0
       - uses: actions/upload-artifact@v4
         with:
