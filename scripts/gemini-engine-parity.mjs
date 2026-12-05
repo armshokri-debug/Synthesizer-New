@@ -8,10 +8,14 @@ const urls=(targets.length?targets:['http://127.0.0.1:3000','http://127.0.0.1:41
 const browser=await browserType.launch({
   headless:true,
   executablePath:process.env.BROWSER==='webkit'?undefined:process.env.SY1_CHROME_BIN,
+  // Chromium pauses Web Audio without a gesture; the page's own tap is the
+  // gesture this run measures, so the policy must not block the first context.
+  args:process.env.BROWSER==='webkit'?[]:['--autoplay-policy=no-user-gesture-required'],
   ...(process.env.MOWJ_BROWSER_PROXY?{proxy:{server:process.env.MOWJ_BROWSER_PROXY}}:{})
 });
 try {
   for (const url of urls) {
+    console.log('GEMINI_BROWSER',JSON.stringify({browser:process.env.BROWSER,url:url.href}));
     const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834}});
     try {
       const page=await context.newPage();
