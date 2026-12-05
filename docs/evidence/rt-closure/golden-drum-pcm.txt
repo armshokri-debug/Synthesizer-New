@@ -1,0 +1,19 @@
+Golden PCM — drum engines, `dev/mowj-transport-state` cf0b570, golden job 145589199692 (30 s, pass).
+Runner `scripts/golden-pcm-drums.ts`, fixture `v1/drum-script.json`, reference `be0b0716bd59dbf18980acafb75d09b0af1ad0e2`.
+
+PASS analog-drum 44100 Hz drum-v1: peak 1.000000/1.792654, pcm d682272b/1c93b9a2, reference d682272b/1c93b9a2, max error 0.000e+0, rms 0.000e+0
+PASS analog-drum 48000 Hz drum-v1: peak 1.000000/1.849136, pcm 7eb5bc18/5340c05c, reference 7eb5bc18/5340c05c, max error 0.000e+0, rms 0.000e+0
+PASS analog-drum 96000 Hz drum-v1: peak 1.000000/1.967627, pcm 9e0c1fa1/4746b052, reference 9e0c1fa1/4746b052, max error 0.000e+0, rms 0.000e+0
+PASS glue-drum 44100 Hz drum-v1: peak 1.000000/1.792654, pcm e8f62b26/1c93b9a2, reference e8f62b26/1c93b9a2, max error 0.000e+0, rms 0.000e+0
+PASS glue-drum 48000 Hz drum-v1: peak 1.000000/1.849136, pcm c4737e07/5340c05c, reference c4737e07/5340c05c, max error 0.000e+0, rms 0.000e+0
+PASS glue-drum 96000 Hz drum-v1: peak 1.000000/1.967627, pcm ae715428/4746b052, reference ae715428/4746b052, max error 0.000e+0, rms 0.000e+0
+PASS drum engines 2, 38 hits, 46080 frames at 44100/48000/96000 Hz: rendered through scripts/lib/offline-web-audio.ts, a deterministic node-graph model (not a browser)
+
+Two paths per engine, dry then send. The dry digests differ between GLUE 0 and GLUE 1
+(`d682272b` against `e8f62b26` at 44.1 kHz), so the glue reaches the comparison; the send
+digests match, which is correct because the sends leave before the bus.
+
+What this proves: `src/engine/drums.ts` and `src/engine/drum-models.ts` build the same graph
+with the same parameters at the pinned revision and at cf0b570.
+What it does not prove: Chrome, WebKit or the JUCE wrapper render these samples, or that the
+model's own numbers match a browser's.
