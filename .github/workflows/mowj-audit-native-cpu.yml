@@ -15,7 +15,7 @@ jobs:
       - name: Check out the exact checkpoint from its verified bundle
         run: |
           set -euo pipefail
-          base64 -d .github/mowj-cfc5416.bundle.b64 > "$RUNNER_TEMP/exact.bundle"
+          base64 -d < .github/mowj-cfc5416.bundle.b64 > "$RUNNER_TEMP/exact.bundle"
           git bundle verify "$RUNNER_TEMP/exact.bundle"
           git fetch "$RUNNER_TEMP/exact.bundle" refs/heads/dev/mowj-rt-closure
           test "$(git rev-parse FETCH_HEAD)" = "cfc541686689e906aee9f0c1e3c0d7f807a6aefa"
