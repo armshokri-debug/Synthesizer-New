@@ -1,0 +1,10 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+PASS: 394 engine-specific macro bindings across six engine families
+PASS: private local prepare, play, invalid seek and stop dispatch
+PASS: editable regions, explicit bridge commands, mixer deduplication, unavailable transport and silent hydration
+PASS: real V12 Studio project export, edited regions, four machine patches, custom tuning, vector path, drum bank, focus/channel and mixer
+PASS: exact C++ WASM PCM with external oscillator tables, V12 project, 2 rates, 4 block sizes, direct and looped transport
+PASS: identical uninterrupted and edited Web PCM, private and shared WASM, 8 rate/buffer pairs
+PASS: frame-matched mixer gain change, unchanged prefix and exact private/shared PCM
+PASS 44100: actual WASM 100-track prepared playback, 4 renders, 92 reused assets, second pass no renders
+PASS 48000: actual WASM 100-track prepared playback, 4 renders, 92 reused assets, second pass no renders

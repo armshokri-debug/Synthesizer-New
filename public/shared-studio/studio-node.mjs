@@ -59,15 +59,18 @@ export async function prepareStudioModules(base='./shared-studio/', {sharedPrepa
   }
   await loadModule(base);
 }
-async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared){
+async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared,startupMark){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   if(!canPrepare())throw Error('AudioContext unavailable for Studio preparation');
+  startupMark?.('workletLoadStart');
   await loadWorklet(context,base+'studio-worklet.mjs');
+  startupMark?.('workletLoaded');
   if(!canPrepare())throw Error('AudioContext changed state during preparation');
   const pager=createStudioPager(project,context.sampleRate,!!prepareShared);
   const initialTransport=playbackOptions.initialTransport;
   const bpm=project.tracks?.find(t=>t.frozen?.paged)?.frozen.bpm;
   const initialPages=pager?await pager.preparePosition(initialTransport??{beat:0,bpm,playing:false}):null;
+  startupMark?.('initialPagesReady');
   const processorProject=pager?.processorProject??project;
   const shared=prepareShared?await prepareShared(processorProject,initialPages?.freezePages??[],pager?.sources??[]):null;
   if(!canPrepare()){shared?.dispose();throw Error('AudioContext changed state during preparation');}
@@ -80,6 +83,7 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
       trackId,midiChannel,frozen:frozen?{paged:frozen.paged,frames:frozen.frames,backing:frozen.backing}:undefined
     }))
   }:processorProject;
+  startupMark?.('nodeCreateStart');
   let node;
   try { node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
     numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
@@ -87,6 +91,7 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
       sharedMemory:shared?.memory,sharedOwner:shared?.owner,
       freezePages:shared?undefined:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}
   }); }catch(error){shared?.dispose();pager?.dispose();throw error;}
+  startupMark?.('nodeCreated');
   if(shared?.pagePort)node.port.postMessage({type:'sharedPagePort',port:shared.pagePort},[shared.pagePort]);
   // AudioWorklet initialization may require the context to resume; caller
   // must await ready before connecting output or issuing commands.
@@ -123,7 +128,8 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
     if(closed)return;
     if(data?.type==='ready'&&!settled){settled=true;clearTimeout(readyTimer);resolveReady(data.setup);}
     else if(data?.type==='pagePosition'){
-      if(shared?.pagePort)node.port.postMessage({type:'pageWake'});
+      startupMark?.('nodeCreated');
+  if(shared?.pagePort)node.port.postMessage({type:'pageWake'});
       pager?.position(data,(m,buffers)=>node.port.postMessage(m,buffers),fail);
     }
     else if(data?.type==='rendered' && data.frames===playbackOptions.renderFrames)resolveFinished();
@@ -157,10 +163,12 @@ export async function prepareSharedStudioNode(context, project, base='./shared-s
 // and no old node is implicitly replaced. Caller owns transport and disposal.
 export async function createScalableStudioSession(context,base='./shared-studio/',{
   allowRunning=false,prepareTables=true,measureCapacity=false,sharedPreparation=false,reusePreparation=false
-}={}){
+}={},startupMark){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
+  startupMark?.('moduleRequest');
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
+  startupMark?.('moduleReady');
   const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
   let sharedModules;
   const cache=reusePreparation?preparationCache(context,base):null;
@@ -187,7 +195,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         cache.qualification={key:verifiedKey,budget:verifiedBudget,at:Date.now()};
       }
     },
-    async prepare(project,bpm,frames,options,playbackOptions={}){
+    async prepare(project,bpm,frames,options,playbackOptions={},mark,reportWorker){
       if(closed||busy||!canPrepare())throw Error('Scalable Studio must be suspended and available');
       busy=true;
       try{
@@ -207,9 +215,13 @@ export async function createScalableStudioSession(context,base='./shared-studio/
               if(prior?.key===key&&Date.now()-prior.at<=BUDGET_TTL_MS){
                 measuredBudget=prior.budget;
               }else{
-                measuredBudget=await worker.qualify({
+                mark?.('capacityProbeStart');
+                const qualification=await worker.qualify({
                   format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0
-                },rate,Math.max(1,plan.requiredLive),tables);
+                },rate,Math.max(1,plan.requiredLive),tables,!!reportWorker);
+                measuredBudget=qualification.budget;
+                if(qualification.timings)reportWorker?.(qualification.timings);
+                mark?.('capacityProbeEnd');
               }
               capacityKey=key;
             }
@@ -218,11 +230,15 @@ export async function createScalableStudioSession(context,base='./shared-studio/
             verifiedKey=key;verifiedBudget=measuredBudget;
           }
         }
+        mark?.('freezePreparationStart');
         const result=await coordinator.prepare(project,rate,bpm,frames,request=>worker.render({...request,tables}),{...freezeOptions,maxLive:liveBudget});
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
+        mark?.('freezePreparationEnd');
         const isolated=sharedPreparation&&globalThis.crossOriginIsolated===true&&typeof SharedArrayBuffer==='function';
         if(!isolated && prepareTables && !tables && result.report.live){
+          mark?.('oscillatorTablesStart');
           tables=await worker.tables();
+          mark?.('oscillatorTablesEnd');
           if(cache)cache.tables=tables;
         }
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
@@ -241,7 +257,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
               dispose(){channel?.port2.close();if(channel)graphWorker.dispose();}};
           }catch(error){channel?.port1.close();channel?.port2.close();graphWorker.dispose();throw error;}
         }:undefined;
-        const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared);
+        const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared,mark);
         if(closed){node.dispose();throw Error('Scalable Studio session closed');}
         candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
         const liveIndices=new Map();

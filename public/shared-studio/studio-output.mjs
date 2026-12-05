@@ -18,6 +18,8 @@ export class StudioOutputMonitor {
     this.frames = 0;
     this.load = null;
     this.previousEnd = null;
+    this.windowStartFrame = null;
+    this.outputPeakFrame = null;
     this.frameGaps = 0;
     this.firstGapExpected = null;
     this.firstGapActual = null;
@@ -41,7 +43,11 @@ export class StudioOutputMonitor {
         left[start + i] = l;
         right[start + i] = r;
       }
-      post = Math.max(post, Math.abs(left[start + i]), Math.abs(right[start + i]));
+      const outputMagnitude = Math.max(Math.abs(left[start + i]), Math.abs(right[start + i]));
+      if (outputMagnitude > post) {
+        post = outputMagnitude;
+        if (typeof currentFrame === 'number') this.outputPeakFrame = currentFrame + start + i;
+      }
     }
     this.prePeak = peak;
     this.outputPeak = post;
@@ -58,6 +64,7 @@ export class StudioOutputMonitor {
       }
       this.frameGaps++;
     }
+    this.windowStartFrame ??= firstFrame;
     this.previousEnd = firstFrame + frames;
     this.quantum = frames;
     const elapsed = this.clock() - startMs;
@@ -74,8 +81,11 @@ export class StudioOutputMonitor {
   snapshot() {
     const data = {type:'diagnostics', prePeak:this.prePeak, outputPeak:this.outputPeak,
       overFrames:this.overFrames, renderLoad:this.load, quantum:this.quantum, frameGaps:this.frameGaps,
+      outputPeakFrame:this.outputPeakFrame,windowStartFrame:this.windowStartFrame,windowEndFrame:this.windowStartFrame===null?null:this.previousEnd,
       firstGapExpected:this.firstGapExpected, firstGapActual:this.firstGapActual, firstGapTime:this.firstGapTime};
     this.prePeak = this.outputPeak = 0;
+    this.windowStartFrame = null;
+    this.outputPeakFrame = null;
     return data;
   }
 }

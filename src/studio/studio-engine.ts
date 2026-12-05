@@ -24,7 +24,7 @@ import { encodeWav, ensureRecorderWorklet, RECORDER_MAX_SECONDS } from "../engin
 import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
-import { SharedStudioTransport } from "./shared-studio-transport";
+import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-transport";
 import { prepareStudioModules } from "../engine/shared/studio-node.mjs";
 import { MAX_WEB_LIVE } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
@@ -331,11 +331,20 @@ export class SY1StudioEngine {
 
   private async playShared(countInSeconds: number): Promise<void> {
     const requestedAt=performance.now(),requestedEpoch=Date.now();
+    const trace:StudioStartupTrace | undefined = new URLSearchParams(location.search).has("startupProfile") ? {
+      userActivation:navigator.userActivation?.isActive??null,
+      initialContextState:getAudioCtxIfAny()?.state??null,
+      requestEpochMs:performance.timeOrigin+requestedAt,
+      main:[]
+    } : undefined;
+    const mark=trace?(label:string)=>trace.main.push({label,ms:performance.now()-requestedAt}):undefined;
     if (!this.sharedStopping && (this.playing || this.finalizingRecord || this.sharedPreparing)) return;
     const epoch = this.transportEpoch;
     // Resume in the Play gesture, including Play while a Stop receipt is in flight.
     // WebKit can require transient activation even for an existing context.
+    mark?.("unlockRequested");
     unlockAudio();
+    mark?.("unlockReturned");
     const context = getAudioCtxIfAny();
     if (!context) { this.sharedError("AudioContext unavailable"); return; }
     if(this.sharedStopping)await this.sharedStopping;
@@ -370,7 +379,9 @@ export class SY1StudioEngine {
     this.sharedRecordingCycle = 0;
     this.sharedArpOpen.clear();
     try {
+      mark?.("resumeCheck");
       if (context.state !== "running") await context.resume();
+      mark?.("contextRunning");
       if (epoch !== this.transportEpoch) return;
       await transport.start(tick, countInSeconds, async () => {
         if (epoch !== this.transportEpoch) return;
@@ -378,7 +389,7 @@ export class SY1StudioEngine {
         // PCM or run the recorder during expensive graph preparation.
         if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
           throw Error("Shared Studio WAV capture unavailable");
-      },requestedAt,requestedEpoch);
+      },requestedAt,requestedEpoch,trace);
       if (epoch !== this.transportEpoch) return;
       const startAt = transport.startFrame / context.sampleRate;
       this.playing = true;

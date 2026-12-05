@@ -1,3 +1,4 @@
+import { StudioGraphRetirement } from "./shared-studio-graph-retirement";
 import { beatAtFrame, type RenderPosition } from "./shared-studio-clock";
 import { createScalableStudioSession } from "../engine/shared/studio-node.mjs";
 import { prepareStudioScore, STUDIO_SCORE_CAPACITY } from "../engine/shared/studio-wasm.mjs";
@@ -12,6 +13,15 @@ type PlaybackProject = ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
 interface MidiReceipt extends RenderPosition { id: number }
 interface Diagnostics { prePeak: number; outputPeak: number; renderLoad: number | null; quantum: number; overFrames: number; frameGaps: number }
 
+export interface StudioStartupTrace {
+  userActivation: boolean | null;
+  initialContextState: string | null;
+  requestEpochMs: number;
+  main: { label: string; ms: number }[];
+  worker?: { label: string; epochMs: number; durationMs?: number }[];
+  renderer?: { label: string; epochMs: number; frame: number }[];
+}
+
 export class SharedStudioTransport {
   private disposed = false;
   private running = false;
@@ -19,7 +29,7 @@ export class SharedStudioTransport {
   private graphGain: GainNode | null = null;
   private previousCommand: ReturnType<SharedStudioTransport["command"]> | null = null;
   private cutoverFrame = 0;
-  private readonly retired = new Map<Graph, { gain: GainNode; timer: ReturnType<typeof setTimeout> }>();
+  private readonly retired: StudioGraphRetirement<Graph>;
   private session: Session | null = null;
   private currentKey = "";
   private currentProject: PlaybackProject | null = null;
@@ -41,7 +51,7 @@ export class SharedStudioTransport {
   diagnostics: Diagnostics | null = null;
   startFrame = 0;
   startDiagnostics:{preparedMs:number;leadMs:number;queuedMs:number;appliedMs:number|null;warm:boolean;
-    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number;outputLatencyMs:number|null}|null=null;
+    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number;outputLatencyMs:number|null;trace?:StudioStartupTrace}|null=null;
   private startRequestedEpoch=0;
   private startRequestedAt=0;
   private startCommandId=0;
@@ -56,6 +66,7 @@ export class SharedStudioTransport {
     private readonly preview?: PlaybackProject,
     private readonly onPreparationError = onError
   ) {
+    this.retired = new StudioGraphRetirement(context);
     this.output = context.createGain();
     this.output.gain.value = masterGainFor(getMasterVolume());
     this.output.connect(context.destination);
@@ -326,25 +337,27 @@ export class SharedStudioTransport {
     this.preparedSignature=this.signature(project,tick);this.mixerKey="";
     return true;
   }
-  private async prepareGraph(project:PlaybackProject,tick:number,parked=false):Promise<void>{
+  private async prepareGraph(project:PlaybackProject,tick:number,parked=false,mark?: (label:string)=>void):Promise<void>{
     const session = await createScalableStudioSession(this.context, "./shared-studio/", {
       allowRunning: true, measureCapacity: true,
       reusePreparation: import.meta.env.VITE_MOWJ_IPAD_PREVIEW === "1",
       sharedPreparation: import.meta.env.VITE_MOWJ_SHARED_PREPARATION === "1"
-    });
+    },mark);
     if(this.disposed){session.dispose();return;}
     this.session=session;
-    await this.replace(project,tick,parked);
+    await this.replace(project,tick,parked,mark);
   }
   async start(tick: number, delaySeconds: number, beforePlay?: () => Promise<void>,
-    requestedAt=performance.now(),requestedEpoch=Date.now()): Promise<void> {
+    requestedAt=performance.now(),requestedEpoch=Date.now(),trace?:StudioStartupTrace): Promise<void> {
     this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
     this.diagnostics=null;
     this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,
       firstPcmMs:null,firstPcmFrame:null,firstPcmReceiptMs:null,baseLatencyMs:this.context.baseLatency*1000,
       outputLatencyMs:Number.isFinite(this.context.outputLatency)?this.context.outputLatency*1000:null};
-    if(!warm)await this.prepareGraph(this.preview??this.engine.exportSharedPlayback(),tick);
+    const mark=trace?(label:string)=>trace.main.push({label,ms:performance.now()-requestedAt}):undefined;
+    if(trace)this.startDiagnostics.trace=trace;
+    if(!warm)await this.prepareGraph(this.preview??this.engine.exportSharedPlayback(),tick,false,mark);
     this.preparedSignature=null;
     this.startDiagnostics.preparedMs=performance.now()-this.startRequestedAt;
     if (this.disposed) return;
@@ -356,7 +369,9 @@ export class SharedStudioTransport {
       this.graph.node.port.postMessage({type:"mixer",payload:mixer});
       this.mixerKey=JSON.stringify(mixer);
     }
+    mark?.("scheduleStart");
     await this.seek(tick, true, delaySeconds);
+    mark?.("scheduleReceipt");
     if (!this.startFrame) this.startFrame = Math.ceil(this.context.currentTime * this.context.sampleRate);
     if (this.disposed) return;
     let polls = 0;
@@ -367,19 +382,6 @@ export class SharedStudioTransport {
           !this.engine.hasSharedLiveNotes(this.graph.liveIndices)) this.requestSync();
     }, 40);
     this.requestSync();
-  }
-
-  private retire(graph: Graph, gain: GainNode, end: number): void {
-    const check = () => {
-      if (this.context.state !== "closed" && this.context.currentTime < end) {
-        this.retired.get(graph)!.timer = setTimeout(check, 20);
-        return;
-      }
-      this.retired.delete(graph);
-      graph.dispose();
-      gain.disconnect();
-    };
-    this.retired.set(graph, { gain, timer: setTimeout(check, 20) });
   }
 
   private queueCutover(graph: Graph, command: object, frame: number): Promise<boolean> {
@@ -400,7 +402,7 @@ export class SharedStudioTransport {
     });
   }
 
-  private async replace(project: PlaybackProject, tick: number, parked=false): Promise<boolean> {
+  private async replace(project: PlaybackProject, tick: number, parked=false, mark?: (label:string)=>void): Promise<boolean> {
     const session = this.session;
     if (!session) return false;
     const revision = this.transportRevision;
@@ -411,9 +413,13 @@ export class SharedStudioTransport {
     const liveIds = tracks.filter(track => track.freezeMode === "live").map(track => track.id);
     const freezeIds = tracks.filter(track => track.freezeMode === "frozen").map(track => track.id);
     const next = await session.prepare(project, command.bpm, frames, { paged: true, liveIds, freezeIds },
-      { initialTransport: command, monitor: true, parked });
+      { initialTransport: command, monitor: true, parked, profileStartup: !!mark },mark,mark ? (timings: StudioStartupTrace["worker"]) => {
+        if(this.startDiagnostics?.trace)this.startDiagnostics.trace.worker=timings;
+      } : undefined);
     try {
-      await next.ready;
+      const setup=await next.ready;
+      if(mark&&setup&&this.startDiagnostics?.trace)this.startDiagnostics.trace.renderer=setup;
+      mark?.("rendererReadyReceipt");
       if (this.disposed || this.isPausing) return false;
       const previous = this.graph;
       const previousGain = this.graphGain;
@@ -504,11 +510,11 @@ export class SharedStudioTransport {
         const start = cutover / rate, end = (cutover + Math.ceil(rate * 0.008)) / rate;
         gain.gain.setValueAtTime(0, start);
         gain.gain.linearRampToValueAtTime(1, drainOutgoing ? start + 0.012 : end);
-        if (drainOutgoing) this.retire(previous, previousGain, start + 3);
+        if (drainOutgoing) this.retired.schedule(previous, previousGain, start + 3);
         else {
           previousGain.gain.setValueAtTime(1, start);
           previousGain.gain.linearRampToValueAtTime(0, end);
-          this.retire(previous, previousGain, end);
+          this.retired.schedule(previous, previousGain, end);
         }
       }
       this.currentKey = this.projectKey(project);
@@ -622,10 +628,6 @@ export class SharedStudioTransport {
     this.graph = null;
     this.graphGain?.disconnect();
     this.graphGain = null;
-    for (const { gain, timer } of this.retired.values()) {
-      clearTimeout(timer);
-      gain.disconnect();
-    }
     this.retired.clear();
     this.unsubscribeVolume();
     this.output.disconnect();

@@ -80,8 +80,8 @@ try{
      const observedMs=performance.now()-start,diag={...e.getSharedStartDiagnostics()};
      const graph=e.sharedTransport.graph;
      await wait(()=>e.getSharedAudioDiagnostics()?.outputPeak>.00001,label+' PCM');
-     const peak=e.getSharedAudioDiagnostics().outputPeak;
-     await e.stop();return {...diag,observedMs,peak,reused:e.sharedStandby?.transport.graph===graph};
+     const {outputPeak:peak,outputPeakFrame,windowStartFrame,windowEndFrame}=e.getSharedAudioDiagnostics();
+     await e.stop();return {...diag,observedMs,peak,outputPeakFrame,windowStartFrame,windowEndFrame,reused:e.sharedStandby?.transport.graph===graph};
    };
    const cold=await play('cold'),warm=[];
    for(let i=0;i<5;i++){
@@ -92,7 +92,7 @@ try{
    }
    const t=e.getTracks()[0];e.setTrackVolume(t.id,.31);
    const changed=await play('mixer edit');
-   if(!changed.warm||!changed.reused||changed.peak>=warm[0].peak*.9)throw Error('mixer update '+JSON.stringify(changed));
+   if(!changed.warm||!changed.reused||changed.peak>=warm[0].peak*.9)throw Error('mixer update '+JSON.stringify({reference:warm[0],changed}));
    t.setEvents([{type:'noteOn',tick:0,midi:67,velocity:.8},{type:'noteOff',tick:1920,midi:67}]);
    const score=await play('score edit');
    if(!score.warm||!score.reused||score.firstPcmMs>100)throw Error('score update '+JSON.stringify(score));

@@ -25,14 +25,16 @@ export function renderFrozenTrack(module,rate,bpm,frames,track,tables){
   renderTrack(module,rate,bpm,frames,track,(at,l,r)=>{left.set(l,at);right.set(r,at);},tables);
   return {rate,bpm,left,right};
 }
-function qualifyLiveTracks(module,rate,project,minimum,tables){
+function qualifyLiveTracks(module,rate,project,minimum,tables,mark){
   const block=128, blocks=32, allowedMs=1000*block*blocks/rate*.40;
   const left=new Float32Array(block),right=new Float32Array(block);
   const notes=[43,48,55,60,64,69,72,76];
   function passes(count){
+    mark?.('probeGraphStart:'+count);
     const engine=createStudioWasm(module,rate,{
       ...project,tracks:project.tracks.slice(0,count)
     },undefined,tables,count);
+    mark?.('probeGraphReady:'+count);
     try {
       function window(){
         const start=performance.now();
@@ -48,7 +50,12 @@ function qualifyLiveTracks(module,rate,project,minimum,tables){
         return performance.now()-start;
       }
       for(let warmup=0;warmup<4;warmup++)window();
-      for(let measured=0;measured<4;measured++)if(window()>allowedMs)return false;
+      mark?.('probeWarmupEnd:'+count);
+      for(let measured=0;measured<4;measured++){
+        const elapsed=window();
+        mark?.('probeWindow:'+count+':'+measured,elapsed);
+        if(elapsed>allowedMs)return false;
+      }
       return true;
     } finally {engine.dispose();}
   }
@@ -98,6 +105,7 @@ async function copyPages(sources,layout,pages) {
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
   // This Worker belongs to a session that pins one compiled module revision.
   let oscillatorTables;
+  const moduleReadyEpoch=performance.timeOrigin+performance.now();
   self.onmessage=async({data:m})=>{
     try {
       if (m.type==='graph') {
@@ -125,15 +133,20 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
         self.postMessage({type:'graph',id:m.id,memory,owner});
         return;
       }
+      const timings=m.type==='qualify'&&m.profile?[{label:'workerModuleReady',epochMs:moduleReadyEpoch}]:null;
+      const mark=timings?(label,durationMs)=>timings.push({label,epochMs:performance.timeOrigin+performance.now(),durationMs}):undefined;
+      mark?.('workerTablesStart');
       oscillatorTables??=m.tables??buildStudioTables(m.module);
+      mark?.('workerTablesReady');
       if (m.type==='tables') {
         const tables=oscillatorTables.slice(0);
         self.postMessage({type:'tables',id:m.id,tables},[tables]);
         return;
       }
       if (m.type==='qualify') {
-        const budget=qualifyLiveTracks(m.module,m.rate,m.project,m.budget,oscillatorTables);
-        self.postMessage({type:'qualified',id:m.id,budget});
+        const budget=qualifyLiveTracks(m.module,m.rate,m.project,m.budget,oscillatorTables,mark);
+        mark?.('workerReply');
+        self.postMessage({type:'qualified',id:m.id,budget,timings});
         return;
       }
       const frozen=m.directory?await renderFile(m,oscillatorTables):renderFrozenTrack(m.module,m.rate,m.bpm,m.frames,m.track,oscillatorTables);
