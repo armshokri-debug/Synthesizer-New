@@ -2,6 +2,7 @@ import {cityInstrumentLayout,webCityUI} from "./city-performance";
 import {renderBushehrMixer,readBushehrLevel,syncBushehrLevel,bushehrArt} from "./drum-steps-view";
 import { renderDrumStepsHtml, renderBushehrMatrix, renderBushehrPads } from "./drum-steps-view";
 import { renderFmAlgorithm, renderEuclideanRings } from "./instrument-special-views";
+import { markPanelPage } from "./panel-page";
 /**
  * SY-1 UI — Panel: rendered from the active machine's definition.
  *
@@ -475,59 +476,6 @@ function setConnOpen(v: boolean): void {
   }
   if (pop) pop.hidden = !v;
   if (v) updateMidiBarDOM();
-}
-
-/**
- * Mark the sections one page shows and update the matching tabs.
- *
- * Every machine layout hides the `.synth-sec` elements that are not marked
- * `.is-on-page`, and both the standalone faceplate and the Studio instrument
- * page render that same section markup from `renderOriginalFaceplate`. The
- * page filter therefore has to be applied on both hosts: a section rendered
- * into the Studio page without this mark is hidden, which also hides its keys
- * and makes the faceplate look unresponsive. Applying it in one function
- * keeps the two hosts from drifting apart again.
- */
-export function markPanelPage(
-  panel: HTMLElement | null,
-  page: string,
-  pages: readonly string[],
-  alsoShow?: string
-): void {
-  if (!panel) return;
-  const ids = pages.length
-    ? pages
-    : [...new Set([...panel.querySelectorAll<HTMLElement>(".synth-sec")]
-        .map((el) => el.getAttribute("data-page") || "")
-        .filter(Boolean))];
-  const valid = page === "all" || !ids.length || ids.includes(page) ? page : ids[0] ?? "all";
-  panel.setAttribute("data-page", valid);
-
-  const active = new Set<string>(valid === "all" ? ids : [valid]);
-  if (valid !== "all" && alsoShow && alsoShow !== valid) active.add(alsoShow);
-
-  const visible: HTMLElement[] = [];
-  panel.querySelectorAll<HTMLElement>(".synth-sec").forEach((el) => {
-    const on = active.has(el.getAttribute("data-page") || "");
-    el.classList.toggle("is-on-page", on);
-    el.classList.remove("is-page-first");
-    if (on) visible.push(el);
-  });
-  if (visible[0]) visible[0].classList.add("is-page-first");
-  panel.setAttribute("data-count", String(visible.length));
-
-  panel.querySelectorAll<HTMLElement>(".synth-tab").forEach((t) => {
-    const pg = t.getAttribute("data-page") || "";
-    t.classList.toggle("active", valid === "all" ? pg === "all" : active.has(pg));
-    t.setAttribute("aria-selected", pg === valid ? "true" : "false");
-  });
-}
-
-/** Apply the page filter to the Studio instrument host. The panel markup is
- * the authority for that track's pages, so the filter is validated against
- * the rendered sections instead of the standalone machine. */
-export function applyInstrumentHostPage(host: HTMLElement, page: string): void {
-  markPanelPage(host.querySelector<HTMLElement>(".synth-panel"), page, []);
 }
 
 function applyPageVisibility(): void {

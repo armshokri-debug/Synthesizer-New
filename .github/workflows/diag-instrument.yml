@@ -23,8 +23,8 @@ jobs:
         run: |
           set -uo pipefail
           bun test --preload ./tests/vite-worklet-preload.js tests > /tmp/unit.log 2>&1 || true
-          grep -E '\(fail\)|^error:|Unhandled error' /tmp/unit.log | head -20
-          tail -5 /tmp/unit.log
+          { grep -E '\(fail\)|Unhandled error|ReferenceError' /tmp/unit.log || true; } | head -20
+          tail -5 /tmp/unit.log || true
       - run: npm run build
       - name: Instrument faceplate gates
         shell: bash

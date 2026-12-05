@@ -11,7 +11,7 @@ import { renderOrientalPanelHtml } from "./oriental-view";
 import { getScale } from "../engine/scales";
 import { snapRegionTick } from "../studio/midi-regions";
 import { bindRegionControls, renderRegions } from "./studio-regions";
-import { applyInstrumentHostPage } from "./panel";
+import { applyInstrumentHostPage } from "./panel-page";
 /**
  * SY-1 Studio UI — Phase 4 Professional DAW Workspace
  *
