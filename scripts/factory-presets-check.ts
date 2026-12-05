@@ -13,6 +13,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const MACHINE_IDS = ["sy1", "tabriz", "kashan", "shiraz", "nishapur", "yazd", "baku", "merv", "isfahan", "konya", "bam"];
+// The language pair's budget, recorded with the result: 1e-6 absolute (a quiet
+// program's rounding) plus 1e-4 relative to the C++ renderer.
+const ABSOLUTE_FLOOR = 1e-6;
 const TOLERANCE = 1e-4;
 const RATE = 48000;
 
@@ -150,22 +153,32 @@ let worstProgram = "";
 for (const [index, program] of generated.entries()) {
   const wasm = render(program);
   const nativeRender = native[index];
-  const scale = Math.max(Math.abs(nativeRender.peak), Math.abs(nativeRender.energy), 1e-6);
-  const error = Math.max(Math.abs(wasm.peak - nativeRender.peak), Math.abs(wasm.energy - nativeRender.energy)) / scale;
-  if (error > worst) {
-    worst = error;
+  // The WASM build uses SIMD and the probe is compiled for the host, so the
+  // two cannot be bit-identical. The budget has an absolute floor for a quiet
+  // program (a drone's energy is tiny, where relative error is dominated by
+  // float32 rounding of the sum) and a relative term for everything else.
+  const scale = Math.max(Math.abs(nativeRender.peak), Math.abs(nativeRender.energy));
+  const difference = Math.max(Math.abs(wasm.peak - nativeRender.peak), Math.abs(wasm.energy - nativeRender.energy));
+  const budget = ABSOLUTE_FLOOR + TOLERANCE * scale;
+  const share = difference / budget;
+  if (share > worst) {
+    worst = share;
     worstProgram = key(program);
   }
   assert(
-    error <= TOLERANCE,
-    `${key(program)}: WASM and C++ disagree by ${error.toExponential(3)} (peak ${wasm.peak} vs ${nativeRender.peak})`
+    share <= 1,
+    `${key(program)}: WASM and C++ differ by ${difference.toExponential(3)}, budget ${budget.toExponential(3)} ` +
+      `(peak ${wasm.peak} vs ${nativeRender.peak}, energy ${wasm.energy} vs ${nativeRender.energy})`
   );
   console.log(
     `PASS ${key(program)}: C++ peak ${nativeRender.peak.toFixed(6)} energy ${nativeRender.energy.toFixed(6)}, ` +
-      `WASM peak ${wasm.peak.toFixed(6)} energy ${wasm.energy.toFixed(6)}, error ${error.toExponential(3)}`
+      `WASM peak ${wasm.peak.toFixed(6)} energy ${wasm.energy.toFixed(6)}, ` +
+      `difference ${difference.toExponential(3)} of ${budget.toExponential(3)}`
   );
 }
 console.log(
   `PASS factory banks across TypeScript, C++ and WASM: ${generated.length} programs, ` +
-    `worst relative error ${worst.toExponential(3)}${worstProgram ? ` (${worstProgram})` : ""} within ${TOLERANCE.toExponential(0)}`
+    `worst ${(worst * 100).toFixed(1)}% of the budget ` +
+    `(${ABSOLUTE_FLOOR.toExponential(0)} absolute + ${TOLERANCE.toExponential(0)} relative)` +
+    (worstProgram ? ` at ${worstProgram}` : "")
 );
