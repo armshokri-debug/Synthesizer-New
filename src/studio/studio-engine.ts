@@ -314,6 +314,7 @@ export class SY1StudioEngine {
   private sharedTransportActive(): boolean {
     return import.meta.env?.MODE === "candidate" && !this.nativeSession && !this.clockNowOverride && typeof window !== "undefined";
   }
+  usesSharedTransport(): boolean { return this.sharedTransportActive(); }
   getSharedAudioDiagnostics() { return this.sharedTransport?.diagnostics ?? null; }
   isRecording(): boolean { return this.recording; }
   hasSharedLiveNotes(indices: ReadonlyMap<string, number>): boolean {
@@ -428,8 +429,7 @@ export class SY1StudioEngine {
         if (epoch !== this.transportEpoch) return;
         // The graph and its capacity check are complete. Do not collect silent
         // PCM or run the recorder during expensive graph preparation.
-        if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
-          throw Error("Shared Studio WAV capture unavailable");
+        if (this.recording && this.sharedCaptureMix) await this.prepareOptionalMixCapture(context, transport.output);
       },requestedAt,requestedEpoch,trace);
       // The graph is prepared. The machine decides whether this run still
       // starts the clock or a newer Stop has superseded it.
@@ -817,7 +817,17 @@ export class SY1StudioEngine {
     const track = this.getTrack(trackId);
     if (!track) return;
     this.finishRecordingLoopBoundary(this.nowAudioTime());
-    const tick = Math.round(this.getCurrentTick(at));
+    let eventTick = this.getCurrentTick(at);
+    if (this.sharedTransport && !this.active) {
+      const position = this.sharedTransport.position;
+      const rate = this.sharedTransport.output.context.sampleRate;
+      eventTick = position.beat * STUDIO_PPQ + (at - position.frame / rate) * this.ticksPerSecond(this.bpm);
+      if (this.loopEnabled && eventTick >= this.getLoopEndTick()) {
+        const start = this.getLoopStartTick(), length = this.getLoopEndTick() - start;
+        eventTick = start + (eventTick - start) % length;
+      }
+    }
+    const tick = Math.round(Math.max(0, Math.min(this.getTotalTicks(), eventTick)));
     const cmd = bytes[0] & 0xf0, midi = bytes[1] & 127, value = bytes[2] & 127;
     if (cmd === 0x90 && value > 0) {
       this.recordNoteOn(track, midi, value / 127, tick, at);
@@ -1683,6 +1693,16 @@ export class SY1StudioEngine {
     this.notify();
   }
 
+  /** Instrument-page Record must capture the instrument the user is playing,
+   * even when a different arrangement track was previously armed. */
+  async recordInstrument(id: string): Promise<void> {
+    const track = this.getTrack(id);
+    if (!track) throw Error("Track unavailable");
+    if (this.recording || this.preparingRecord) return;
+    if (!track.armed) this.setTrackArmed(id, true);
+    await this.record({ patternTrackId: track.isDrumTrack() ? id : undefined });
+  }
+
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
@@ -1765,7 +1785,7 @@ export class SY1StudioEngine {
       // Prepare the PCM recorder before establishing the MIDI capture boundary.
       if (!this.clockNowOverride && !options.midiOnly && (!shared || this.sharedTransport)) {
         const source = this.sharedTransport?.output;
-        await this.startLiveMixRecorder(source?.context as AudioContext | undefined, source);
+        await this.prepareOptionalMixCapture(source?.context as AudioContext | undefined, source);
         if(epoch!==this.transportEpoch){await this.stopLiveMixRecorder();return;}
       }
       // Ensure at least one track is armed; if none armed, arm the focused track
@@ -2745,6 +2765,18 @@ export class SY1StudioEngine {
   }
 
   // ------------------------------------------------------- live WAV recorder ---
+  /** MIDI capture must not depend on the optional real-time WAV recorder.
+   * Keep graph/capacity errors fatal; only this auxiliary recorder may fail. */
+  private async prepareOptionalMixCapture(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap): Promise<void> {
+    try {
+      if (await this.startLiveMixRecorder(ctx, source)) return;
+    } catch (reason) {
+      this.liveRecWarning = "Live WAV unavailable; MIDI recording continues: " + (reason instanceof Error ? reason.message : String(reason));
+      return;
+    }
+    this.liveRecWarning = "Live WAV unavailable; MIDI recording continues";
+  }
+
   private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap): Promise<boolean> {
     if (this.recorder || !ctx || !source || source.context !== ctx) return false;
     const ok = await ensureRecorderWorklet(ctx);
@@ -2818,10 +2850,17 @@ export class SY1StudioEngine {
       }
     };
 
-    source.connect(node);
-    node.connect(sink);
-    sink.connect(ctx.destination);
-    this.recorder = rec;
+    try {
+      source.connect(node);
+      node.connect(sink);
+      sink.connect(ctx.destination);
+      this.recorder = rec;
+    } catch (error) {
+      node.port.onmessage = null;
+      try { source.disconnect(node); } catch {}
+      try { node.disconnect(); sink.disconnect(); } catch {}
+      throw error;
+    }
     return true;
   }
 

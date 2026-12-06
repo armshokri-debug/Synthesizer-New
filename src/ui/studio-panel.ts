@@ -1857,7 +1857,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           break;
         case "record":
           if (studioEngine.getTransportSnapshot().recording) void studioEngine.pause();
-          else void studioEngine.record({ patternTrackId: instrumentFocusMode && studioEngine.getFocusedTrack().isDrumTrack() ? studioEngine.getFocusedTrack().id : undefined });
+          else if (instrumentFocusMode) void studioEngine.recordInstrument(studioEngine.getFocusedTrack().id).catch(error=>{setStatus(String(error),"error");renderStudioPanel();});
+          else void studioEngine.record().catch(error=>{setStatus(String(error),"error");renderStudioPanel();});
           break;
         case "toggle-loop":
           studioEngine.setLoopEnabled(!studioEngine.getTransportSnapshot().loopEnabled);

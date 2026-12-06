@@ -2,7 +2,7 @@ import { isStudioInstrumentFocusOpen } from "./studio-panel";
 import { allNotesOff, getMachine, getSynthPatch, getSynthPresetId, getPitchBend, getModWheel, getSustainPedal, onMachineChange, onParamChange, onPresetChange } from "../engine/synth";
 import { getMidiChannel } from "../engine/cc-map";
 import { onPerformanceMidi } from "../engine/daw";
-import { startDrums, stopDrums, setDrumTempoSource } from "../engine/drums";
+import { startDrums, stopDrums, setDrumTempoSource, getPattern, getPatternIndex } from "../engine/drums";
 import { getTempo } from "../engine/tempo";
 import { prepareSynthRecordingTrack } from "../studio/synth-recording";
 import type { SY1StudioEngine } from "../studio/studio-engine";
@@ -55,17 +55,17 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     if (document.activeElement !== $("sr-click-volume")) ($<HTMLInputElement>("sr-click-volume")).value = String(settings.clickVolume);
     $("sr-position").textContent = count ? `IN : ${count}` : `${String(state.currentBar).padStart(2,"0")} : ${state.currentBeat}`;
     const modeLabel = settings.mode === "takes" ? "New Take" : settings.mode === "replace" ? "Replace" : "MIDI overdub";
-    const status = error || (busy ? "Preparing…" : count ? "Count-in" : state.recording ? `Recording · ${modeLabel}` : state.playing ? `Playing · ${state.projectName}` : `Ready · ${state.projectName} · ${modeLabel}`);
+    const status = error || (state.liveRecWarning ? state.liveRecWarning : "") || (busy ? "Preparing…" : count ? "Count-in" : state.recording ? `Recording · ${modeLabel}` : state.playing ? `Playing · ${state.projectName}` : `Ready · ${state.projectName} · ${modeLabel}`);
     if ($("sr-status").textContent !== status) $("sr-status").textContent = status;
     root.dataset.hasError=String(!!error);
     root.dataset.state = count ? "count-in" : state.recording ? "recording" : state.playing ? "playing" : "idle";
     if (!root.hidden && state.playing) frame = requestAnimationFrame(update);
   };
   const refresh = () => { if (!frame) update(); };
-  const finish = async () => {
+  const finish = async (preservePosition = false) => {
     operation++; busy = false; allNotesOff(); releasePatternClock(); stopDrums();
     unsubscribePerformance?.(); unsubscribePerformance = null;
-    captureTrackId = null; await engine.stop();
+    captureTrackId = null; await engine.stop(preservePosition);
     if (await options.save() === false) error = "Recording kept in memory. Save failed — open Studio to export.";
     refresh();
   };
@@ -77,7 +77,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
       if (id === "sr-record" || id === "sr-play") engine.prepareAudioSync();
       if(engine.isActive()){
         const track=engine.getFocusedTrack();
-        if(id==="sr-record"){if(engine.getTransportSnapshot().recording)await engine.pause();else await engine.record({patternTrackId:track.isDrumTrack()?track.id:undefined});}
+        if(id==="sr-record"){if(engine.getTransportSnapshot().recording)await engine.pause();else await engine.recordInstrument(track.id);}
         else if(id==="sr-stop")await engine.stop();
         else if(id==="sr-play"){if(engine.isPlaying())await engine.pause();else await engine.play();}
         else if(id==="sr-click")engine.setRecordingSettings({metronome:!engine.getRecordingSettings().metronome});
@@ -85,18 +85,27 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
         options.autosave();refresh();return;
       }
       if (id === "sr-record") {
-        if (busy || engine.getTransportSnapshot().recording) return;
+        if (busy) return;
+        if (engine.getTransportSnapshot().recording) { await finish(true); return; }
         const token = ++operation; busy = true; refresh();
         await options.ready;
         if (token !== operation) return;
         engine.setBpm(engine.getBpm());
-        const t = prepareSynthRecordingTrack(engine, getMachine().id, {...getSynthPatch()}, getSynthPresetId());
+        const drum = getMachine().kind === "drums";
+        // Snapshot the actual edited standalone bank (including selected slot,
+        // swing/roll/flam/chance), not a newly created factory pattern.
+        const patch = {...getSynthPatch()};
+        if (drum) patch.__studioDrumBank = { selected: getPatternIndex(), patterns: Array.from({length:8},(_,i)=>getPattern(i)) };
+        const t = prepareSynthRecordingTrack(engine, getMachine().id, patch, getSynthPresetId());
         captureTrackId = t.id;
         unsubscribePerformance?.();
         // Auto-start only for a fresh transport start; preserve existing punch-in behaviour.
         // Stop the old free-running pattern before subscribing to new performance events.
-        const autoPattern = getMachine().kind === "drums" && $<HTMLInputElement>("sr-auto-pattern").checked && !engine.isPlaying();
-        if (autoPattern) {
+        const autoPattern = drum && $<HTMLInputElement>("sr-auto-pattern").checked;
+        const sharedPattern = autoPattern && engine.usesSharedTransport();
+        const legacyPattern = autoPattern && !sharedPattern && !engine.isPlaying();
+        if (sharedPattern) stopDrums();
+        if (legacyPattern) {
           stopDrums();
           ownsPatternClock = true;
           setDrumTempoSource(() => engine.getBpm());
@@ -114,18 +123,18 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
             engine.capturePerformanceMidi(captureTrackId,bytes,at);options.autosave();
           }
         });
-        await engine.record({midiOnly:true, onStart: autoPattern ? at => {
+        await engine.record({midiOnly:true, patternTrackId:sharedPattern?t.id:undefined, onStart: sharedPattern?undefined:legacyPattern ? at => {
           if (token !== operation || !ownsPatternClock || engine.isActive() || getMachine().kind !== "drums") return;
           try { stopDrums(); startDrums(at, 0); }
           catch (err) {
             error = err instanceof Error ? err.message : "Drum pattern could not start.";
             void finish();
           }
-        } : undefined});
+        } : () => {}});
         if (token !== operation) return;
         busy = false; options.autosave(); refresh();
       } else if (id === "sr-stop") await finish();
-      else if (id === "sr-play") { await options.ready; engine.setBpm(engine.getBpm()); await engine.play(); refresh(); }
+      else if (id === "sr-play") { await options.ready; engine.setBpm(engine.getBpm()); await engine.togglePlayback(); refresh(); }
       else if (id === "sr-click") engine.setRecordingSettings({metronome:!engine.getRecordingSettings().metronome});
       else if (id === "sr-count-in") engine.setRecordingSettings({countIn:!engine.getRecordingSettings().countIn});
       options.autosave();
@@ -146,6 +155,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     if(!engine.isActive()&&track?.machineId===getMachine().id){track.loadPatchSnapshot({...getSynthPatch()},getSynthPresetId(),"Custom",track.machineId);options.autosave();}
   });
   onMachineChange(()=>{if(captureTrackId&&!engine.isActive()){void finish();}else refresh();});
+  window.addEventListener("sy1-studio-take-error", event => { error = String((event as CustomEvent).detail); refresh(); });
   engine.onChange(refresh);document.addEventListener("sy1-view-change",refresh);refresh();
   return {
     captureController(cmd:number,d1:number,d2:number,channel:number) {
