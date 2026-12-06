@@ -1,0 +1,65 @@
+name: MOWJ independent cross-platform PCM qualification
+on:
+  push:
+    branches: [dev/mowj-architecture]
+    paths:
+      - 'native/rebuild/tests/product_sustain_stress.cpp'
+      - 'scripts/compare-native-pcm.py'
+      - '.github/workflows/mowj-pcm-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture the same full stress fixture on independent hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir results
+          git rev-parse HEAD > results/revision.txt
+          uname -a > results/host.txt
+          c++ --version >> results/host.txt
+          c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/product_sustain_stress.cpp -o "$RUNNER_TEMP/stress"
+          # Capture is intentionally separate from real-time timing qualification.
+          "$RUNNER_TEMP/stress" --pcm-dir results | tee results/capture.log
+          test "$(grep -c '^PCM ' results/capture.log)" -eq 32
+          test "$(grep -c '^CAPTURE ' results/capture.log)" -eq 10
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcm-${{ matrix.host }}
+          path: results
+          retention-days: 1
+          if-no-files-found: error
+  compare:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.2.6
+      - uses: actions/download-artifact@v4
+        with:
+          name: pcm-ubuntu-24.04
+          path: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: pcm-macos-15
+          path: arm
+      - name: Compare samples and spectra without an invented audibility gate
+        run: python scripts/compare-native-pcm.py linux arm pcm-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-platform-pcm-report
+          path: pcm-comparison.json
+          retention-days: 7
+          if-no-files-found: error

@@ -10,6 +10,9 @@
 #include <vector>
 #include <new>
 #include <cstdlib>
+#include <fstream>
+#include <string>
+#include <cstdint>
 namespace {bool scoped=false;unsigned allocs=0,frees=0;}
 void* operator new(std::size_t n){if(scoped)++allocs;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}
 void* operator new[](std::size_t n){return ::operator new(n);}
@@ -28,7 +31,8 @@ static double micros(){
 }
 int main(int argc,char** argv){
  const bool profile=argc==2&&std::strcmp(argv[1],"--profile")==0;
- const bool matrix=profile||(argc==2&&std::strcmp(argv[1],"--matrix")==0);
+ const bool capture=argc==3&&std::strcmp(argv[1],"--pcm-dir")==0;
+ const bool matrix=profile||capture||(argc==2&&std::strcmp(argv[1],"--matrix")==0);
  if(argc!=1&&!matrix)return 2;
  for(int frames:{32,64,128,256}){
  if(!matrix&&frames!=32)continue;
@@ -37,6 +41,13 @@ int main(int argc,char** argv){
    std::vector<std::unique_ptr<Engine>> engines;
    for(int i=0;i<count;++i){auto e=std::make_unique<Engine>(rate);e->selectProgram(i%2);e->setProductChoice("oriental","off");e->setProductChoice("arpOn","off");e->setProductChoice("polyMode","poly");std::array<double,128> standard{};e->setProductTuning(standard);for(uint8_t n:{48,55,60,64,67,72}){const uint8_t msg[]{0x90,n,100};e->midi(msg,3);}engines.push_back(std::move(e));}
    uint64_t hash=1469598103934665603ULL;double peak=0,maximum=0,wallMaximum=0,total=0;unsigned late=0,wallLate=0;constexpr int blocks=4096;const double deadline=frames*1e6/rate;
+   // Capture only the nine historical ARM/Linux mismatches and one exact
+   // control, but retain the full original 32-case workload and hashes.
+   // Files preserve the original callback/instance/frame/channel order.
+   const bool save=capture&&((frames==128&&count>1)||(frames==256&&rate==44100&&count>1)||
+     (frames==128&&rate==44100&&count==1));
+   std::vector<float> pcm;
+   if(save)pcm.reserve(size_t(blocks)*count*frames*2);
    std::array<std::array<float,256>,8> left{},right{};
    std::array<double,blocks> cpuTimes{}, wallTimes{};
    rusage meterBefore{},meterAfter{};
@@ -78,6 +89,7 @@ int main(int argc,char** argv){
       for(int i=0;i<count;++i)for(int j=0;j<frames;++j)for(float sample:{left[i][j],right[i][j]}) {
         assert(std::isfinite(sample));peak=std::max(peak,double(std::abs(sample)));
         uint32_t bits;std::memcpy(&bits,&sample,sizeof(bits));hash=(hash^bits)*1099511628211ULL;
+        if(save)pcm.push_back(sample);
       }
    }
    if(profile){
@@ -95,6 +107,17 @@ int main(int argc,char** argv){
        automationTotal/blocks,renderTotal/blocks);
    }
    assert(peak>1e-6&&allocs==0&&frees==0);
+   if(save){
+     const std::string path=std::string(argv[2])+"/"+std::to_string(int(rate))+"-"+std::to_string(frames)+"-"+std::to_string(count)+".f32";
+     static_assert(sizeof(float)==4,"PCM capture requires 32-bit floats");
+     // Both qualified hosts are little-endian. Reject other encodings.
+     const uint32_t endian=1;
+     if(*reinterpret_cast<const unsigned char*>(&endian)!=1)return 4;
+     std::ofstream file(path,std::ios::binary|std::ios::trunc);
+     if(!file.write(reinterpret_cast<const char*>(pcm.data()),std::streamsize(pcm.size()*sizeof(float))))return 4;
+     file.close();if(!file)return 4;
+     std::printf("CAPTURE %.0f %d %d %zu %016llx\n",rate,frames,count,pcm.size(),static_cast<unsigned long long>(hash));
+   }
    std::printf("PCM %.0f %d %016llx\n",rate,count,static_cast<unsigned long long>(hash));
    std::printf("STRESS %.0f Hz %d instances / %d frames: mean %.2f us, peak %.2f us, deadline %.2f us, CPU misses %u/%d, wall misses %u/%d, wall peak %.2f us (excludes PCM verification)\n",rate,count,frames,total/blocks,maximum,deadline,late,blocks,wallLate,blocks,wallMaximum);
  }

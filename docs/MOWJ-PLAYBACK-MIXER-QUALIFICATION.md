@@ -24,3 +24,11 @@ The regression now separates two acceptance cases:
 This changes the live test's measured statistic, not the numerical reduction threshold, and adds a strictly controlled peak/PCM test. It does not claim that all live DSP differences are benign or that the parked effect-tail lifecycle is solved. Do not clear oscillator/effect state, change the smoothing law, or rebuild the graph to make the test pass. The actual tests must pass before accepting the change.
 
 Worklet preloading (0413944) reduced the observed development WebKit first PCM to 541 ms, while production was 732 ms (previous 723/659). Registration still took 611 ms in production, and the concurrent capacity measurement took 410 ms in development. No stable cold-start improvement is established. The exact worklet/Worker scheduling contention and retained effect-tail lifecycle remain open.
+
+## Deterministic mixer result (1b447ed)
+
+The controlled frozen-stem repeat matched every sample (maximum absolute and RMS error zero). Target gain 0.3734939759; measured settled ratio 0.3737494689, peak ratio 0.4950771313, maximum ramp error 3.4584e-7 and RMS ramp error 4.4774e-8. Live settled RMS ratio against the lowest repeat was 0.403739. This verifies the actual mixer gain law, not deterministic restart of a stateful synth. WebKit cold PCM 575/649 ms remains open; capacity and worklet registration alternate as critical path.
+
+## Independent cross-platform capture
+
+The earlier Ubuntu and macOS ARM runner hashes disagree in six 128-frame cases (both rates, 4/6/8 engines) and three 256-frame cases (44.1 kHz, 4/6/8 engines). Intel and Ubuntu hashes matched all 32 cases. The new capture mode preserves the original 4096-block fixture and captures all samples for those nine cases plus a 128-frame/44.1 kHz/one-engine exact control. Captured runs are not timing qualification; file writes and buffer collection are outside measured render scope. The comparison reports absolute and RMS error, first divergent sample and instance/channel, magnitude spectra and band energy deltas. No audibility claim follows from a hash mismatch. No DSP or shipping files are changed.
