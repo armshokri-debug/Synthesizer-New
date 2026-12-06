@@ -62,6 +62,12 @@ export class SharedStudioTransport {
   private startRequestedAt=0;
   private startCommandId=0;
   private preparedSignature:string|null=null;
+  private firstPreparationAt:number|null=null;
+  private freshInitialPreparation():boolean{
+    if(this.firstPreparationAt===null)return true;
+    const age=Date.now()-this.firstPreparationAt;
+    return age>=0&&age<=60000;
+  }
   private readonly unsubscribeVolume: () => void;
 
   constructor(
@@ -312,10 +318,14 @@ export class SharedStudioTransport {
     return JSON.stringify([this.controlKey(),this.projectKey(project)]);
   }
   matchesPrepared(project:PlaybackProject,tick:number):boolean{
-    return !this.disposed&&!!this.graph&&this.preparedSignature===this.signature(project,tick);
+    return !this.disposed&&!!this.graph&&this.freshInitialPreparation()&&
+      this.preparedSignature===this.signature(project,tick);
   }
   async refreshStandby(project:PlaybackProject,tick:number):Promise<boolean>{
     if(this.matchesPrepared(project,tick))return true;
+    // Before the first Play, an edited workload or expired probe must be
+    // qualified afresh. Do not adopt a stale initial graph via a score edit.
+    if(this.firstPreparationAt!==null)return false;
     const graph=this.graph;
     if(!graph||this.disposed||!this.preparedSignature||this.syncing)return false;
     if(!await this.updateGraph(graph,project)||this.disposed||graph!==this.graph)return false;
@@ -325,6 +335,7 @@ export class SharedStudioTransport {
   }
   async prepareStandby(project:PlaybackProject,tick:number):Promise<void>{
     const signature=this.signature(project,tick),controls=this.controlKey();
+    this.firstPreparationAt=Date.now();
     await this.prepareGraph(project,tick,true);
     if(!this.disposed&&this.graph){this.preparedSignature=signature;this.transportKey=controls;}
   }
@@ -357,6 +368,7 @@ export class SharedStudioTransport {
     requestedAt=performance.now(),requestedEpoch=Date.now(),trace?:StudioStartupTrace): Promise<void> {
     this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
+    if(warm&&!this.freshInitialPreparation())throw Error("Studio initial preparation expired");
     this.diagnostics=null;
     this.alignedPCM=null;
     this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,
@@ -366,6 +378,7 @@ export class SharedStudioTransport {
     if(trace)this.startDiagnostics.trace=trace;
     if(!warm)await this.prepareGraph(this.preview??this.engine.exportSharedPlayback(),tick,false,mark);
     this.preparedSignature=null;
+    this.firstPreparationAt=null;
     this.startDiagnostics.preparedMs=performance.now()-this.startRequestedAt;
     if (this.disposed) return;
     await beforePlay?.();

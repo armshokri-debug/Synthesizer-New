@@ -210,6 +210,18 @@ export class SY1StudioEngine {
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private sharedWorkerWarmup:AbortController|null=null;
+  // Only a new, never-activated context may prepare while suspended.
+  // OS interruption of an already used context follows the normal cleanup.
+  private initialSharedContext:AudioContext|null=null;
+  private prepareInitialSharedContext(){
+    if(!this.active||!this.sharedTransportActive())return;
+    try{
+      const existing=getAudioCtxIfAny();
+      const context=existing??getAudioCtx();
+      if(!existing&&context?.state==="suspended")this.initialSharedContext=context;
+      this.preloadSharedWorklet(context);
+    }catch{/* The trusted Play gesture still owns the ordinary unlock path. */}
+  }
   private preloadSharedWorklet(context=getAudioCtxIfAny()){
     if(!this.active||!this.sharedTransportActive()||!context||
       (context.state!=="running"&&context.state!=="suspended"))return;
@@ -231,7 +243,8 @@ export class SY1StudioEngine {
     this.sharedStandbyTimer=setTimeout(()=>{
       this.sharedStandbyTimer=null;
       const ctx=getAudioCtxIfAny();
-      if(!ctx||ctx.state!=="running"||!this.active||this.playing||this.recording||this.preparingRecord||
+      if(!ctx||(ctx.state!=="running"&&!(ctx.state==="suspended"&&ctx===this.initialSharedContext))||
+         document.hidden||!this.active||this.playing||this.recording||this.preparingRecord||
          this.sharedTransport||this.sharedPreparing||this.sharedStopping||this.sharedDrumPreview||
          this.liveHeldTracksByMidi.size)return;
       let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
@@ -372,6 +385,22 @@ export class SY1StudioEngine {
     this.unsubMasterVol?.();
     this.unsubMasterVol = null;
     this.sharedPreparing = true;
+    // A processor constructor on a suspended context may not acknowledge
+    // readiness until resumed. Unlock first; never wait on standby first.
+    try{
+      mark?.("resumeCheck");
+      if(context.state!=="running")await context.resume();
+      mark?.("contextRunning");
+      if(context.state!=="running")throw Error("AudioContext did not resume");
+    }catch(reason){
+      if(epoch===this.transportEpoch){
+        this.sharedPreparing=false;
+        this.clearSharedStandby();
+        this.sharedError(reason);
+      }
+      return;
+    }
+    if(epoch!==this.transportEpoch)return;
     const tick = this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
     const standby=this.sharedStandby;
     if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
@@ -391,9 +420,7 @@ export class SY1StudioEngine {
     this.sharedRecordingCycle = 0;
     this.sharedArpOpen.clear();
     try {
-      mark?.("resumeCheck");
-      if (context.state !== "running") await context.resume();
-      mark?.("contextRunning");
+      if(context.state!=="running")throw Error("AudioContext interrupted before playback");
       if (epoch !== this.transportEpoch) return;
       await transport.start(tick, countInSeconds, async () => {
         if (epoch !== this.transportEpoch) return;
@@ -610,9 +637,13 @@ export class SY1StudioEngine {
     this.unsubAudioState = onAudioContextStateChange((state, ctx) => {
       this.handleAudioContextStateChange(state, ctx.currentTime);
       if(state==="running"){
+        this.initialSharedContext=null;
         this.preloadSharedWorklet(ctx);
         this.scheduleSharedStandby();
-      }else this.clearSharedStandby();
+      }else if(state!=="suspended"||ctx!==this.initialSharedContext){
+        this.initialSharedContext=null;
+        this.clearSharedStandby();
+      }
     });
   }
 
@@ -677,15 +708,15 @@ export class SY1StudioEngine {
   setActive(on: boolean): void {
     if (this.active === on) return;
     this.active = on;
-    if(!on){this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
+    if(!on){this.initialSharedContext=null;this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
     if (this.nativeSession) {
       try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
       this.playing=false;this.recording=false;this.notify();return;
     }
     if (on) {
       if (this.sharedTransportActive()) {
-        // No AudioContext or graph is created before the gesture. Move
-        // module import and oscillator table work off the Play critical path.
+        // Prepare the renderer and its one context while the project opens.
+        // Do not call resume or schedule transport before a trusted gesture.
         this.cancelSharedWorkerWarmup();
         const warmup=new AbortController();
         this.sharedWorkerWarmup=warmup;
@@ -693,7 +724,7 @@ export class SY1StudioEngine {
           sharedPreparation: import.meta.env?.VITE_MOWJ_SHARED_PREPARATION === "1",
           prewarmWorker:true,signal:warmup.signal
         }).catch(() => {});
-        this.preloadSharedWorklet();
+        this.prepareInitialSharedContext();
       }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
       if (this.hasRestoredBpmPending && !this.isolatedTempo) {
@@ -3282,6 +3313,7 @@ export class SY1StudioEngine {
 
   dispose(): void {
     this.active=false;
+    this.initialSharedContext=null;
     this.cancelSharedWorkerWarmup();
     this.clearSharedStandby();
     this.metronome.dispose();

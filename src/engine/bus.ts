@@ -133,6 +133,9 @@ export function onAudioContextStateChange(cb: (state: string, ctx: AudioContext)
 }
 
 let unlockedOnce = false;
+// A never-unlocked context may be preparing Studio resources silently.
+// Focus/visibility events must not activate it in place of a user gesture.
+let unlockedContext:AudioContext|null=null;
 
 export function browserLatencyPreference(): AudioContextLatencyCategory {
   try {
@@ -188,6 +191,7 @@ export function unlockAudio(): void {
   } catch (e) {}
   const ctx = getAudioCtx();
   if (!ctx) return;
+  unlockedContext=ctx;
   if (ctx.state !== "running") {
     ctx.resume().catch(() => {});
   }
@@ -218,12 +222,13 @@ export function installAudioUnlock(onGesture: (event: Event) => void): void {
   });
   const resumeIfVisible = () => {
     if (typeof document !== "undefined" && document.hidden) return;
+    const ctx = getAudioCtxIfAny();
+    if(!ctx||ctx!==unlockedContext)return;
     try {
       const nav = navigator as any;
       if (nav.audioSession && nav.audioSession.type !== "playback") nav.audioSession.type = "playback";
     } catch (e) {}
-    const ctx = getAudioCtxIfAny();
-    if (ctx && ctx.state !== "running") ctx.resume().catch(() => {});
+    if (ctx.state !== "running") ctx.resume().catch(() => {});
   };
   document.addEventListener("visibilitychange", resumeIfVisible);
   window.addEventListener("pageshow", resumeIfVisible);

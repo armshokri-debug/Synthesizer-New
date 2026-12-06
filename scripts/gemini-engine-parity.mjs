@@ -11,7 +11,12 @@ const browser=await browserType.launch({
   ...(process.env.MOWJ_BROWSER_PROXY?{proxy:{server:process.env.MOWJ_BROWSER_PROXY}}:{})
 });
 try {
-  for (const url of urls) {
+  // Keep the immediate first-Play test, then measure one fresh production
+  // WebKit context with a representative pre-Play dwell, on the same runner.
+  const scenarios=urls.map(url=>({url,dwellMs:Number(process.env.MOWJ_STUDIO_DWELL_MS??0),label:'immediate'}));
+  if(process.env.BROWSER==='webkit'&&!process.env.MOWJ_STUDIO_DWELL_MS&&urls.length)
+    scenarios.push({url:urls.at(-1),dwellMs:1000,label:'preactivation'});
+  for (const {url,dwellMs,label} of scenarios) {
     const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834}});
     try {
       const page=await context.newPage();
@@ -19,11 +24,16 @@ try {
       page.on('pageerror',e=>errors.push(e.message));
       page.on('requestfailed',r=>console.log('REQUEST FAILED',r.url(),r.failure()));
       await page.addInitScript(()=>{
-        window.auditContexts=[];window.auditFaults=[];window.auditTaps=[];window.auditWorklets=[];
+        window.auditContexts=[];window.auditFaults=[];window.auditTaps=[];window.auditWorklets=[];window.auditResumes=[];
         const Original=window.AudioContext||window.webkitAudioContext;
         if(Original){
           const observed=new Proxy(Original,{construct(t,a,n){
             const c=Reflect.construct(t,a,n);auditContexts.push(c);
+            const resume=c.resume;
+            Object.defineProperty(c,'resume',{configurable:true,value:function(...args){
+              auditResumes.push({time:performance.now(),activation:navigator.userActivation?.isActive??null});
+              return Reflect.apply(resume,this,args);
+            }});
             const worklet=c.audioWorklet;
             if(worklet){
               const add=worklet.addModule;
@@ -60,11 +70,19 @@ try {
         await e.loadProject({...p,bars:8,tracks:[{...first,id:'audit-play',regions:undefined,events:[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:7680,midi:60}]}],focusedTrackId:'audit-play'});
         e.setTrackMachine('audit-play','tabriz');e.setLoopEnabled(false);e.setRecordingSettings({countIn:false,metronome:false});e.seekToTick(0);
       });
-      const dwellMs=Number(process.env.MOWJ_STUDIO_DWELL_MS??0);
       if (dwellMs>0) await new Promise(resolve=>setTimeout(resolve,dwellMs));
+      const prePlay=await page.evaluate(()=>({
+        standby:SY1_STUDIO.engine.isSharedStandbyReady(),
+        playing:SY1_STUDIO.engine.isPlaying(),
+        contexts:auditContexts.map(c=>({state:c.state,rate:c.sampleRate,time:c.currentTime})),
+        worklets:auditWorklets.map(w=>({...w})),resumes:[...auditResumes]
+      }));
+      assert.equal(prePlay.playing,false);
+      assert.equal(prePlay.resumes.length,0,'Unexpected resume before the first trusted gesture');
+      assert.ok(prePlay.contexts.length<=1);
       const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {observedAt:performance.now(),playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,worklets:auditWorklets.map(w=>({...w})),status:document.querySelector('#st-status')?.textContent};});
       const samples=[];
-      for(let i=0;i<3;i++){
+      for(let i=0;i<(label==='preactivation'?1:3);i++){
         await page.locator('#st-play-btn:visible').first().tap({timeout:5000});
         await page.waitForFunction(()=>{const e=SY1_STUDIO.engine;return e.isPlaying()&&e.getSharedStartDiagnostics()?.firstPcmMs!=null&&e.getSharedAudioDiagnostics()?.outputPeak>0&&e.getTransportSnapshot().currentTick>0;},{},{timeout:12000});
         const s=await status();
@@ -79,7 +97,7 @@ try {
         assert.ok(!s.worklets.some(w=>new URL(w.url).pathname.includes('sy1-processor')),JSON.stringify(s.worklets));
         if(i<2){await page.evaluate(()=>SY1_STUDIO.engine.stop());await page.waitForFunction(()=>!SY1_STUDIO.engine.isPlaying());}
       }
-      if (process.env.MOWJ_CHECK_OVERLAPPING_RESTART === "1") {
+      if (label!=='preactivation'&&process.env.MOWJ_CHECK_OVERLAPPING_RESTART === "1") {
         const previousFrame=samples.at(-1).start.firstPcmFrame;
         await page.evaluate(async()=>{
           const engine=SY1_STUDIO.engine;
@@ -97,7 +115,7 @@ try {
       const wasmRequests=await page.evaluate(()=>performance.getEntriesByType('resource')
         .filter(entry=>new URL(entry.name).pathname.endsWith('/shared-studio/studio.wasm'))
         .map(entry=>({initiator:entry.initiatorType,start:entry.startTime,end:entry.responseEnd,transferBytes:entry.transferSize})));
-      console.log('GEMINI_PARITY',JSON.stringify({browser:process.env.BROWSER,url:url.href,samples,wasmRequests,errors}));
+      console.log('GEMINI_PARITY',JSON.stringify({browser:process.env.BROWSER,url:url.href,scenario:label,dwellMs,prePlay,samples,wasmRequests,errors}));
       assert.deepEqual(errors,[]);
     } finally {await context.close();}
   }
