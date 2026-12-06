@@ -143,7 +143,7 @@ describe("Studio track management", () => {
     engine.dispose();
   });
 
-  test("project creation and loading reset both histories", () => {
+  test("project creation and loading reset both histories", async () => {
     const engine = setup();
     const track = engine.getFocusedTrack();
     engine.regions.create(track.id, 0);
