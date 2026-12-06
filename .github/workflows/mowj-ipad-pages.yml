@@ -65,7 +65,7 @@ jobs:
           node scripts/mowj-transport-queue-check.mjs
           # Gate the exact candidate-mode build, not the legacy production-mode build.
           failed=0
-          for check in mowj-responsive-play-check mowj-edit-gestures-check mowj-region-touch-check mowj-shared-transport-check mowj-drum-record-check mowj-transport-overlap-check; do
+          for check in mowj-responsive-play-check mowj-edit-gestures-check mowj-region-touch-check mowj-shared-transport-check mowj-drum-record-check mowj-transport-overlap-check mowj-project-integrity-check; do
             echo "::group::$check"
             if node "scripts/$check.mjs"; then echo "PASS $check"; else echo "::error::$check failed"; failed=1; fi
             echo "::endgroup::"

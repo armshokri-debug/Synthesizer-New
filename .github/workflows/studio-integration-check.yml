@@ -71,7 +71,6 @@ jobs:
           check node scripts/mowj-transport-overlap-check.mjs
           check node scripts/mowj-instrument-host-check.mjs
           check node scripts/mowj-region-touch-check.mjs
-          check node scripts/mowj-project-integrity-check.mjs
           test "$failed" -eq 0
       - uses: actions/upload-artifact@v4
         with:
