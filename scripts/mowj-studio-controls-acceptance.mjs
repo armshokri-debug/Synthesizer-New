@@ -17,11 +17,12 @@ for(const file of ['studio-panel.ts','studio-instrument.ts','instrument-controls
  for(const m of source.matchAll(/data-st-action="([a-z][a-z-]+)"/g))assert.ok(inventory.includes(m[1]),'unhandled button '+file+' '+m[1]);
 }
 const browser=await type.launch({headless:true});
-const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834},acceptDownloads:true});
-let page;
-const results=[],covered=new Set();
-let failure;
-try{
+const results=[],covered=new Set(),groups=[];
+async function runGroup(group){
+ const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834},acceptDownloads:true});
+ let page,lastAction=null,failure;
+ const begin=results.length;
+ try{
  page=await context.newPage();
  const errors=[];
  page.on('pageerror',error=>errors.push(String(error)));
@@ -71,18 +72,22 @@ try{
  const wait=async(fn,arg)=>page.waitForFunction(fn,arg,{timeout:12000});
  const state=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine,s=e.getTransportSnapshot();return {tick:s.currentTick,playing:s.playing,recording:s.recording,pending:e.getTransportPending(),faults:[...controlFaults]};});
  const tap=async(selector,action,expectation,arg)=>{
+  lastAction={action,selector,arg,phase:'tap'};
   const button=page.locator(selector).filter({visible:true}).first();
   const old=await page.evaluate(()=>controlAudit.length);
   await button.tap({timeout:8000});
+  lastAction.phase='trusted click';
   await wait(old=>controlAudit.length>old,old);
   const clicks=await page.evaluate(old=>controlAudit.slice(old),old);
   assert.equal(clicks.length,1,'duplicate click '+action);
   assert.equal(clicks[0].action,action);assert.equal(clicks[0].trusted,true);
+  lastAction.phase='functional state';
   await wait(expectation,arg);
   const completed=await page.evaluate(()=>performance.now());
   const s=await state();
   assert.deepEqual(s.faults,[],'runtime fault '+action);
-  covered.add(action);results.push({action,selector,observedMs:Math.round(completed-clicks[0].at),state:s});
+  covered.add(action);results.push({group,action,selector,observedMs:Math.round(completed-clicks[0].at),state:s});
+  lastAction=null;
  };
  const recordingReady=()=>{const e=SY1_STUDIO.engine,r=e.recorder;return e.isRecording()&&e.isPlaying()&&!e.getTransportPending()&&r?.firstFrame!=null&&e.canCapturePerformanceAt(r.ctx.currentTime);};
  const stopped=()=>{const e=SY1_STUDIO.engine;return !e.isPlaying()&&!e.isRecording()&&!e.getTransportPending();};
@@ -102,6 +107,7 @@ try{
   assert.ok(evidence.events.some(x=>x.type==='noteOn')&&evidence.events.some(x=>x.type==='noteOff'),'no recorded MIDI');
   return evidence;
  };
+ if(group==='transport'){
  // Cold Record is an actual tap, including module retry and real WAV.
  await tap('#st-rec-btn','record',recordingReady);
  await note('a');
@@ -126,6 +132,9 @@ try{
  await tap('#st-play-btn','play',stopped);
  assert.ok((await state()).tick>0,'Pause rewound');
  await tap('#st-stop-btn','stop',()=>SY1_STUDIO.engine.getTransportSnapshot().currentTick===0);
+ console.log('MOWJ_RECORD_EVIDENCE',JSON.stringify({browser:browserName,recorderRequests,first:{frames:first.frames,bytes:first.bytes,events:first.events.length},second:{frames:second.frames,bytes:second.bytes,events:second.events.length}}));
+ }
+ if(group==='settings'){
  // Reproduce a redraw between trusted pointer down/up for a real button.
  const loop=page.locator('#st-loop-btn');
  const before=await page.evaluate(()=>SY1_STUDIO.engine.getTransportSnapshot().loopEnabled);
@@ -147,7 +156,7 @@ try{
  await tap('#st-countin-btn','count-in',()=>SY1_STUDIO.engine.getRecordingSettings().countIn);
  await tap('#st-keys-toggle','toggle-keys',()=>document.querySelector('#st-keys-toggle').getAttribute('aria-checked')==='true');
  for(const mode of ['takes','replace','overdub']){
-  await tap('[data-st-action="set-rec-mode"][data-rec-mode="'+mode+'"]','set-rec-mode',mode=>SY1_STUDIO.engine.getRecordingSettings().mode===mode,mode);
+  await tap('[data-st-action="set-rec-mode"][data-rec-mode="'+mode+'"]','set-rec-mode',mode=>SY1_STUDIO.engine.getTransportSnapshot().recordingMode===mode&&document.querySelector('[data-st-action="set-rec-mode"][data-rec-mode="'+mode+'"]')?.getAttribute('aria-checked')==='true',mode);
  }
  await tap('#st-settings-btn','toggle-settings-menu',()=>document.querySelector('#st-settings-btn').getAttribute('aria-expanded')==='false');
  const priorEvents=await page.evaluate(()=>JSON.stringify(SY1_STUDIO.engine.getTrack('control-lead').events));
@@ -160,6 +169,8 @@ try{
  const bar=await page.locator('[data-st-action="set-bars"]').filter({visible:true}).first().getAttribute('data-st-bars');
  await tap('[data-st-action="set-bars"][data-st-bars="'+bar+'"]','set-bars',bar=>SY1_STUDIO.engine.getTransportSnapshot().bars===Number(bar),bar);
  await tap('#st-settings-btn','toggle-settings-menu',()=>document.querySelector('#st-settings-btn').getAttribute('aria-expanded')==='false');
+ }
+ if(group==='workspace'){
  // Mixer/track actions must apply the actual model, not just CSS.
  const track='control-backing';
  for(const [action,key] of [['toggle-arm','armed'],['toggle-mute','mute'],['toggle-solo','solo']]){
@@ -193,6 +204,8 @@ try{
  if(await page.locator('#st-browser').isVisible())await tap('.mw-nav-browser','toggle-browser',()=>document.querySelector('#st-browser').hidden);
  const count=await page.evaluate(()=>SY1_STUDIO.engine.getTracks().length);
  await tap('#st-add-track-btn','add-track',count=>SY1_STUDIO.engine.getTracks().length===count+1,count);
+ }
+ if(group==='project'){
  // File/project controls use only this isolated browser's synthetic data.
  const projectId=await page.evaluate(()=>SY1_STUDIO.engine.getProjectId());
  await tap('#st-save-btn','save-project',()=>document.querySelector('#st-save-state')?.textContent?.trim()==='Saved');
@@ -230,15 +243,30 @@ try{
  await selected.setFiles({name:'control.sy1studio',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(imported))});
  await wait(()=>SY1_STUDIO.engine.getProjectName()==='Control imported');
  assert.notEqual(await page.evaluate(()=>SY1_STUDIO.engine.getProjectId()),projectId,'import collided with saved project');
- // Explicitly list controls still untested by this trusted-input suite;
- // existing DSP, editing, drum and project suites are additional evidence.
-
+ }
  assert.deepEqual(errors,[]);
- console.log('MOWJ_RECORD_EVIDENCE',JSON.stringify({browser:browserName,recorderRequests,first:{frames:first.frames,bytes:first.bytes,events:first.events.length},second:{frames:second.frames,bytes:second.bytes,events:second.events.length}}));
-}catch(error){failure=error;}
-finally{
- const report={browser:browserName,complete:!failure,handlers:inventory.length,verifiedTrustedActions:[...covered].sort(),notVerifiedByThisSuite:inventory.filter(a=>!covered.has(a)),results,error:failure?String(failure):null};
- console.log('MOWJ_CONTROL_ACCEPTANCE',JSON.stringify(report));
- await context.close();await browser.close();
+ }catch(error){
+   failure=error;
+   let evidence=null;
+   try{evidence=await page?.evaluate(()=>({
+     state:SY1_STUDIO?.engine.getTransportSnapshot(),
+     pending:SY1_STUDIO?.engine.getTransportPending(),
+     settings:SY1_STUDIO?.engine.getRecordingSettings(),
+     clicks:controlAudit.slice(-5),faults:controlFaults,
+     status:document.querySelector('#st-status')?.textContent,
+     active:document.activeElement?.outerHTML?.slice(0,300),
+     menus:[...document.querySelectorAll('#st-export-menu [data-st-action]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>({action:e.dataset.stAction,mode:e.dataset.recMode,checked:e.getAttribute('aria-checked')}))
+   }));}catch{}
+   console.error('MOWJ_CONTROL_FAILURE',JSON.stringify({browser:browserName,group,lastAction,error:String(error),stack:error.stack,evidence}));
+ }finally{
+   groups.push({group,passed:!failure,actions:results.length-begin,error:failure?String(failure):null});
+   await context.close();
+ }
 }
-if(failure)throw failure;
+try{
+ for(const group of ['transport','settings','workspace','project'])await runGroup(group);
+}finally{
+ console.log('MOWJ_CONTROL_ACCEPTANCE',JSON.stringify({browser:browserName,complete:groups.length===4&&groups.every(g=>g.passed),handlers:inventory.length,groups,verifiedTrustedActions:[...covered].sort(),notVerifiedByThisSuite:inventory.filter(a=>!covered.has(a)),results}));
+ await browser.close();
+}
+assert.ok(groups.length===4&&groups.every(g=>g.passed),'One or more independent Studio control groups failed');

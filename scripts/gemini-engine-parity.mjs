@@ -105,7 +105,22 @@ try {
       const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {observedAt:performance.now(),playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,worklets:auditWorklets.map(w=>({...w})),status:document.querySelector('#st-status')?.textContent};});
       const samples=[];
       for(let i=0;i<(label==='immediate'?3:1);i++){
-        await page.locator('#st-play-btn:visible').first().tap({timeout:5000});
+        try{await page.locator('#st-play-btn:visible').first().tap({timeout:5000});}
+        catch(error){
+          // Do not retry or relax the trusted touch gate. Distinguish a
+          // browser/geometry stall from missing audio after a delivered tap.
+          let evidence=null;
+          try{evidence=await page.evaluate(()=>{
+            const b=document.querySelector('#st-play-btn'),r=b?.getBoundingClientRect();
+            const top=r?document.elementFromPoint(r.x+r.width/2,r.y+r.height/2):null;
+            return {rect:r?.toJSON(),button:b?.outerHTML,hit:top?.outerHTML?.slice(0,400),
+              visible:document.visibilityState,contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime})),
+              taps:auditTaps,worklets:auditWorklets,pending:SY1_STUDIO.engine.getTransportPending(),
+              state:SY1_STUDIO.engine.getTransportSnapshot(),faults:auditFaults};
+          });}catch{}
+          console.error('MOWJ_STARTUP_TAP_FAILURE',JSON.stringify({browser:process.env.BROWSER,url:url.href,scenario:label,index:i,error:String(error),evidence}));
+          throw error;
+        }
         await page.waitForFunction(()=>{const e=SY1_STUDIO.engine;return e.isPlaying()&&e.getSharedStartDiagnostics()?.firstPcmMs!=null&&e.getSharedAudioDiagnostics()?.outputPeak>0&&e.getTransportSnapshot().currentTick>0;},{},{timeout:12000});
         const s=await status();
         const tap=s.taps.at(-1);
