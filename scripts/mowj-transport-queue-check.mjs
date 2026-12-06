@@ -37,3 +37,25 @@ assert.equal(parked.renderedEnd,100128);
 const immediate=fixture();immediate.queueTransport({...play,relativeFrames:128});
 assert.equal(immediate.transportQueue[0].frame,100128);
 console.log('PASS render-owned transport start / pause, count-in frame acknowledgement, strict absolute cutover and pending MIDI ordering');
+
+// Capture starts on the actual command frame even inside a render quantum.
+const {StudioOutputMonitor}=await import('../src/engine/shared/studio-output.mjs');
+const monitor=new StudioOutputMonitor(48000,true);
+monitor.beginAligned(100005,37,99999,36);
+const a=new Float32Array(128).fill(.25),b=new Float32Array(128).fill(-.5);
+const l=new Float32Array(128),rr=new Float32Array(128);
+for(let i=0;i<65;i++){
+  globalThis.currentFrame=100000+i*128;
+  assert.equal(monitor.copy(a,b,l,rr,0,128),true);
+}
+const aligned=monitor.snapshot().aligned;
+assert.equal(aligned.frame,100005);assert.equal(aligned.id,37);
+assert.equal(aligned.mixerFrame,99999);assert.equal(aligned.mixerId,36);
+assert.equal(aligned.gap,false);assert.equal(aligned.left.length,8192);
+assert.ok(aligned.left.every(v=>v===.25)&&aligned.right.every(v=>v===-.5));
+assert.equal(monitor.snapshot().aligned,undefined);
+const normal=new StudioOutputMonitor(48000);
+normal.beginAligned(100005,37,99999,36);
+assert.equal(normal.alignedLeft,null);
+assert.equal(normal.snapshot().aligned,undefined);
+console.log('PASS bounded opt-in PCM capture from exact renderer command frame');

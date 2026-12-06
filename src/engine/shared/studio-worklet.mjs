@@ -16,7 +16,8 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       throw Error('Shared Studio graph has no render ownership');
     this.engine = createStudioWasm(options.module,sampleRate,options.project,mark,options.tables,
       options.liveBudget,options.sharedMemory,!!options.sharedMemory);
-    this.monitor = options.monitor ? new StudioOutputMonitor(sampleRate) : null;
+    this.monitor = options.monitor ? new StudioOutputMonitor(sampleRate,options.profileMixer===true) : null;
+    this.lastMixerFrame=-1;this.lastMixerId=-1;
     this.renderFrames = options.renderFrames ?? 0;
     this.remaining = this.renderFrames;
     this.frames = new Float64Array(queueSize);
@@ -337,6 +338,7 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
     for (let start = 0; start < length;) {
       const frame = currentFrame + start;
+      let alignedId=null;
       while (this.transportHead !== this.transportTail && this.transportQueue[this.transportHead].frame <= frame) {
         const {message: command,bank} = this.transportQueue[this.transportHead];
         this.transportQueue[this.transportHead] = undefined;
@@ -353,7 +355,9 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
           if (!this.engine.selectPageBank(bank)) { this.error('Invalid freeze bank'); break; }
           this.pageBank=bank;this.pageEpoch=command.pageEpoch;this.lastPage=-1;this.stagedSeek=null;
         }
-        if(command.confirmQueue&&command.playing&&Number.isSafeInteger(command.id)&&command.id>0)this.firstPcmId=command.id;
+        if(command.confirmQueue&&command.playing&&Number.isSafeInteger(command.id)&&command.id>0){
+          this.firstPcmId=command.id;alignedId=command.id;
+        }
         else if(!command.playing)this.firstPcmId=null;
         if (command.id !== undefined) this.port.postMessage({type:'transportApplied', id:command.id,
           frame, beat:this.engine.beatAt(), cycle:command.useCurrentBeat?previousCycle:this.engine.cycleAt(), playing:this.engine.playing()});
@@ -365,9 +369,11 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         if (!(isParameter?this.engine.applyParameter(change):this.engine.applyMixer(change))) {
           this.error('Invalid Studio automation state');break;
         }
+        if(!isParameter){this.lastMixerFrame=frame;this.lastMixerId=id??-1;}
         if (id !== undefined) this.port.postMessage({type:isParameter?'parameterApplied':'mixerApplied',id,frame});
       }
       if (this.failed) break;
+      if(alignedId!==null)this.monitor?.beginAligned(frame,alignedId,this.lastMixerFrame,this.lastMixerId);
       let count = Math.min(256, length - start);
       if (this.transportHead !== this.transportTail) count = Math.min(count, this.transportQueue[this.transportHead].frame - frame);
       if (this.mixerHead !== this.mixerTail) count = Math.min(count,this.mixerQueue[this.mixerHead].frame-frame);

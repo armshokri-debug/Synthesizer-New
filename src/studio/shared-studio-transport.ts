@@ -11,7 +11,11 @@ type Session = Awaited<ReturnType<typeof createScalableStudioSession>>;
 type Graph = Awaited<ReturnType<Session["prepare"]>>;
 type PlaybackProject = ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
 interface MidiReceipt extends RenderPosition { id: number }
-interface Diagnostics { prePeak: number; outputPeak: number; renderLoad: number | null; quantum: number; overFrames: number; frameGaps: number }
+interface AlignedPCM {
+  id:number;frame:number;rate:number;mixerFrame:number;mixerId:number;gap:boolean;
+  left:Float32Array;right:Float32Array;
+}
+interface Diagnostics { prePeak: number; outputPeak: number; renderLoad: number | null; quantum: number; overFrames: number; frameGaps: number; aligned?:AlignedPCM }
 
 export interface StudioStartupTrace {
   userActivation: boolean | null;
@@ -50,8 +54,10 @@ export class SharedStudioTransport {
   position: RenderPosition = { beat: 0, frame: 0, cycle: 0, playing: false };
   diagnostics: Diagnostics | null = null;
   startFrame = 0;
+  alignedPCM:AlignedPCM|null=null;
   startDiagnostics:{preparedMs:number;leadMs:number;queuedMs:number;appliedMs:number|null;warm:boolean;
-    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number;outputLatencyMs:number|null;trace?:StudioStartupTrace}|null=null;
+    firstPcmMs:number|null;firstPcmFrame:number|null;firstPcmReceiptMs:number|null;baseLatencyMs:number;outputLatencyMs:number|null;
+    mixerCommandId?:number;mixerAppliedFrame?:number;transportAppliedFrame?:number;trace?:StudioStartupTrace}|null=null;
   private startRequestedEpoch=0;
   private startRequestedAt=0;
   private startCommandId=0;
@@ -352,6 +358,7 @@ export class SharedStudioTransport {
     this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
     this.diagnostics=null;
+    this.alignedPCM=null;
     this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,
       firstPcmMs:null,firstPcmFrame:null,firstPcmReceiptMs:null,baseLatencyMs:this.context.baseLatency*1000,
       outputLatencyMs:Number.isFinite(this.context.outputLatency)?this.context.outputLatency*1000:null};
@@ -366,7 +373,9 @@ export class SharedStudioTransport {
     this.setCapture(this.engine.isRecording()&&!this.preview);
     if(!this.preview&&this.graph){
       const mixer={...this.engine.exportNativeMixer(),focusedTrackIndex:this.engine.getTracks().indexOf(this.engine.getFocusedTrack())};
-      this.graph.node.port.postMessage({type:"mixer",payload:mixer});
+      const id=++this.commandId;
+      this.startDiagnostics.mixerCommandId=id;
+      this.graph.node.port.postMessage({type:"mixer",payload:mixer,id});
       this.mixerKey=JSON.stringify(mixer);
     }
     mark?.("scheduleStart");
@@ -413,7 +422,8 @@ export class SharedStudioTransport {
     const liveIds = tracks.filter(track => track.freezeMode === "live").map(track => track.id);
     const freezeIds = tracks.filter(track => track.freezeMode === "frozen").map(track => track.id);
     const next = await session.prepare(project, command.bpm, frames, { paged: true, liveIds, freezeIds },
-      { initialTransport: command, monitor: true, parked, profileStartup: !!mark },mark,mark ? (timings: StudioStartupTrace["worker"]) => {
+      { initialTransport: command, monitor: true, parked, profileStartup: !!mark,
+        profileMixer:typeof location!=="undefined"&&new URLSearchParams(location.search).has("mixerProfile") },mark,mark ? (timings: StudioStartupTrace["worker"]) => {
         if(this.startDiagnostics?.trace)this.startDiagnostics.trace.worker=timings;
       } : undefined);
     try {
@@ -456,7 +466,12 @@ export class SharedStudioTransport {
           this.position = data;
           if (!this.isPausing) this.onClock(data);
         } else if(data?.type==="transportApplied"&&data.id===this.startCommandId&&data.playing){
-          if(this.startDiagnostics)this.startDiagnostics.appliedMs=performance.now()-this.startRequestedAt;
+          if(this.startDiagnostics){
+            this.startDiagnostics.appliedMs=performance.now()-this.startRequestedAt;
+            this.startDiagnostics.transportAppliedFrame=data.frame;
+          }
+        } else if(data?.type==="mixerApplied"&&data.id===this.startDiagnostics?.mixerCommandId){
+          if(this.startDiagnostics)this.startDiagnostics.mixerAppliedFrame=data.frame;
         } else if(data?.type==="firstPlaybackPCM"&&data.id===this.startCommandId){
           if(this.startDiagnostics){
             this.startDiagnostics.firstPcmFrame=data.frame;
@@ -492,6 +507,7 @@ export class SharedStudioTransport {
           receipt?.(data);
         } else if (data?.type === "diagnostics") {
           this.diagnostics = data;
+          if(data.aligned?.id===this.startCommandId)this.alignedPCM=data.aligned;
           session.observePreparation(data, next.report);
         }
       });

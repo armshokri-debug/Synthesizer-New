@@ -38,7 +38,7 @@ try {
       assert.ok(wasm.ok(),'WASM unavailable');
       const bytes=await wasm.body();
       assert.deepEqual([...bytes.subarray(0,4)],[0,97,115,109]);
-      await page.goto(new URL(process.env.MOWJ_STARTUP_PROFILE==='1'?'?studio=1&startupProfile=1':'?studio=1',url).href);
+      await page.goto(new URL(process.env.MOWJ_STARTUP_PROFILE!=='0'?'?studio=1&startupProfile=1':'?studio=1',url).href);
       await page.waitForFunction(()=>!!window.SY1_STUDIO);
       await page.evaluate(async()=>{
         await SY1_STUDIO.ready;SY1_STUDIO.open();

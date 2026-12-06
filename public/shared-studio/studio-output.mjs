@@ -8,8 +8,13 @@ function protect(sample) {
 }
 
 export class StudioOutputMonitor {
-  constructor(rate) {
+  constructor(rate, profileMixer=false) {
     this.rate = rate;
+    // Opt-in diagnostic only. Allocate bounded storage once, never per block.
+    this.alignedLeft=profileMixer?new Float32Array(8192):null;
+    this.alignedRight=profileMixer?new Float32Array(8192):null;
+    this.alignedFrame=-1;this.alignedCount=0;this.alignedId=-1;
+    this.alignedMixerFrame=-1;this.alignedMixerId=-1;this.alignedGap=false;this.alignedSent=false;
     this.prePeak = 0;
     this.outputPeak = 0;
     this.overFrames = 0;
@@ -26,6 +31,13 @@ export class StudioOutputMonitor {
     this.firstGapTime = null;
     this.clock = typeof globalThis.performance?.now === 'function'
       ? () => globalThis.performance.now() : Date.now;
+  }
+
+  beginAligned(frame,id,mixerFrame,mixerId) {
+    if(!this.alignedLeft)return;
+    this.alignedFrame=frame;this.alignedCount=0;this.alignedId=id;
+    this.alignedMixerFrame=mixerFrame;this.alignedMixerId=mixerId;
+    this.alignedGap=false;this.alignedSent=false;
   }
 
   copy(sourceL, sourceR, left, right, start, count) {
@@ -47,6 +59,20 @@ export class StudioOutputMonitor {
       if (outputMagnitude > post) {
         post = outputMagnitude;
         if (typeof currentFrame === 'number') this.outputPeakFrame = currentFrame + start + i;
+      }
+    }
+    // Copy the post-protection PCM against the actual transport frame, not
+    // wall time, first nonzero sample, or the main-thread polling window.
+    if(this.alignedLeft&&this.alignedFrame>=0&&this.alignedCount<this.alignedLeft.length&&typeof currentFrame==='number'){
+      const at=currentFrame+start-this.alignedFrame;
+      const from=Math.max(0,-at),to=Math.min(count,this.alignedLeft.length-at);
+      if(to>from){
+        if(at+from!==this.alignedCount)this.alignedGap=true;
+        for(let i=from;i<to;i++){
+          this.alignedLeft[at+i]=left[start+i];
+          this.alignedRight[at+i]=right[start+i];
+        }
+        this.alignedCount=Math.max(this.alignedCount,at+to);
       }
     }
     this.prePeak = peak;
@@ -83,6 +109,13 @@ export class StudioOutputMonitor {
       overFrames:this.overFrames, renderLoad:this.load, quantum:this.quantum, frameGaps:this.frameGaps,
       outputPeakFrame:this.outputPeakFrame,windowStartFrame:this.windowStartFrame,windowEndFrame:this.windowStartFrame===null?null:this.previousEnd,
       firstGapExpected:this.firstGapExpected, firstGapActual:this.firstGapActual, firstGapTime:this.firstGapTime};
+    if(this.alignedLeft&&!this.alignedSent&&this.alignedCount===this.alignedLeft.length){
+      // Snapshot runs on the control-message path, not in the render loop.
+      data.aligned={id:this.alignedId,frame:this.alignedFrame,rate:this.rate,
+        mixerFrame:this.alignedMixerFrame,mixerId:this.alignedMixerId,gap:this.alignedGap,
+        left:this.alignedLeft.slice(),right:this.alignedRight.slice()};
+      this.alignedSent=true;
+    }
     this.prePeak = this.outputPeak = 0;
     this.windowStartFrame = null;
     this.outputPeakFrame = null;

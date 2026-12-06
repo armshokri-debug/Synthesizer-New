@@ -11,7 +11,7 @@ const exited=once(chrome,'exit');let cdp;
 try{
  cdp=new CdpClient(await waitForCdp(port));await cdp.connect();await cdp.send('Page.enable');
  await cdp.send('Emulation.setDeviceMetricsOverride',{width:1194,height:834,deviceScaleFactor:1,mobile:false});
- await cdp.send('Page.navigate',{url:'http://127.0.0.1:4178/?studio=1'});
+ await cdp.send('Page.navigate',{url:'http://127.0.0.1:4178/?studio=1&mixerProfile=1'});
  for(let i=0;i<200&&!await cdp.evaluate('!!window.SY1_STUDIO');i++)await sleep(50);
  await cdp.evaluate(`(async()=>{
    await SY1_STUDIO.ready;SY1_STUDIO.open();const e=SY1_STUDIO.engine;
@@ -81,7 +81,30 @@ try{
      const graph=e.sharedTransport.graph;
      await wait(()=>e.getSharedAudioDiagnostics()?.outputPeak>.00001,label+' PCM');
      const {outputPeak:peak,outputPeakFrame,windowStartFrame,windowEndFrame}=e.getSharedAudioDiagnostics();
-     await e.stop();return {...diag,observedMs,peak,outputPeakFrame,windowStartFrame,windowEndFrame,reused:e.sharedStandby?.transport.graph===graph};
+     await wait(()=>!!e.sharedTransport.alignedPCM,label+' aligned PCM');
+     const pcm=e.sharedTransport.alignedPCM,receipt=e.getSharedStartDiagnostics();
+     if(pcm.gap||pcm.left.length!==8192||pcm.right.length!==8192||pcm.frame!==receipt.transportAppliedFrame||
+        pcm.mixerId!==receipt.mixerCommandId||pcm.mixerFrame!==receipt.mixerAppliedFrame||pcm.mixerFrame>pcm.frame)
+       throw Error(label+' incorrect PCM or mixer acknowledgement '+JSON.stringify({receipt,frame:pcm.frame,mixerFrame:pcm.mixerFrame,mixerId:pcm.mixerId,gap:pcm.gap}));
+     let alignedPeak=0,settledPower=0,settledSamples=0;
+     const settled=Math.ceil(pcm.rate*.060);
+     for(const channel of [pcm.left,pcm.right])for(let i=0;i<channel.length;i++){
+       const sample=channel[i];if(!Number.isFinite(sample))throw Error('non-finite aligned PCM');
+       alignedPeak=Math.max(alignedPeak,Math.abs(sample));
+       if(i>=settled){settledPower+=sample*sample;settledSamples++;}
+     }
+     await e.stop();return {...diag,observedMs,peak,outputPeakFrame,windowStartFrame,windowEndFrame,
+       alignedPeak,settledRms:Math.sqrt(settledPower/settledSamples),mixerLeadFrames:pcm.frame-pcm.mixerFrame,
+       pcm,reused:e.sharedStandby?.transport.graph===graph};
+   };
+   const compact=({pcm,...summary})=>summary;
+   const difference=(a,b)=>{
+     let maxAbs=0,power=0,first=-1,count=0;
+     for(const key of ['left','right'])for(let i=0;i<a.pcm[key].length;i++){
+       const delta=a.pcm[key][i]-b.pcm[key][i];if(delta!==0&&(first<0||i<first))first=i;
+       maxAbs=Math.max(maxAbs,Math.abs(delta));power+=delta*delta;count++;
+     }
+     return {maxAbs,rms:Math.sqrt(power/count),firstDivergentFrame:first};
    };
    const cold=await play('cold'),warm=[];
    for(let i=0;i<5;i++){
@@ -92,7 +115,13 @@ try{
    }
    const t=e.getTracks()[0];e.setTrackVolume(t.id,.31);
    const changed=await play('mixer edit');
-   if(!changed.warm||!changed.reused||changed.peak>=warm[0].peak*.9)throw Error('mixer update '+JSON.stringify({reference:warm[0],changed}));
+   const mixerEvidence={reference:compact(warm[0]),changed:compact(changed),
+     unchangedRepeats:warm.slice(1).map(r=>({mixerLeadFrames:r.mixerLeadFrames,...difference(warm[0],r)})),
+     changedPCM:difference(warm[0],changed)};
+   console.log('ALIGNED_MIXER_PCM '+JSON.stringify(mixerEvidence));
+   // Preserve the original 90% peak gate AND check the sample-aligned window.
+   if(!changed.warm||!changed.reused||changed.peak>=warm[0].peak*.9||changed.alignedPeak>=warm[0].alignedPeak*.9)
+     throw Error('mixer update '+JSON.stringify(mixerEvidence));
    t.setEvents([{type:'noteOn',tick:0,midi:67,velocity:.8},{type:'noteOff',tick:1920,midi:67}]);
    const score=await play('score edit');
    if(!score.warm||!score.reused||score.firstPcmMs>100)throw Error('score update '+JSON.stringify(score));
@@ -103,7 +132,7 @@ try{
    await wait(()=>e.isSharedStandbyReady(),'six-track prepared graph');
    const six=await play('six tracks');
    if(!six.warm||!six.reused||six.firstPcmMs>150)throw Error('six-track PCM '+JSON.stringify(six));
-   return {cold,warm,changed,score,six,faults};
+   return {cold:compact(cold),warm:warm.map(compact),changed:compact(changed),score:compact(score),six:compact(six),faults,mixerEvidence};
  })()`);
  console.log('PASS immediate repeat Play first actual PCM, retained graph and compatible edits',JSON.stringify(evidence));
 }finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
