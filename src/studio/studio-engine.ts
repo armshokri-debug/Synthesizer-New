@@ -108,6 +108,7 @@ interface LiveRecorderSession {
   bpm: number;
   firstFrame: number | null;
   startAt: number | null;
+  cancelReady?: () => void;
 }
 
 export interface ScheduledDispatchRecord {
@@ -286,7 +287,13 @@ export class SY1StudioEngine {
       const entry={transport,ready:false,context:ctx,pending:Promise.resolve()};
       this.sharedStandby=entry;
       entry.pending=transport.prepareStandby(project,tick).then(()=>{
-        if(this.sharedStandby===entry){entry.ready=true;this.scheduleSharedStandby();}
+        if(this.sharedStandby===entry){
+          entry.ready=true;
+          // After the playback renderer is ready, warm the recorder without
+          // putting its module registration on the ordinary Play path.
+          if(!this.sharedPreparing&&!this.preparingRecord)void ensureRecorderWorklet(ctx);
+          this.scheduleSharedStandby();
+        }
       }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
     },delay);
   }
@@ -294,6 +301,14 @@ export class SY1StudioEngine {
   private sharedPreparing = false;
   private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
+  private sharedPlayOperation: Promise<void> | null = null;
+  getTransportPending(): "play"|"record"|"stop"|null {
+    if(this.sharedStopping||this.finalizingRecord)return "stop";
+    if(this.preparingRecord)return "record";
+    if(this.sharedPreparing)return "play";
+    return null;
+  }
+  private notifyTransportState():void{this.stateListeners.forEach(cb=>cb());}
   private sharedRecordingCycle = 0;
   private sharedArpOpen=new Map<string,Set<number>>();
   private sharedDrumRecordOrigin: number | null = null;
@@ -401,6 +416,7 @@ export class SY1StudioEngine {
     this.unsubMasterVol?.();
     this.unsubMasterVol = null;
     this.sharedPreparing = true;
+    this.notifyTransportState();
     // A processor constructor on a suspended context may not acknowledge
     // readiness until resumed. Unlock first; never wait on standby first.
     try{
@@ -421,7 +437,9 @@ export class SY1StudioEngine {
     const standby=this.sharedStandby;
     if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
     let warm=false;
-    if(standby?.context===context&&!this.recording&&!countInSeconds){
+    // Record and count-in can use the same graph if their actual armed
+    // tracks, events, routing and controls still match its qualification.
+    if(standby?.context===context){
       try{
         mark?.("standbyWaitStart");
         await standby.pending;
@@ -1425,7 +1443,13 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
-    if (this.sharedTransportActive()) return this.playShared(countInSeconds);
+    if (this.sharedTransportActive()) {
+      if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
+      const operation=this.playShared(countInSeconds);
+      this.sharedPlayOperation=operation;
+      try{await operation;}finally{if(this.sharedPlayOperation===operation)this.sharedPlayOperation=null;}
+      return;
+    }
     if(this.nativeSession){try{if(countInSeconds)throw Error("Native count-in unavailable");this.nativeSession.play();}catch(e){this.nativeSession.error(e);}return;}
     if (this.playing || this.finalizingRecord || this.preparingFiniteScores) return;
     this.stopDrumPreview();
@@ -1516,14 +1540,22 @@ export class SY1StudioEngine {
     // Keep already scheduled live hits so punch-in captures those that sound
     // after the recording boundary, not just hits scheduled after Record.
     this.preparingRecord = true;
-    this.clearSharedStandby();
     const shared = this.sharedTransportActive();
+    if(!shared)this.clearSharedStandby();
     this.sharedCaptureMix = shared && !options.midiOnly;
+    this.notifyTransportState();
     const patternTrackId = options.patternTrackId ?? this.drumPreview?.track.id ?? this.sharedDrumPreview?.id;
     this.stopDrumPreview();
     this.sharedDrumRecordOrigin=null;
     this.sharedDrumTake=null;
     try {
+      if(shared){
+        // Safari's activation must be used synchronously. Start module
+        // registration in parallel with MIDI/graph preparation.
+        unlockAudio();
+        const context=getAudioCtxIfAny();
+        if(context&&this.sharedCaptureMix)void ensureRecorderWorklet(context);
+      }
       const explicit=patternTrackId?this.getTrack(patternTrackId):undefined;
       const armed=this.tracks.filter(t=>t.armed);
       const defaultTargets=armed.length?armed:[this.getFocusedTrack()];
@@ -1545,6 +1577,12 @@ export class SY1StudioEngine {
           this.patternOverdub.set(t.id,new Set());
         }
       }
+      if(shared){
+        if(!this.tracks.some(t=>t.armed)){
+          const target=this.getFocusedTrack();target.armed=true;
+          if(target.freezeMode==="frozen")target.freezeMode="live";
+        }
+      }
       const epoch = this.transportEpoch;
       if(shared&&this.playing){
         await this.sharedTransport!.prepareArpCapture();
@@ -1564,8 +1602,9 @@ export class SY1StudioEngine {
       // Prepare the PCM recorder before establishing the MIDI capture boundary.
       if (!this.clockNowOverride && !options.midiOnly && (!shared || this.sharedTransport)) {
         const source = this.sharedTransport?.output;
-        await this.startLiveMixRecorder(source?.context as AudioContext | undefined, source);
+        const ready=await this.startLiveMixRecorder(source?.context as AudioContext | undefined, source);
         if(epoch!==this.transportEpoch){await this.stopLiveMixRecorder();return;}
+        if(shared&&!ready)throw Error("Shared Studio WAV capture unavailable; recording did not start.");
       }
       // Ensure at least one track is armed; if none armed, arm the focused track
       const instrumentTarget = patternTrackId ? this.getTrack(patternTrackId) : undefined;
@@ -1633,12 +1672,29 @@ export class SY1StudioEngine {
     } finally {
       this.preparingRecord = false;
       if(!this.recording){this.sharedDrumTake=null;this.sharedDrumRecordOrigin=null;}
+      this.notifyTransportState();
+      this.scheduleSharedStandby();
     }
   }
 
   async togglePlayback(): Promise<void> {
+    if(this.sharedPreparing&&!this.sharedStopping){await this.pause();return;}
     if (this.sharedStopping || !this.getTransportSnapshot().playing) await this.play();
     else await this.pause();
+  }
+
+  async toggleRecording(options: { midiOnly?: boolean; patternTrackId?:string } = {}):Promise<void>{
+    if(this.recording||this.preparingRecord){await this.pause();return;}
+    if(this.sharedTransportActive()){
+      unlockAudio();
+      const epoch=this.transportEpoch;
+      if(this.sharedStopping)await this.sharedStopping;
+      if(this.sharedPreparing&&this.sharedPlayOperation)await this.sharedPlayOperation;
+      if(epoch!==this.transportEpoch)return;
+      if(this.finalizingRecord||this.preparingFiniteScores||this.sharedPreparing)
+        throw Error("The previous transport command is still finishing.");
+    }
+    await this.record(options);
   }
 
   /** Pause retains the current musical position; explicit Stop keeps its rewind behavior. */
@@ -1651,11 +1707,15 @@ export class SY1StudioEngine {
     }
     const shared = this.sharedTransport;
     if(shared||this.sharedPreparing||!this.active)this.clearSharedStandby();
-    if (!shared) return this.finishStop(preservePosition);
+    if (!shared) {
+      try{await this.finishStop(preservePosition);}finally{this.notifyTransportState();}
+      return;
+    }
     if (!this.sharedStopping) {
       this.sharedStopping = this.finishStop(preservePosition, shared).finally(() => {
-        this.sharedStopping = null;this.scheduleSharedStandby();
+        this.sharedStopping = null;this.scheduleSharedStandby();this.notifyTransportState();
       });
+      this.notifyTransportState();
     }
     return this.sharedStopping;
   }
@@ -1738,6 +1798,10 @@ export class SY1StudioEngine {
     if (wasRecording) {
       try { await this.stopLiveMixRecorder(stopAt); }
       finally { this.finalizingRecord = false; this.notify(); }
+    }else if(this.recorder){
+      // Stop can cancel a Record whose PCM recorder has been connected but
+      // whose first render receipt has not arrived yet.
+      await this.stopLiveMixRecorder(stopAt);
     }
   }
 
@@ -2509,8 +2573,12 @@ export class SY1StudioEngine {
   // ------------------------------------------------------- live WAV recorder ---
   private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap): Promise<boolean> {
     if (this.recorder || !ctx || !source || source.context !== ctx) return false;
-    const ok = await ensureRecorderWorklet(ctx);
-    if (!ok) return false;
+    const epoch=this.transportEpoch;
+    const shared=this.sharedTransportActive();
+    let ok = await ensureRecorderWorklet(ctx);
+    // A transient failure in speculative preload must not poison Record.
+    if(!ok&&shared&&epoch===this.transportEpoch)ok=await ensureRecorderWorklet(ctx);
+    if (!ok || epoch!==this.transportEpoch || this.recorder) return false;
 
     const node = new AudioWorkletNode(ctx, "sy1-recorder", {
       numberOfInputs: 1,
@@ -2537,13 +2605,27 @@ export class SY1StudioEngine {
     };
 
     this.liveRecWarning = "";
+    let settleReady:((ready:boolean)=>void)|undefined;
+    const rendered=new Promise<boolean>(resolve=>{settleReady=resolve;});
+    rec.cancelReady=()=>settleReady?.(false);
+    const fault=(reason:string)=>{
+      settleReady?.(false);
+      if(this.recorder!==rec)return;
+      this.liveRecWarning=reason;
+      if(!shared||rec.startAt!==null){
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:reason}));
+        void this.stop(true);
+      }
+    };
+    node.onprocessorerror=()=>fault("Studio WAV processor failed");
     node.port.onmessage = (e) => {
       const d = e.data;
-      if(d && Number.isFinite(d.start))rec.firstFrame=Math.round(d.start*ctx.sampleRate);
+      if(d && Number.isFinite(d.start)){
+        rec.firstFrame=Math.round(d.start*ctx.sampleRate);
+        settleReady?.(true);
+      }
       if (d?.error && this.recorder === rec) {
-        this.liveRecWarning = String(d.error);
-        window.dispatchEvent(new CustomEvent("sy1-studio-take-error", { detail: this.liveRecWarning }));
-        void this.stop(true);
+        fault(String(d.error));
         return;
       }
       if (d && d.l) {
@@ -2580,10 +2662,25 @@ export class SY1StudioEngine {
       }
     };
 
-    source.connect(node);
-    node.connect(sink);
-    sink.connect(ctx.destination);
     this.recorder = rec;
+    try{
+      source.connect(node);
+      node.connect(sink);
+      sink.connect(ctx.destination);
+    }catch(error){
+      await this.stopLiveMixRecorder();throw error;
+    }
+    if(!shared)return true;
+    // The renderer, not a main-thread flag, confirms PCM capture is running.
+    // Preserve the existing sample-accurate recording lead and count-in.
+    const timer=setTimeout(()=>settleReady?.(false),2000);
+    const ready=await rendered;
+    clearTimeout(timer);
+    settleReady=undefined;rec.cancelReady=undefined;
+    if(!ready||epoch!==this.transportEpoch||this.recorder!==rec){
+      if(this.recorder===rec)await this.stopLiveMixRecorder();
+      return false;
+    }
     return true;
   }
 
@@ -2591,6 +2688,8 @@ export class SY1StudioEngine {
     const rec = this.recorder;
     if (!rec) return Promise.resolve();
     this.recorder = null;
+    rec.cancelReady?.();
+    rec.node.onprocessorerror=null;
 
     return new Promise((resolve) => {
       let finished = false;
@@ -2631,7 +2730,8 @@ export class SY1StudioEngine {
           finish();
         }
       };
-      rec.node.port.postMessage("stop");
+      try{rec.node.port.postMessage("stop");}
+      catch{clearTimeout(timer);finish();}
     });
   }
 

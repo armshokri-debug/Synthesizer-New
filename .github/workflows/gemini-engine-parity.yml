@@ -69,12 +69,18 @@ jobs:
             for i in $(seq 1 30); do curl -fsS "http://127.0.0.1:$port/" >/dev/null && break; sleep 1; done
             curl -fsS "http://127.0.0.1:$port/" >/dev/null
           done
-          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=chromium node scripts/gemini-engine-parity.mjs
-          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=webkit node scripts/gemini-engine-parity.mjs
+          # Run every independent browser suite even if one fails. Retain the
+          # actual failure status; a single early error must not hide coverage.
+          failed=0
+          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=chromium node scripts/gemini-engine-parity.mjs || failed=1
+          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=webkit node scripts/gemini-engine-parity.mjs || failed=1
+          BROWSER=chromium node scripts/mowj-studio-controls-acceptance.mjs || failed=1
+          BROWSER=webkit node scripts/mowj-studio-controls-acceptance.mjs || failed=1
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           for check in mowj-shared-transport-check mowj-drum-record-check mowj-focus-continuity-check mowj-arp-record-check mowj-edit-gestures-check mowj-responsive-play-check; do
-            node "scripts/$check.mjs"
+            node "scripts/$check.mjs" || failed=1
           done
+          test "$failed" -eq 0
       - name: Stamp the verified Studio artifact
         run: printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
       - uses: actions/upload-artifact@v4

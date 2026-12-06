@@ -412,17 +412,26 @@ export function ensureRecorderWorklet(ctx: AudioContext): Promise<boolean> {
   if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") return Promise.resolve(false);
   const existing = workletReady.get(ctx);
   if (existing) return existing;
-  const p = (async () => {
+  // Use a same-origin HTTP module on the web. Keep the existing embedded
+  // fallback for the native WebView, which has its own resource scheme.
+  // Cache only successful/in-flight registrations, never a permanent failure.
+  const p = Promise.resolve().then(async () => {
+    let blobUrl: string | null = null;
     try {
-      const url = URL.createObjectURL(new Blob([RECORDER_SRC], { type: "application/javascript" }));
+      const embedded = typeof window === "undefined" || !!(window as any).__SY1_PLUGIN__;
+      const url = embedded
+        ? (blobUrl = URL.createObjectURL(new Blob([RECORDER_SRC], { type: "application/javascript" })))
+        : new URL("./sy1-recorder-worklet.js", document.baseURI).href;
       await ctx.audioWorklet.addModule(url);
-      URL.revokeObjectURL(url);
       return true;
     } catch (e) {
       return false;
+    } finally {
+      if(blobUrl) URL.revokeObjectURL(blobUrl);
     }
-  })();
+  });
   workletReady.set(ctx, p);
+  void p.then(ok => { if(!ok && workletReady.get(ctx) === p) workletReady.delete(ctx); });
   return p;
 }
 

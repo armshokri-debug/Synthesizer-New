@@ -1,0 +1,46 @@
+class SY1Recorder extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.on = true; this.n = 0; this.first = true;
+    this.pooled = options?.processorOptions?.pooled === true;
+    this.pool = this.pooled ? Array.from({length: 8}, () => [new Float32Array(8192), new Float32Array(8192)]) : [];
+    this.l = new Float32Array(8192); this.r = new Float32Array(8192);
+    this.port.onmessage = (e) => {
+      if (e.data === "stop") { this.flush(true); this.on = false; this.port.postMessage({ done: true }); }
+      else if(this.pooled && this.on && e.data?.type === "buffer" &&
+          e.data.left?.length === 8192 && e.data.right?.length === 8192 && this.pool.length < 8)
+        this.pool.push([e.data.left,e.data.right]);
+    };
+  }
+  flush(final = false) {
+    if (!this.n) return;
+    if(this.pooled){
+      const l=this.l, r=this.r, count=this.n;
+      this.n=0;
+      this.port.postMessage({l,r,count,pooled:true},[l.buffer,r.buffer]);
+      if(final)return;
+      const next=this.pool.pop();
+      if(!next){
+        this.on=false;
+        this.port.postMessage({error:"Live WAV capture buffer exhausted; recording stopped safely"});
+        return;
+      }
+      this.l=next[0];this.r=next[1];
+    }else{
+      const l = this.l.slice(0, this.n), r = this.r.slice(0, this.n);
+      this.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+      this.n = 0;
+    }
+  }
+  process(inputs) {
+    if (!this.on) return false;
+    const inp = inputs[0];
+    const L = inp && inp[0], R = inp && (inp[1] || inp[0]);
+    const len = L ? L.length : 128;
+    if (this.first) { this.first = false; this.port.postMessage({ start: currentTime }); }
+    for (let i = 0; i < len; i++) { this.l[this.n] = L ? L[i] : 0; this.r[this.n] = R ? R[i] : 0; this.n++; }
+    if (this.n >= 8064) this.flush();
+    return this.on;
+  }
+}
+registerProcessor("sy1-recorder", SY1Recorder);

@@ -173,13 +173,16 @@ export class SharedStudioTransport {
       const armed=this.engine.getTracks().filter(t=>t.armed);
       const targets=armed.length?armed:[this.engine.getFocusedTrack()];
       const keys=(patch:Record<string,unknown>)=>Object.entries(patch)
-        .filter(([key])=>key.startsWith("arp")||key.startsWith("euc")||key==="hold");
+        .filter(([key])=>key.startsWith("arp")||key.startsWith("euc")||key==="hold")
+        .sort(([a],[b])=>a.localeCompare(b));
       return targets.every(t=>{
+        if(!graph.liveIndices.has(t.id))return false;
         if(t.isDrumTrack())return true;
         const current=project.tracks.find(x=>x.trackId===t.id);
         return !!current&&JSON.stringify(keys(current.nativePatch.patch))===JSON.stringify(keys(t.patch));
       });
     };
+    if(matches())return;
     this.requestSync();
     for(let i=0;i<200;i++){
       if(matches())return;

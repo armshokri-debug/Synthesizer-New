@@ -326,6 +326,7 @@ export async function saveStudioProjectNow(): Promise<boolean> {
     catch(error){setStatus(String(error),"error");renderStudioPanel();return false;}
   }
   saveState = "saving";
+  renderStudioPanel();
   const proj = studioEngine.exportProject();
   const res = await studioStorage.saveProject(proj);
   if (res.ok === false) {
@@ -665,6 +666,7 @@ export function renderStudioHtml(): string {
   const latencyMs=(value:number|undefined)=>typeof value==="number"&&Number.isFinite(value)?(value*1000).toFixed(1)+" ms":"unavailable";
   const mowjWeb = typeof document !== "undefined" && !!document.documentElement?.classList && !document.documentElement.classList.contains("is-plugin");
   const tr = studioEngine.getTransportSnapshot();
+  const transportPending=studioEngine.getTransportPending();
   const tracks = studioEngine.getTracks();
   const focused = studioEngine.getFocusedTrack();
   const focusedMachine = getStudioMachineDef(focused.machineId);
@@ -846,9 +848,9 @@ export function renderStudioHtml(): string {
         <div class="st-tb-center" role="group" aria-label="Master Transport">
           <div class="st-seg st-transport-seg">
             <button type="button" class="st-btn st-tool" id="st-rewind-btn" data-st-action="rewind"${tr.recording ? " disabled" : ""} title="Go to beginning" aria-label="Go to beginning">${stIcon("rewind")}</button>
-            <button type="button" class="st-btn st-tool" id="st-stop-btn" data-st-action="stop" title="Stop" aria-label="Stop">${stIcon("stop")}</button>
-            <button type="button" class="st-btn st-tool is-play${tr.playing ? " is-active" : ""}" id="st-play-btn" data-st-action="play" aria-pressed="${tr.playing}" title="Play / Pause" aria-label="${tr.playing ? "Pause" : "Play"}">${stIcon(tr.playing ? "pause" : "play")}</button>
-            <button type="button" class="st-btn st-tool is-rec${tr.recording ? " is-active" : ""}" id="st-rec-btn" data-st-action="record" aria-pressed="${tr.recording}" title="Record" aria-label="Record">${stIcon("record")}</button>
+            <button type="button" class="st-btn st-tool" id="st-stop-btn" data-st-action="stop" aria-busy="${transportPending==="stop"}" title="Stop" aria-label="Stop">${stIcon("stop")}</button>
+            <button type="button" class="st-btn st-tool is-play${tr.playing ? " is-active" : ""}" id="st-play-btn" data-st-action="play" aria-busy="${transportPending==="play"}" aria-pressed="${tr.playing}" title="Play / Pause" aria-label="${tr.playing ? "Pause" : "Play"}">${stIcon(tr.playing ? "pause" : "play")}</button>
+            <button type="button" class="st-btn st-tool is-rec${tr.recording && transportPending!=="record" ? " is-active" : ""}" id="st-rec-btn" data-st-action="record" aria-busy="${transportPending==="record"}" aria-pressed="${tr.recording && transportPending!=="record"}" title="Record" aria-label="Record">${stIcon("record")}</button>
           </div>
           <div class="st-lcd" aria-label="Position and tempo">
             <div class="st-clock${countInBeat ? " is-countin" : ""}" id="st-clock" aria-label="Transport position">${clockLabel}</div>
@@ -929,14 +931,14 @@ export function renderStudioHtml(): string {
                 <button type="button" class="st-menu-item st-menu-destructive" role="menuitem" data-st-action="clear-track" data-track-id="${escapeHtml(focused.id)}"${studioEngine.regions.regions(focused.id).length === 0 ? " disabled" : ""}>Clear ${escapeHtml(focusedMachine.name)} Track…</button>
               </div>
             </div>
-            <input type="file" id="st-import-file" accept=".sy1studio,.json,application/json" hidden />
-          </div>
+           </div>
         </div>
       </header>
 
       ${
-        tr.liveRecWarning || statusMessage
+        tr.liveRecWarning || statusMessage || transportPending
           ? `<div class="st-status-strip">
+              ${transportPending ? `<span class="st-export-status" role="status">${transportPending==="record"?"Preparing recording…":transportPending==="play"?"Preparing playback…":"Finishing transport…"}</span>` : ""}
               ${tr.liveRecWarning ? `<span class="st-export-status is-error" id="st-rec-warn">${escapeHtml(tr.liveRecWarning)}</span>` : ""}
               ${statusMessage ? `<span class="st-export-status${statusTone === "error" ? " is-error" : statusTone === "ok" ? " is-ok" : ""}" id="st-status">${escapeHtml(statusMessage)}</span>` : ""}
             </div>`
@@ -1204,9 +1206,14 @@ function applyKeyboardVisibility(): void {
 
 // Each successful direct render satisfies earlier queued render requests.
 let studioRenderRevision = 0;
+// A trusted press owns its target until click/cancel. Async graph updates
+// must not replace the target between finger-down and finger-up on Safari.
+let studioButtonPress:{id:number;x:number;y:number}|null=null;
+let deferredButtonRender=false;
 export function renderStudioPanel(): void {
   const container = document.getElementById("sy1-studio");
   if(!container||!studioEngine.isActive())return;
+  if(studioButtonPress){deferredButtonRender=true;return;}
   if(isPianoRollNoteGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
   if(container.hidden)return;
@@ -1320,6 +1327,32 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   const container = document.getElementById("sy1-studio");
   if (!container) return;
   const eventRoot=container.parentElement!;
+  // The chooser must survive every Studio render. Safari requires the picker
+  // to be opened in the actual user gesture, before any async save.
+  const importFile=document.createElement("input");
+  importFile.type="file";importFile.id="st-import-file";
+  importFile.accept=".sy1studio,.json,application/json";importFile.hidden=true;
+  eventRoot.appendChild(importFile);
+  importFile.addEventListener("change",()=>{
+    const file=importFile.files?.[0],sourceId=studioEngine.getProjectId();
+    if(!file)return;
+    void file.text().then(text=>{
+      if(!studioEngine.isActive()||studioEngine.getProjectId()!==sourceId)return;
+      if(studioEngine.getTransportPending()||studioEngine.getTransportSnapshot().recording)
+        throw Error("Stop recording before importing a project.");
+      const parsed=parseStudioProjectJson(text);
+      if(parsed.ok===false)throw Error(parsed.error);
+      const performImport=async()=>{await importStudioProjectJson(text);};
+      if(projectDirty){
+        pendingUnsavedAction={label:"importing a .sy1studio project",run:performImport};
+        renderStudioPanel();
+        container.querySelector<HTMLElement>("#st-unsaved-save-btn")?.focus();
+      }else return performImport();
+    }).catch(error=>{
+      setStatus(error instanceof Error?error.message:String(error),"error");
+      renderStudioPanel();
+    });
+  });
   if(studioEngine.isNativeSession())window.addEventListener("sy1-studio-offline-export",e=>{
     const result=(e as CustomEvent).detail;
     exporting=false;exportingStems=false;
@@ -1333,6 +1366,43 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   });
   const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&target instanceof Element&&
     (instrumentFocusMode?!!target.closest("#sy1-panel[data-studio-instrument]"):container.contains(target));
+  let releaseButtonTimer:ReturnType<typeof setTimeout>|null=null;
+  const releaseButton=()=>{
+    if(releaseButtonTimer!==null){clearTimeout(releaseButtonTimer);releaseButtonTimer=null;}
+    studioButtonPress=null;
+    if(deferredButtonRender){
+      deferredButtonRender=false;
+      const revision=studioRenderRevision;
+      setTimeout(()=>{if(revision===studioRenderRevision)renderStudioPanel();},0);
+    }
+  };
+  document.addEventListener("pointerdown",event=>{
+    if(!event.isTrusted||event.button!==0||!projectTarget(event.target))return;
+    const button=(event.target as Element).closest("button,[data-st-action]");
+    if(!button||button.matches(":disabled,[aria-disabled='true']"))return;
+    releaseButton();
+    studioButtonPress={id:event.pointerId,x:event.clientX,y:event.clientY};
+  },true);
+  document.addEventListener("pointermove",event=>{
+    const press=studioButtonPress;
+    if(press&&event.pointerId===press.id&&Math.hypot(event.clientX-press.x,event.clientY-press.y)>12)releaseButton();
+  },true);
+  document.addEventListener("pointerup",event=>{
+    if(studioButtonPress?.id!==event.pointerId)return;
+    // A click normally follows immediately. Retain the target across Safari's
+    // compatibility click; pointercancel/drag/blur release it independently.
+    if(releaseButtonTimer!==null)clearTimeout(releaseButtonTimer);
+    releaseButtonTimer=setTimeout(releaseButton,400);
+  },true);
+  document.addEventListener("pointercancel",event=>{if(studioButtonPress?.id===event.pointerId)releaseButton();},true);
+  document.addEventListener("click",()=>{if(studioButtonPress)releaseButton();},true);
+  window.addEventListener("blur",releaseButton);
+  const runTransportAction=(operation:()=>Promise<void>)=>{
+    void operation().catch(error=>{
+      setStatus(error instanceof Error?error.message:String(error),"error");
+      renderStudioPanel();
+    });
+  };
   setInstrumentSessionReader(()=>instrumentFocusMode&&studioEngine.isActive()?{
     track:studioEngine.getFocusedTrack(),bpm:studioEngine.getBpm(),
     chooseMachine(id){studioEngine.setTrackMachine(studioEngine.getFocusedTrack().id,id);instPageFilter=studioEngine.getFocusedTrack().isDrumTrack()?"steps":"all";renderStudioPanel();},
@@ -1405,7 +1475,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       if (!hasActiveModal()) {
         if ((e.code === "Space" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing && !exportMenuOpen && !openDrawerVisible && !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],.lib-pop,.mb-pop,.conn-pop,.daw-sheet,.st-region-menu,summary, .sk, [role=slider]"))) {
           e.preventDefault();e.stopImmediatePropagation();
-          if(!e.repeat)void studioEngine.togglePlayback();
+          if(!e.repeat)runTransportAction(()=>studioEngine.togglePlayback());
           return;
         }
         if (e.key === "Escape" && studioArpTrack() && !exportMenuOpen && !openDrawerVisible) {
@@ -1735,6 +1805,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       const action = btn.getAttribute("data-st-action");
       const trackId = btn.getAttribute("data-track-id") || "";
 
+      if(btn.matches(":disabled,[aria-disabled='true']"))return;
+      try{
       switch (action) {
         case "close-studio":
           if (onCloseStudio) onCloseStudio();
@@ -1794,17 +1866,16 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           catch(error){setStatus(error instanceof Error?error.message:String(error),"error");}
           renderStudioPanel();break;
         case "play":
-          void studioEngine.togglePlayback();
+          runTransportAction(()=>studioEngine.togglePlayback());
           break;
         case "rewind":
           studioEngine.seekToTick(0);
           break;
         case "stop":
-          void studioEngine.stop();
+          runTransportAction(()=>studioEngine.stop());
           break;
         case "record":
-          if (studioEngine.getTransportSnapshot().recording) void studioEngine.pause();
-          else void studioEngine.record({ patternTrackId: instrumentFocusMode && studioEngine.getFocusedTrack().isDrumTrack() ? studioEngine.getFocusedTrack().id : undefined });
+          runTransportAction(()=>studioEngine.toggleRecording({patternTrackId:instrumentFocusMode&&studioEngine.getFocusedTrack().isDrumTrack()?studioEngine.getFocusedTrack().id:undefined}));
           break;
         case "toggle-loop":
           studioEngine.setLoopEnabled(!studioEngine.getTransportSnapshot().loopEnabled);
@@ -2523,21 +2594,11 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
             renderStudioPanel();
             break;
           }
-          const openPicker = () => {
-            const inp = document.getElementById("st-import-file") as HTMLInputElement | null;
-            if (inp) {
-              inp.value = "";
-              inp.click();
-            }
-            renderStudioPanel();
-          };
-          if (projectDirty) {
-            pendingUnsavedAction = { label: "importing a .sy1studio project", run: openPicker };
-            renderStudioPanel();
-            container.querySelector<HTMLElement>("#st-unsaved-save-btn")?.focus();
-          } else {
-            openPicker();
-          }
+          // Select first, then validate and ask about unsaved edits. Selecting
+          // a file alone never changes the current project.
+          importFile.value="";
+          importFile.click();
+          renderStudioPanel();
           break;
         }
         case "export-midi": {
@@ -2639,6 +2700,10 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         default:
           break;
       }
+      }catch(error){
+        setStatus(error instanceof Error?error.message:String(error),"error");
+        renderStudioPanel();
+      }
       return;
     }
 
@@ -2732,19 +2797,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       studioEngine.setProjectName(el.value);
       return;
     }
-    if (el.id === "st-import-file") {
-      const file = (el as HTMLInputElement).files?.[0];
-      if (!file) return;
-      file
-        .text()
-        .then((text) => importStudioProjectJson(text))
-        .catch(() => {
-          setStatus("Failed to read selected file.", "error");
-          renderStudioPanel();
-        });
-      return;
-    }
-    if (el.id === "st-bpm-input") {
+     if (el.id === "st-bpm-input") {
       const bpm = Number(el.value);
       if (Number.isFinite(bpm) && el.value.trim()) studioEngine.setBpm(bpm);
       renderStudioPanel();
@@ -3245,6 +3298,7 @@ export function showStudioPanel(): void {
 }
 
 export function hideStudioPanel(): void {
+  studioButtonPress=null;deferredButtonRender=false;
   restoreStandaloneInstrumentHost();
   stopPlayheadLoop();
   cachedPlayheadEls = [];

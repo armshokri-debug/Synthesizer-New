@@ -3346,3 +3346,7 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
   right:auto;left:0;top:-12px;width:11px;height:11px;line-height:11px;
   font-size:10px;background:#a5f3ff;color:#06202a;
 }
+
+/* Native button activation on touch screens, without a double-tap delay. */
+#sy1-studio button:not(.st-track-focus),#sy1-panel[data-studio-instrument] button{touch-action:manipulation;}
+#sy1-studio .st-tool[aria-busy="true"]{opacity:.72;}
