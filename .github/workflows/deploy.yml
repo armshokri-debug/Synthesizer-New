@@ -29,19 +29,19 @@ jobs:
           persist-credentials: false
       - id: release
         name: Stage explicitly authorized, previously verified iPad candidate
-        if: github.event_name == 'push' && github.event.before == '6a96e6fe5c8e12c05209d256b7e308495a92f7da'
+        if: github.event_name == 'push' && github.event.before == 'a57cbd52e2c7dce3cea63f4ed1b13eb9317658c4'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          candidate='76d0e717fa97084ce38dd88c26dc5e09ac365b04'
+          candidate='0301222b3b21c46a05037947031f07bf531bc47a'
           test "$(git rev-parse HEAD^)" = "$candidate"
           test "$(git diff --name-only "$candidate" HEAD)" = '.github/workflows/deploy.yml'
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47650119101" --jq .head_sha)" = "$candidate"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47650119101" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47657134503" --jq .head_sha)" = "$candidate"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47657134503" --jq .conclusion)" = success
           gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/stable"
-          gh run download 47650119101 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/candidate"
+          gh run download 47657134503 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/candidate"
           test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = "$candidate"
           test -s "$RUNNER_TEMP/candidate/index.html"
           test -s "$RUNNER_TEMP/candidate/shared-studio/studio.wasm"
@@ -49,8 +49,8 @@ jobs:
           cmp "$RUNNER_TEMP/stable/index.html" "$RUNNER_TEMP/root-live.html"
           code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/previous-ipad.txt" -w '%{http_code}' 'https://armshokri-debug.github.io/Synthesizer-New/ipad/source-commit.txt?release-check=1')
           case "$code" in
-            200) test "$(cat "$RUNNER_TEMP/previous-ipad.txt")" = 'a4c064e2e1e8a9b2308641dee88cb8cc3079db68' ;;
-            404) echo 'No existing public iPad revision marker' ;;
+            200) test "$(cat "$RUNNER_TEMP/previous-ipad.txt")" = '76d0e717fa97084ce38dd88c26dc5e09ac365b04' ;;
+            404) echo 'Previous iPad revision missing; refusing deployment'; exit 1 ;;
             *) echo "Refusing unexpected iPad response $code"; exit 1 ;;
           esac
           test ! -e "$RUNNER_TEMP/stable/ipad"
@@ -107,12 +107,12 @@ jobs:
           set -euo pipefail
           url='https://armshokri-debug.github.io/Synthesizer-New/ipad/'
           for i in $(seq 1 12); do
-            if curl -fsSL "${url}source-commit.txt?rev=$GITHUB_SHA" -o revision && test "$(cat revision)" = '76d0e717fa97084ce38dd88c26dc5e09ac365b04'; then
+            if curl -fsSL "${url}source-commit.txt?rev=$GITHUB_SHA" -o revision && test "$(cat revision)" = '0301222b3b21c46a05037947031f07bf531bc47a'; then
               break
             fi
             sleep 5
           done
-          test "$(cat revision)" = '76d0e717fa97084ce38dd88c26dc5e09ac365b04'
+          test "$(cat revision)" = '0301222b3b21c46a05037947031f07bf531bc47a'
           curl -fsSL "${url}?rev=$GITHUB_SHA" -o index.html
           curl -fsSL "${url}shared-studio/studio.wasm?rev=$GITHUB_SHA" -o studio.wasm
           echo "$INDEX_HASH  index.html" | sha256sum -c -
