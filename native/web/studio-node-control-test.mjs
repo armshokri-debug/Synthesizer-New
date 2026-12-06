@@ -37,3 +37,61 @@ const session=await createScalableStudioSession(ctx,'./shared-studio/',{prepareT
 const project={format:'sy1-native-studio-playback',version:1,focusedTrackIndex:0,tracks:[{trackId:'a',nativePatch:{},events:[],midiChannel:0}]};
 candidate=await session.prepare(project,120,128);session.dispose();await assert.rejects(candidate.ready,/disposed/);assert.equal(candidate.node.closed,1);await assert.rejects(session.prepare(project,120,128),/available/);
 console.log('PASS: relative deployment paths, preload reuse and retry, initialization and runtime failure cleanup, idempotent disposal, suspended-context guard, session shutdown; control only');
+
+
+// Qualification regression: fake Worker replies test ownership and invalidation,
+// not actual DSP headroom. The real browser gates still measure the renderer.
+let probes=0,reply,delayProbe=false,replyBudget=1;
+globalThis.Worker=class{
+  postMessage(m){
+    assert.equal(m.type,'qualify');++probes;
+    const finish=()=>this.onmessage?.({data:{id:m.id,type:'qualified',budget:replyBudget}});
+    if(delayProbe)reply=finish;else queueMicrotask(finish);
+  }
+  terminate(){}
+};
+const originalNow=Date.now;
+let now=100000;
+Date.now=()=>now;
+const opts={prepareTables:false,measureCapacity:true,reusePreparation:true};
+const measured=await createScalableStudioSession(ctx,'./shared-studio/',opts);
+const prepare=(s,p=project)=>s.prepare(p,120,128);
+const healthy={frameGaps:0,overFrames:0,renderLoad:10};
+try{
+  const first=await prepare(measured);assert.equal(probes,1);
+  measured.observePreparation(healthy,first.report);
+  const second=await prepare(measured);assert.equal(probes,1);
+  measured.observePreparation({frameGaps:1},second.report);
+  measured.observePreparation(healthy,first.report);
+  const third=await prepare(measured);assert.equal(probes,2);
+  measured.observePreparation(healthy,third.report);
+  const other=await createScalableStudioSession(ctx,'./shared-studio/',opts);
+  try{
+    const cached=await prepare(other);assert.equal(probes,2);
+    measured.invalidatePreparation();
+    other.observePreparation(healthy,cached.report);
+    await prepare(other);assert.equal(probes,3);
+    now+=60001;
+    await prepare(other);assert.equal(probes,4);
+    await prepare(other,{...project,tracks:[{...project.tracks[0],events:[{tick:0,type:'noteOn',midi:60}]}]});
+    assert.equal(probes,5);
+    other.invalidatePreparation();
+    delayProbe=true;
+    const pending=prepare(other);
+    assert.equal(probes,6);
+    other.invalidatePreparation();reply();delayProbe=false;
+    await assert.rejects(pending,/invalidated/);
+    replyBudget=0;
+    await assert.rejects(prepare(other),/measured CPU budget/);
+    replyBudget=1;
+    await prepare(other);assert.equal(probes,8);
+  }finally{other.dispose();}
+}finally{measured.dispose();Date.now=originalNow;}
+// Non-sharing sessions must invalidate their own measured budget as well.
+const local=await createScalableStudioSession(ctx,'./shared-studio/',{...opts,reusePreparation:false});
+try{
+  const a=await prepare(local);assert.equal(probes,9);
+  local.observePreparation({overFrames:1},a.report);
+  await prepare(local);assert.equal(probes,10);
+}finally{local.dispose();}
+console.log('PASS: capacity cache invalidation, retired reports, cross-session epoch, expiry, workload changes, in-flight invalidation and failed probe rejection (control only)');

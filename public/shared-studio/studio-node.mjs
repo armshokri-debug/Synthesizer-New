@@ -16,7 +16,7 @@ function preparationCache(context,base) {
   let entries=preparationCaches.get(context);
   if(!entries){entries=new Map();preparationCaches.set(context,entries);}
   let entry=entries.get(base);
-  if(!entry){entry={tables:undefined,qualification:null};entries.set(base,entry);}
+  if(!entry){entry={tables:undefined,qualification:null,epoch:0};entries.set(base,entry);}
   return entry;
 }
 
@@ -173,9 +173,19 @@ export async function createScalableStudioSession(context,base='./shared-studio/
   let sharedModules;
   const cache=reusePreparation?preparationCache(context,base):null;
   let closed=false,busy=false,tables=cache?.tables;
-  let capacityKey='', measuredBudget=0;
-  let verifiedKey='', verifiedBudget=0;
-  const invalidatePreparation=()=>{if(cache)cache.qualification=null;verifiedKey='';verifiedBudget=0;};
+  // Qualification has a fixed lifetime and belongs to the exact workload and
+  // generation. A fault invalidates both session-local and shared records.
+  let localEpoch=0,localQualification=null,currentReport=null,currentQualification=null;
+  const epoch=()=>cache?.epoch??localEpoch;
+  const valid=(record,key)=>{
+    const age=record?Date.now()-record.at:Infinity;
+    return record?.key===key&&record.epoch===epoch()&&age>=0&&age<=BUDGET_TTL_MS;
+  };
+  const invalidatePreparation=()=>{
+    ++localEpoch;
+    if(cache){++cache.epoch;cache.qualification=null;}
+    localQualification=null;currentReport=null;currentQualification=null;
+  };
   const candidates=new Map();
   const prune=()=>{
     if(busy||closed)return;
@@ -185,14 +195,17 @@ export async function createScalableStudioSession(context,base='./shared-studio/
     get sampleRate(){return context.sampleRate;},
     invalidatePreparation,
     observePreparation(diagnostics,report){
-      if(!cache)return;
+      // Late diagnostics from a retired/replaced graph cannot publish a
+      // qualification for the new graph, or revive an invalidated record.
+      if(report!==currentReport)return;
       if(diagnostics.frameGaps||diagnostics.overFrames||
         Number.isFinite(diagnostics.renderLoad)&&diagnostics.renderLoad>40){
         invalidatePreparation();return;
       }
-      if(verifiedKey&&verifiedBudget===report.liveBudget&&diagnostics.renderLoad!==null&&
+      if(cache&&currentQualification&&valid(currentQualification,currentQualification.key)&&
+        currentQualification.budget===report.liveBudget&&
         Number.isFinite(diagnostics.renderLoad)&&diagnostics.renderLoad>=0){
-        cache.qualification={key:verifiedKey,budget:verifiedBudget,at:Date.now()};
+        cache.qualification=currentQualification;
       }
     },
     async prepare(project,bpm,frames,options,playbackOptions={},mark,reportWorker){
@@ -202,6 +215,12 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         const rate=context.sampleRate;
         const freezeOptions={paged:true,...options};
         let liveBudget=freezeOptions.maxLive??4;
+        let qualificationRecord=null;
+        const preparationEpoch=epoch();
+        const assertQualificationCurrent=()=>{
+          if(qualificationRecord&&(!valid(qualificationRecord,qualificationRecord.key)||
+            preparationEpoch!==epoch()))throw Error('Studio capacity qualification expired or invalidated');
+        };
         if(measureCapacity && freezeOptions.maxLive===undefined){
           const plan=planStudioFreeze(project,rate,bpm,frames,{...freezeOptions,maxLive:MAX_WEB_LIVE});
           const byId=new Map(plan.snapshot.tracks.map(track=>[track.trackId,track]));
@@ -209,25 +228,30 @@ export async function createScalableStudioSession(context,base='./shared-studio/
             ...byId.get(id),events:[],volume:0.05,pan:0,mute:false,solo:false
           }));
           if(tracks.length){
-            const key=JSON.stringify([rate,plan.requiredLive,tracks.map(t=>[t.trackId,t.nativePatch])]);
-            if(key!==capacityKey){
-              const prior=cache?.qualification;
-              if(prior?.key===key&&Date.now()-prior.at<=BUDGET_TTL_MS){
-                measuredBudget=prior.budget;
-              }else{
-                mark?.('capacityProbeStart');
-                const qualification=await worker.qualify({
-                  format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0
-                },rate,Math.max(1,plan.requiredLive),tables,!!reportWorker);
-                measuredBudget=qualification.budget;
-                if(qualification.timings)reportWorker?.(qualification.timings);
-                mark?.('capacityProbeEnd');
-              }
-              capacityKey=key;
+            const minimum=Math.max(1,plan.requiredLive);
+            const key=JSON.stringify([rate,bpm,minimum,sharedPreparation,
+              globalThis.crossOriginIsolated===true,tracks.map(t=>[
+                t.trackId,t.nativePatch,t.midiChannel,byId.get(t.trackId).events
+              ])]);
+            const prior=[localQualification,cache?.qualification].find(record=>valid(record,key));
+            if(prior){
+              qualificationRecord=prior;
+            }else{
+              mark?.('capacityProbeStart');
+              const qualification=await worker.qualify({
+                format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0
+              },rate,minimum,tables,!!reportWorker);
+              if(preparationEpoch!==epoch()||closed||!canPrepare())
+                throw Error('Studio capacity qualification invalidated');
+              if(qualification.timings)reportWorker?.(qualification.timings);
+              mark?.('capacityProbeEnd');
+              if(!Number.isInteger(qualification.budget)||qualification.budget<minimum||
+                qualification.budget>tracks.length)throw Error('Selected live tracks exceed the measured CPU budget');
+              qualificationRecord={key,budget:qualification.budget,at:Date.now(),epoch:preparationEpoch};
             }
-            if(!measuredBudget)throw Error('Selected live tracks exceed the measured CPU budget');
-            liveBudget=measuredBudget;
-            verifiedKey=key;verifiedBudget=measuredBudget;
+            assertQualificationCurrent();
+            localQualification=qualificationRecord;
+            liveBudget=qualificationRecord.budget;
           }
         }
         mark?.('freezePreparationStart');
@@ -257,12 +281,21 @@ export async function createScalableStudioSession(context,base='./shared-studio/
               dispose(){channel?.port2.close();if(channel)graphWorker.dispose();}};
           }catch(error){channel?.port1.close();channel?.port2.close();graphWorker.dispose();throw error;}
         }:undefined;
+        assertQualificationCurrent();
         const node=await constructNode(context,result.project,module,base,{...playbackOptions,tables,liveBudget},allowRunning,prepareShared,mark);
-        if(closed){node.dispose();throw Error('Scalable Studio session closed');}
+        try{
+          if(closed)throw Error('Scalable Studio session closed');
+          assertQualificationCurrent();
+        }catch(error){node.dispose();throw error;}
         candidates.set(node,result.project.tracks.flatMap(track=>track.frozen?.name?[track.frozen.name]:[]));
         const liveIndices=new Map();
         result.project.tracks.forEach((track,index)=>{if(!track.frozen)liveIndices.set(track.trackId,index);});
-        return {...node,liveIndices,report:{...result.report,liveBudget},dispose(){candidates.delete(node);node.dispose();prune();}};
+        const report={...result.report,liveBudget};
+        currentReport=report;currentQualification=qualificationRecord;
+        return {...node,liveIndices,report,dispose(){
+          if(currentReport===report){currentReport=null;currentQualification=null;}
+          candidates.delete(node);node.dispose();prune();
+        }};
       }finally{busy=false;prune();}
     },
     dispose(){closed=true;coordinator.cancel();worker.dispose();for(const node of candidates.keys())node.dispose();candidates.clear();}
