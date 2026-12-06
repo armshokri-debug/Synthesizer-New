@@ -26,6 +26,11 @@ export function nextHistorySeq(): number {
 /** Bound Undo by the memory it actually retains, not only by entry count. */
 export const REGION_HISTORY_ENTRY_LIMIT = 50;
 export const REGION_HISTORY_MEMORY_BUDGET = 8 * 1024 * 1024;
+/** The retained budget, overridable so boundary cases can be tested. */
+let regionHistoryBudget = REGION_HISTORY_MEMORY_BUDGET;
+export function setRegionHistoryBudgetForTest(bytes: number): void {
+  regionHistoryBudget = Math.max(1024, Math.floor(bytes));
+}
 const REGION_RETAINED_BYTES = 96;
 const EVENT_RETAINED_BYTES = 40;
 
@@ -152,10 +157,12 @@ export class RegionEditor {
   }
 
   private remember(entry: History): void {
-    // A single edit larger than the whole budget is applied but not retained,
-    // so one oversized paste can never evict every smaller undo step.
-    if (entry.bytes > REGION_HISTORY_MEMORY_BUDGET) {
+    // An edit larger than the whole budget is applied but never retained. Both
+    // Redo stacks are still invalidated, so later Redo cannot replay a state
+    // from before an edit that Undo can never reach.
+    if (entry.bytes > regionHistoryBudget) {
       this.future = [];
+      this.host.invalidateRedo?.();
       this.trim();
       return;
     }
@@ -171,7 +178,7 @@ export class RegionEditor {
     while (this.future.length > REGION_HISTORY_ENTRY_LIMIT) this.future.shift();
     const total = () => this.history.reduce((n, entry) => n + entry.bytes, 0) +
       this.future.reduce((n, entry) => n + entry.bytes, 0);
-    while (total() > REGION_HISTORY_MEMORY_BUDGET && (this.history.length || this.future.length)) {
+    while (total() > regionHistoryBudget && (this.history.length || this.future.length)) {
       if (this.history.length) this.history.shift();
       else this.future.shift();
     }

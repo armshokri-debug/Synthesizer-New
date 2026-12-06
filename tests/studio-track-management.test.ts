@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   REGION_HISTORY_ENTRY_LIMIT,
-  REGION_HISTORY_MEMORY_BUDGET
+  REGION_HISTORY_MEMORY_BUDGET,
+  setRegionHistoryBudgetForTest
 } from "../src/studio/region-editor";
 import {
   STUDIO_TRACK_HISTORY_LIMIT,
@@ -186,6 +187,54 @@ describe("Studio track management", () => {
     expect(engine.getTrackHistorySize()).toBeLessThanOrEqual(STUDIO_TRACK_HISTORY_LIMIT);
     expect(engine.getUndoRetainedBytes()).toBeLessThanOrEqual(
       REGION_HISTORY_MEMORY_BUDGET + STUDIO_TRACK_HISTORY_MEMORY_BUDGET);
+    engine.dispose();
+  });
+});
+
+describe("Track history regressions", () => {
+  test("deleting the highest track never hands its ID to a new track", () => {
+    const engine = setup();
+    engine.addTrack();
+    const highest = engine.getTracks().at(-1)!;
+    engine.removeTrack(highest.id);
+    const added = engine.addTrack()!;
+    expect(highest.id).toBe("track-3");
+    expect(added.id).toBe("track-4");
+    engine.dispose();
+  });
+
+  test("Redo replays the lower sequence first across both stacks", () => {
+    const engine = setup();
+    const added = engine.addTrack()!;
+    engine.setFocusedTrack(added.id);
+    engine.regions.create(added.id, 0);
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.canRedoEdit()).toBe(true);
+    const before = engine.getTracks().length;
+    expect(engine.redoEdit()).toBe(true);
+    expect(engine.getTracks().length).toBe(before + 1);
+    expect(engine.regions.regions(added.id).length).toBe(0);
+    expect(engine.redoEdit()).toBe(true);
+    expect(engine.regions.regions(added.id).length).toBe(1);
+    engine.dispose();
+  });
+
+  test("an unretained oversized edit still invalidates both Redo stacks", () => {
+    const engine = setup();
+    const track = engine.getFocusedTrack();
+    engine.addTrack();
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.canRedoEdit()).toBe(true);
+    setRegionHistoryBudgetForTest(1024);
+    try {
+      track.replaceNoteSpans(notes(40));
+      engine.regions.create(track.id, 0);
+    } finally {
+      setRegionHistoryBudgetForTest(REGION_HISTORY_MEMORY_BUDGET);
+    }
+    expect(engine.canUndoEdit()).toBe(false);
+    expect(engine.canRedoEdit()).toBe(false);
     engine.dispose();
   });
 });

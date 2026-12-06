@@ -212,6 +212,7 @@ export class SY1StudioEngine {
   private tracks: SY1TrackEngine[] = [];
   private structuralHistory: TrackStructureEdit[] = [];
   private structuralFuture: TrackStructureEdit[] = [];
+  private trackSequence = 0;
   private focusedTrackId: string;
   private projectId = createProjectId();
   private projectName = "Untitled Project";
@@ -1063,15 +1064,25 @@ export class SY1StudioEngine {
     return track;
   }
 
-  /** The next free `track-N`, never the current count: deleting and adding
-   * must not reuse (or collide with) a live track's ID. */
+  /** The next free `track-N`. Monotonic: a deleted track's ID is never
+   * handed out again, even when it was the highest, because retained
+   * history and preserved edits still refer to it. */
   private nextTrackIndex(): number {
-    let max = 0;
     for (const track of this.tracks) {
       const match = /^track-(\d+)$/.exec(track.id);
-      if (match) max = Math.max(max, Number(match[1]));
+      if (match) this.trackSequence = Math.max(this.trackSequence, Number(match[1]));
     }
-    return max + 1;
+    return ++this.trackSequence;
+  }
+
+  /** A freshly created or loaded project seeds the sequence from its own IDs,
+   * since its histories start empty. */
+  private resetTrackSequence(): void {
+    this.trackSequence = 0;
+    for (const track of this.tracks) {
+      const match = /^track-(\d+)$/.exec(track.id);
+      if (match) this.trackSequence = Math.max(this.trackSequence, Number(match[1]));
+    }
   }
 
   /** Delete one track with its regions, mixer state and instrument settings.
@@ -1233,8 +1244,11 @@ export class SY1StudioEngine {
   /** Redo the edit that Undo just took back. */
   redoEdit(): boolean {
     if (this.recording || this.preparingRecord) throw Error("Stop recording before redo.");
+    // Redo replays undone edits chronologically: the lower sequence first,
+    // across the track structure and the MIDI history.
     const structural = this.structuralFuture.at(-1);
-    if (structural && (!this.regions.canRedo() || structural.seq > this.regions.lastRedoSeq())) {
+    const regionRedo = this.regions.canRedo();
+    if (structural && (!regionRedo || structural.seq < this.regions.lastRedoSeq())) {
       this.structuralFuture.pop();
       if (structural.op === "remove") {
         this.detachTrackAt(this.tracks.findIndex(t => t.id === structural.track.id));
@@ -3084,6 +3098,7 @@ export class SY1StudioEngine {
     this.regions.reset();
     this.structuralHistory = [];
     this.structuralFuture = [];
+    this.resetTrackSequence();
     this.recomputeAudibility();
 
     const ctx = getAudioCtxIfAny();
@@ -3191,6 +3206,7 @@ export class SY1StudioEngine {
     this.regions.reset();
     this.structuralHistory = [];
     this.structuralFuture = [];
+    this.resetTrackSequence();
     this.setRecordingSettings(
       proj.recordingSettings || { metronome: false, countIn: false, clickVolume: 0.25, mode: "overdub" }
     );
