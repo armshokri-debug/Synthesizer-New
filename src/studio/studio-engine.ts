@@ -290,9 +290,9 @@ export class SY1StudioEngine {
   private sharedDrumTake: SharedDrumTake | null = null;
   private sharedDrumBatch = false;
 
-  private captureSharedDrumPosition(position: SharedDrumPosition): void {
+  private captureSharedDrumPosition(position: SharedDrumPosition, capture = this.recording): void {
     const take=this.sharedDrumTake;
-    if(!take||!this.recording)return;
+    if(!take||!capture)return;
     let changed=false;
     this.sharedDrumBatch=true;
     try {
@@ -365,7 +365,12 @@ export class SY1StudioEngine {
     // The machine decides whether this Play starts a run, queues behind a Stop
     // receipt or is refused while another start owns the graph.
     const decision = approved ?? this.transportState.request("play", { tick: this.playheadTick });
-    if (decision.refusal || !decision.actions.includes("prepare")) return;
+    if (decision.refusal) return;
+    // A queued Play must unlock in the original gesture even before it owns preparation.
+    if (!decision.actions.includes("prepare")) {
+      if (decision.actions.includes("unlock-audio")) unlockAudio();
+      return;
+    }
     const epoch = decision.state.epoch;
     const requestedAt=performance.now(),requestedEpoch=Date.now();
     const trace:StudioStartupTrace | undefined = new URLSearchParams(location.search).has("startupProfile") ? {
@@ -383,8 +388,8 @@ export class SY1StudioEngine {
     const context = getAudioCtxIfAny();
     if (!context) { this.sharedError("AudioContext unavailable"); return; }
     if(this.sharedStopping)await this.sharedStopping;
-    if(epoch!==this.transportEpoch || this.playing || this.finalizingRecord ||
-       this.sharedPreparing || this.sharedStopping) return;
+    // This decision already owns the preparing phase. Do not reject its own start.
+    if(epoch!==this.transportEpoch || this.transportState.getState().phase!=="preparing" || this.sharedStopping) return;
     this.stopDrumPreview();
     this.allNotesOff();
     // Audition uses the legacy WebAudio track graphs while stopped. They must
@@ -1854,7 +1859,7 @@ export class SY1StudioEngine {
     const stopAt = position ? position.frame / shared!.output.context.sampleRate : this.nowAudioTime();
     if (shared) {
       const confirmed=position??shared.position;
-      this.captureSharedDrumPosition(confirmed);
+      this.captureSharedDrumPosition(confirmed,run.wasRecording);
       this.playheadTick = Math.round(confirmed.beat * STUDIO_PPQ);
     }
     this.sharedDrumTake=null;
@@ -1882,8 +1887,9 @@ export class SY1StudioEngine {
       this.schedulerTimer = null;
     }
 
-    const now = this.nowAudioTime();
-    const stopTick = wasPlaying ? run.tick : this.playheadTick;
+    // The shared renderer acknowledges the actual pause boundary after the
+    // initial command. A cached UI tick can precede already captured notes.
+    const stopTick = shared ? this.playheadTick : (wasPlaying ? run.tick : this.playheadTick);
 
     if (wasRecording) {
       this.closeLiveRecordedNotes(stopTick);
@@ -1926,9 +1932,9 @@ export class SY1StudioEngine {
         this.notify();
         if (closed.actions.includes("prepare")) this.continueAcceptedPlay(closed);
       }
-    } else {
-      this.transportState.settle(this.transportEpoch, "ready");
     }
+    // A non-recording Stop already transitioned to stopped. Settling the current
+    // epoch here would consume a newer Play that is waiting for this graph receipt.
   }
 
   /** Window/keyboard focus loss is not a transport Stop or a MIDI panic.

@@ -2633,6 +2633,7 @@ html.is-studio:not(.is-studio-instrument) .sy1-shell::after {
 .st-midi-region {
   pointer-events: auto;
   touch-action: none;
+  -webkit-touch-callout: none;
   user-select: none;
   cursor: grab;
   min-width: 4px;
@@ -3374,3 +3375,16 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
   right:auto;left:0;top:-12px;width:11px;height:11px;line-height:11px;
   font-size:10px;background:#a5f3ff;color:#06202a;
 }
+
+/* Studio-only consolidation: the navigation and Arrange/Edit MIDI controls
+   already expose the same destinations. Retain the original handlers and
+   the dedicated editor history when the arrangement is not visible. */
+html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts{display:none;}
+html:not(.is-plugin) #sy1-studio .st-daw:not(.is-dock-expanded) .st-dock-history{display:none;}
+#sy1-studio .st-menu-group{border-top:1px solid #53616b55;padding:2px 0;}
+#sy1-studio .st-menu-group summary{cursor:pointer;padding:9px 10px;min-height:40px;box-sizing:border-box;color:inherit;}
+#sy1-studio .st-menu-group[open] summary{color:#f5d399;}
+#sy1-studio .st-menu-group .st-region-clipboard{display:flex;flex-direction:column;align-items:stretch;gap:3px;}
+#sy1-studio .st-menu-group .st-region-clipboard button{min-height:42px;text-align:left;}
+.st-region-target{padding:7px 8px 5px;color:#c5bdaf;font-size:12px;overflow-wrap:anywhere;border-bottom:1px solid #ffffff20;}
+.st-region-menu button[data-region-command="paste"]{color:#a7e8d9;font-weight:600;}

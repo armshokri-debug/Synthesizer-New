@@ -63,6 +63,14 @@ jobs:
           # C++ ABI and its controls. It never touches the production Pages
           # tree: the candidate is published to the separate preview site.
           node scripts/mowj-transport-queue-check.mjs
+          # Gate the exact candidate-mode build, not the legacy production-mode build.
+          failed=0
+          for check in mowj-responsive-play-check mowj-edit-gestures-check mowj-region-touch-check mowj-shared-transport-check mowj-drum-record-check mowj-transport-overlap-check; do
+            echo "::group::$check"
+            if node "scripts/$check.mjs"; then echo "PASS $check"; else echo "::error::$check failed"; failed=1; fi
+            echo "::endgroup::"
+          done
+          test "$failed" -eq 0
       - uses: actions/upload-artifact@v4
         with:
           name: piano-roll-ghost-evidence
