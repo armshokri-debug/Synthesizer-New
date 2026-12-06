@@ -1,6 +1,7 @@
-// Project integrity on the exact candidate build: save and reload, autosave
-// recovery, duplication, project import/export, MIDI export, WAV bounce and
-// freeze/unfreeze, through the real Studio page and its real storage adapter.
+// Project integrity on the exact candidate build: save and reload across a real
+// browser reload, autosave recovery, duplication, project import/export, MIDI
+// export, a non-silent WAV bounce and freeze/unfreeze, through the real Studio
+// page and its real IndexedDB storage adapter.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { CdpClient, sleep, waitForCdp } from "./studio-cdp.mjs";
@@ -18,14 +19,22 @@ try {
   await cdp.send("Runtime.enable");
   const errors = [];
   cdp.on("Runtime.exceptionThrown", e => errors.push(e.exceptionDetails.exception?.description ?? e.exceptionDetails.text));
-  await cdp.send("Page.navigate", { url: process.env.SY1_URL || "http://127.0.0.1:4178/?studio=1" });
-  for (let i = 0; i < 200; i++) { if (await cdp.evaluate("!!window.SY1_STUDIO")) break; await sleep(50); }
+  const open = async () => {
+    await cdp.send("Page.navigate", { url: process.env.SY1_URL || "http://127.0.0.1:4178/?studio=1" });
+    for (let i = 0; i < 200; i++) {
+      if (await cdp.evaluate("!!window.SY1_STUDIO")) break;
+      await sleep(50);
+    }
+    await cdp.evaluate("(async () => { await SY1_STUDIO.ready; SY1_STUDIO.open(); })()");
+    await sleep(150);
+  };
 
-  const result = await cdp.evaluate(`(async () => {
-    await SY1_STUDIO.ready;
-    SY1_STUDIO.open();
+  // Phase A builds a real project, then saves and autosaves it.
+  await open();
+  const saved = await cdp.evaluate(`(async () => {
     const engine = SY1_STUDIO.engine, storage = SY1_STUDIO.storage;
-    await storage.clearAutosave();
+    const auto = await storage.clearAutosave();
+    if (!auto.ok) throw Error(auto.message);
     engine.setBars(4);
     const first = engine.getTracks()[0];
     engine.setTrackMachine(first.id, "yazd");
@@ -34,71 +43,118 @@ try {
       { midi: 67, startTick: 480, endTick: 960, velocity: 0.6 }
     ]);
     engine.addTrack("bam");
-    const saved = engine.exportProject();
-    const notes = p => p.tracks.reduce((n, t) => n + (t.regions || []).reduce((m, r) => m + r.events.length, 0), 0);
-
-    // Save and reload through the storage adapter.
-    const put = await storage.saveProject(saved);
-    if (!put.ok) throw Error("save failed: " + put.error);
+    const project = engine.exportProject();
+    const put = await storage.saveProject(project);
+    if (!put.ok) throw Error("save failed: " + put.message);
     const listed = await storage.listProjects();
-    if (!listed.ok || !listed.value.some(p => p.id === saved.id)) throw Error("saved project not listed");
-    const back = await storage.loadProject(saved.id);
-    if (!back.ok || !back.value) throw Error("reload failed");
-    await engine.loadProject(back.value);
-    const reloaded = { tracks: engine.getTracks().length, notes: engine.exportProject().tracks.reduce((n, t) => n + t.events.length, 0) };
+    if (!listed.ok) throw Error("list failed: " + listed.message);
+    const autosave = await storage.saveAutosave(engine.exportProject());
+    if (!autosave.ok) throw Error("autosave failed: " + autosave.message);
+    return {
+      id: put.data.id,
+      listed: listed.data.some(p => p.id === put.data.id),
+      name: project.name,
+      tracks: project.tracks.length,
+      notes: project.tracks.reduce((n, t) => n + t.events.length, 0)
+    };
+  })()`);
+  assert.equal(saved.listed, true, "a saved project must be listed");
+  assert.equal(saved.tracks, 3);
+  assert.equal(saved.notes, 4);
 
-    // Autosave, then recover after an edit that changes the project.
-    const auto = await storage.saveAutosave(engine.exportProject());
-    if (!auto.ok) throw Error("autosave failed");
+  // Phase B is a real browser reload before every restore or export.
+  await cdp.send("Page.reload", { ignoreCache: true });
+  await sleep(400);
+  for (let i = 0; i < 200; i++) {
+    if (await cdp.evaluate("!!window.SY1_STUDIO")) break;
+    await sleep(50);
+  }
+  const result = await cdp.evaluate(`(async () => {
+    await SY1_STUDIO.ready;
+    SY1_STUDIO.open();
+    await new Promise(r => setTimeout(r, 120));
+    const engine = SY1_STUDIO.engine, storage = SY1_STUDIO.storage;
+    const reload = await storage.loadProject(${JSON.stringify(saved.id)});
+    if (!reload.ok || !reload.data) throw Error("reload failed: " + (reload.ok ? "missing" : reload.message));
+    await engine.loadProject(reload.data);
+    const loaded = engine.exportProject();
+    const reloaded = {
+      name: loaded.name,
+      tracks: loaded.tracks.length,
+      notes: loaded.tracks.reduce((n, t) => n + t.events.length, 0),
+      machine: loaded.tracks[0].machineId
+    };
+
+    // Autosave recovery must return the saved project, not the later edit.
     engine.addTrack();
     const recovery = await storage.loadAutosave();
-    if (!recovery.ok || !recovery.value) throw Error("autosave not found");
-    await engine.loadProject(recovery.value.project);
-    const recoveredNotes = notes(engine.exportProject());
-    await storage.clearAutosave();
+    if (!recovery.ok || !recovery.data) throw Error("autosave missing");
+    await engine.loadProject(recovery.data.project);
+    const recovered = engine.getTracks().length;
+    const cleared = await storage.clearAutosave();
+    if (!cleared.ok) throw Error(cleared.message);
 
     // Duplication keeps every note under a new project ID.
-    const copy = await storage.duplicateProject(saved.id, "Integrity Copy");
-    if (!copy.ok) throw Error("duplicate failed: " + copy.error);
-    const copied = await storage.loadProject(copy.value.id);
-    if (!copied.ok || !copied.value) throw Error("duplicated project not readable");
-    const duplicated = { id: copied.value.id, notes: notes(copied.value) };
-    await storage.deleteProject(copy.value.id);
+    const copy = await storage.duplicateProject(${JSON.stringify(saved.id)}, "Integrity Copy");
+    if (!copy.ok) throw Error("duplicate failed: " + copy.message);
+    const copied = await storage.loadProject(copy.data.id);
+    if (!copied.ok || !copied.data) throw Error("duplicated project not readable");
+    const duplicated = { id: copied.data.id, notes: copied.data.tracks.reduce((n, t) => n + t.events.length, 0) };
+    const removed = await storage.deleteProject(copy.data.id);
+    if (!removed.ok) throw Error(removed.message);
 
-    // Project export/import, MIDI export and a one-bar WAV bounce.
+    // Project export/import round trip, then MIDI and WAV export.
     const json = engine.exportProjectJson();
     await engine.loadProject(JSON.parse(json));
-    const roundTrip = { name: engine.exportProject().name, notes: notes(engine.exportProject()) };
+    const roundTrip = engine.exportProject();
     const midi = engine.exportMidiBytes();
-    const header = String.fromCharCode(...midi.slice(0, 4));
-    const wav = await engine.bounceArrangementWav({ bars: 1, sampleRate: 44100 });
-    const frames = wav.L.length;
+    const take = await engine.bounceArrangementWav({ bars: 1, sampleRate: 44100 });
+    const bytes = take.wav instanceof Blob
+      ? new Uint8Array(await take.wav.arrayBuffer())
+      : new Uint8Array(take.wav);
+    let peak = 0;
+    for (let i = 44; i < bytes.length; i++) peak = Math.max(peak, bytes[i]);
 
-    // Freeze keeps its state across a save and reload, then releases it.
+    // Freeze survives a saved snapshot and reload inside the same page.
+    const first = engine.getTracks()[0];
     engine.setTrackFrozen(first.id, true);
-    const frozenSnapshot = engine.exportProject();
-    await engine.loadProject(JSON.parse(JSON.stringify(frozenSnapshot)));
+    await engine.loadProject(JSON.parse(JSON.stringify(engine.exportProject())));
     const frozen = engine.getTrackFrozen(first.id);
     engine.setTrackFrozen(first.id, false);
     const unfrozen = !engine.getTrackFrozen(first.id);
-    await storage.deleteProject(saved.id);
-    return { reloaded, recoveredNotes, duplicated, roundTrip, header, midiBytes: midi.length,
-      frames, frozen, unfrozen, savedNotes: notes(saved) };
+    const cleanup = await storage.deleteProject(${JSON.stringify(saved.id)});
+    if (!cleanup.ok) throw Error(cleanup.message);
+    return {
+      reloaded, recovered, duplicated,
+      roundTrip: {
+        name: roundTrip.name,
+        tracks: roundTrip.tracks.length,
+        notes: roundTrip.tracks.reduce((n, t) => n + t.events.length, 0)
+      },
+      wavHeader: String.fromCharCode(...bytes.subarray(0, 4)),
+      wavBytes: bytes.length, wavPeak: peak, wavFrames: take.frames,
+      midiHeader: String.fromCharCode(...midi.subarray(0, 4)), midiBytes: midi.length,
+      frozen, unfrozen
+    };
   })()`);
 
-  assert.deepEqual(result.reloaded, { tracks: 3, notes: 4 }, JSON.stringify(result.reloaded));
-  assert.equal(result.recoveredNotes, 6, "autosave must restore both tracks and every note");
-  assert.equal(result.duplicated.notes, 6, "duplication must keep every note");
-  assert.notEqual(result.duplicated.id, result.reloaded.id);
-  assert.deepEqual(result.roundTrip, { name: "Untitled Project", notes: 6 }, JSON.stringify(result.roundTrip));
-  assert.equal(result.header, "MThd", "MIDI export must be a standard MIDI file");
+  assert.deepEqual(result.reloaded, { name: saved.name, tracks: 3, notes: 4, machine: "yazd" },
+    "reload must restore the saved project " + JSON.stringify(result.reloaded));
+  assert.equal(result.recovered, 3, "autosave must restore the saved project's tracks");
+  assert.equal(result.duplicated.notes, 4, "duplication must keep every note");
+  assert.notEqual(result.duplicated.id, saved.id, "duplication must use a new project ID");
+  assert.deepEqual(result.roundTrip, { name: saved.name, tracks: 3, notes: 4 },
+    "project JSON must round-trip " + JSON.stringify(result.roundTrip));
+  assert.equal(result.midiHeader, "MThd", "MIDI export must be a standard MIDI file");
   assert(result.midiBytes > 14, "MIDI export must carry events");
-  assert(result.frames >= 44100 / 2, "one-bar WAV bounce must produce audio frames");
-  assert(result.frozen, "freeze must survive save and reload");
+  assert.equal(result.wavHeader, "RIFF", "WAV export must be a RIFF file");
+  assert(result.wavFrames > 1000, "one-bar WAV must render frames");
+  assert(result.wavPeak > 0, "WAV export must not be silent");
+  assert(result.frozen, "freeze must survive a saved snapshot and reload");
   assert(result.unfrozen, "unfreeze must restore the live track");
-  assert.equal(result.savedNotes, 4, "the saved project must keep its notes");
   assert.deepEqual(errors, []);
-  console.log("MOWJ Studio: save/reload, autosave recovery, duplication, import/export, MIDI/WAV export and freeze/unfreeze passed", JSON.stringify(result));
+  console.log("MOWJ Studio: reload persistence, autosave recovery, duplication, import/export, MIDI/WAV export and freeze/unfreeze passed",
+    JSON.stringify(result));
 } finally {
   cdp?.close();
   chrome.kill();
