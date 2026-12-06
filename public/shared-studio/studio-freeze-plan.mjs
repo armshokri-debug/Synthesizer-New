@@ -104,6 +104,7 @@ export function createFreezeWorkerClient(module,workerURL){
     catch(error){pending=null;reject(error);}
   });
   return {
+    get available(){return !closed&&!pending;},
     prepareGraph(initializer,project,rate,budget,initialPages,sources,pagePort){
       if(closed||pending)throw Error('Freeze Worker unavailable');
       return request({type:'graph',initializer,project,rate,budget,initialPages,sources,pagePort},pagePort?[pagePort]:[]);

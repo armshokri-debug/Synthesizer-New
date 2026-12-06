@@ -95,3 +95,63 @@ try{
   await prepare(local);assert.equal(probes,10);
 }finally{local.dispose();}
 console.log('PASS: capacity cache invalidation, retired reports, cross-session epoch, expiry, workload changes, in-flight invalidation and failed probe rejection (control only)');
+
+// Worker preload ownership: no AudioContext/graph or qualification is created
+// by preload. A claimed Worker survives its original owner's cancellation.
+let warmWorkersCreated=0,warmProbes=0,warmTables=0,warmWorkersTerminated=0;
+let rejectWarm=false,holdWarm=false,releaseWarm;
+globalThis.Worker=class{
+  constructor(){warmWorkersCreated++;}
+  postMessage(m){
+    if(m.type==='tables'){
+      warmTables++;
+      const finish=()=>this.onmessage?.({data:rejectWarm?
+        {id:m.id,type:'error',reason:'warmup fixture failed'}:
+        {id:m.id,type:'tables',tables:new ArrayBuffer(16)}});
+      if(holdWarm)releaseWarm=finish;else queueMicrotask(finish);
+    }else{
+      assert.equal(m.type,'qualify');warmProbes++;
+      queueMicrotask(()=>this.onmessage?.({data:{id:m.id,type:'qualified',budget:1}}));
+    }
+  }
+  terminate(){warmWorkersTerminated++;}
+};
+const warmOptions={measureCapacity:true,prepareTables:true};
+const warmAbort=new AbortController();
+await prepareStudioModules('./shared-studio/',{prewarmWorker:true,signal:warmAbort.signal});
+assert.equal(warmWorkersCreated,1);assert.equal(warmTables,1);assert.equal(warmProbes,0);
+const warmed=await createScalableStudioSession(ctx,'./shared-studio/',warmOptions);
+warmAbort.abort();
+assert.equal(warmWorkersTerminated,0);
+try{
+  await prepare(warmed);
+  assert.equal(warmWorkersCreated,1);assert.equal(warmProbes,1);assert.equal(warmTables,1);
+}finally{warmed.dispose();}
+const cancelled=new AbortController();
+await prepareStudioModules('./shared-studio/',{prewarmWorker:true,signal:cancelled.signal});
+cancelled.abort();
+assert.equal(warmWorkersTerminated,2);
+// A failed preload must not cache a broken Worker.
+rejectWarm=true;
+await assert.rejects(prepareStudioModules('./shared-studio/',{prewarmWorker:true}),/fixture failed/);
+rejectWarm=false;
+const fallback=await createScalableStudioSession(ctx,'./shared-studio/',warmOptions);
+try{
+  await prepare(fallback);
+  assert.equal(warmProbes,2);assert.equal(warmWorkersCreated,4);
+}finally{fallback.dispose();}
+// In-flight handoff: the session joins the existing request, not a second Worker.
+holdWarm=true;
+const inFlight=prepareStudioModules('./shared-studio/',{prewarmWorker:true});
+await Promise.resolve();await Promise.resolve();
+assert.equal(warmWorkersCreated,5);
+const joining=createScalableStudioSession(ctx,'./shared-studio/',warmOptions);
+await Promise.resolve();await Promise.resolve();
+releaseWarm();holdWarm=false;
+await inFlight;
+const joined=await joining;
+try{
+  await prepare(joined);
+  assert.equal(warmWorkersCreated,5);assert.equal(warmProbes,3);
+}finally{joined.dispose();}
+console.log('PASS: asynchronous Worker prewarm, single ownership, cancellation, failure recovery, in-flight handoff and mandatory capacity probe (control only)');

@@ -50,14 +50,64 @@ async function loadSharedModules(base){
     throw Error('Studio shared module revisions do not match');
   return modules;
 }
-/** Fetch and compile the renderer without constructing an AudioContext or graph. */
-export async function prepareStudioModules(base='./shared-studio/', {sharedPreparation=false}={}) {
+// One unclaimed preparation Worker per module URL. It never owns a graph,
+// audio context or qualification: those remain specific to the playback session.
+const warmWorkers=new Map();
+const WORKER_WARMUP_TIMEOUT_MS=10000, WORKER_IDLE_TTL_MS=60000;
+function warmStudioWorker(base,signal){
+  if(signal?.aborted||typeof Worker!=='function')return Promise.resolve();
+  const prior=warmWorkers.get(base);
+  if(prior)return prior.ready.then(()=>{});
+  const entry={worker:null,claimed:false,cancelled:false,ready:null,idleTimer:null,deadline:null};
+  const detach=()=>signal?.removeEventListener('abort',cancel);
+  const cancel=()=>{
+    if(entry.cancelled)return;
+    entry.cancelled=true;
+    if(warmWorkers.get(base)===entry)warmWorkers.delete(base);
+    clearTimeout(entry.deadline);clearTimeout(entry.idleTimer);detach();
+    entry.worker?.dispose();
+  };
+  entry.claim=()=>{
+    entry.claimed=true;detach();clearTimeout(entry.idleTimer);
+    if(warmWorkers.get(base)===entry)warmWorkers.delete(base);
+  };
+  warmWorkers.set(base,entry);
+  signal?.addEventListener('abort',cancel,{once:true});
+  entry.deadline=setTimeout(cancel,WORKER_WARMUP_TIMEOUT_MS);
+  entry.ready=(async()=>{
+    const module=await loadModule(base);
+    if(entry.cancelled)throw Error('Studio Worker warmup cancelled');
+    entry.worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
+    const tables=await entry.worker.tables();
+    if(entry.cancelled||!entry.worker.available||!(tables instanceof ArrayBuffer)||!tables.byteLength)
+      throw Error('Studio Worker warmup failed');
+    return {worker:entry.worker,tables};
+  })();
+  entry.ready.then(()=>{
+    clearTimeout(entry.deadline);
+    if(!entry.claimed&&!entry.cancelled)entry.idleTimer=setTimeout(cancel,WORKER_IDLE_TTL_MS);
+  },cancel);
+  return entry.ready.then(()=>{});
+}
+async function takeWarmWorker(base){
+  const entry=warmWorkers.get(base);
+  if(!entry)return null;
+  entry.claim();
+  try{
+    const prepared=await entry.ready;
+    if(prepared.worker.available)return prepared;
+    prepared.worker.dispose();
+  }catch{/* cold path retries with a new Worker and the same qualified module */}
+  return null;
+}
+/** Prepare the renderer without creating an AudioContext or starting playback. */
+export async function prepareStudioModules(base='./shared-studio/', {sharedPreparation=false,prewarmWorker=false,signal}={}) {
   base=sharedStudioBase(base);
-  if (sharedPreparation && globalThis.crossOriginIsolated===true && typeof SharedArrayBuffer==='function') {
-    await Promise.all([loadModule(base),loadSharedModules(base)]);
-    return;
-  }
-  await loadModule(base);
+  const work=[loadModule(base)];
+  if (sharedPreparation && globalThis.crossOriginIsolated===true && typeof SharedArrayBuffer==='function')
+    work.push(loadSharedModules(base));
+  if(prewarmWorker)work.push(warmStudioWorker(base,signal));
+  await Promise.all(work);
 }
 async function constructNode(context,project,module,base,playbackOptions={},allowRunning=false,prepareShared,startupMark){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
@@ -169,10 +219,15 @@ export async function createScalableStudioSession(context,base='./shared-studio/
   startupMark?.('moduleRequest');
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
   startupMark?.('moduleReady');
-  const worker=createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
+  // Claim the in-flight preparation exactly once. No capacity decision is
+  // taken from this Worker until the session runs its existing workload probe.
+  const warm=measureCapacity&&prepareTables?await takeWarmWorker(base):null;
+  if(warm)startupMark?.('workerPrewarmed');
+  const worker=warm?.worker??createFreezeWorkerClient(module,base+'studio-freeze-worker.mjs');
   let sharedModules;
   const cache=reusePreparation?preparationCache(context,base):null;
-  let closed=false,busy=false,tables=cache?.tables;
+  let closed=false,busy=false,tables=cache?.tables??warm?.tables;
+  if(cache&&tables)cache.tables=tables;
   // Qualification has a fixed lifetime and belongs to the exact workload and
   // generation. A fault invalidates both session-local and shared records.
   let localEpoch=0,localQualification=null,currentReport=null,currentQualification=null;

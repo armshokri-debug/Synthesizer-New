@@ -209,6 +209,11 @@ export class SY1StudioEngine {
   private sharedTransport: SharedStudioTransport | null = null;
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
+  private sharedWorkerWarmup:AbortController|null=null;
+  private cancelSharedWorkerWarmup(){
+    this.sharedWorkerWarmup?.abort();
+    this.sharedWorkerWarmup=null;
+  }
   getSharedStartDiagnostics(){return this.sharedTransport?.startDiagnostics??null;}
   isSharedStandbyReady(){return !!this.sharedStandby?.ready;}
   private clearSharedStandby(){
@@ -663,17 +668,21 @@ export class SY1StudioEngine {
   setActive(on: boolean): void {
     if (this.active === on) return;
     this.active = on;
-    if(!on)this.clearSharedStandby();
+    if(!on){this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
     if (this.nativeSession) {
       try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
       this.playing=false;this.recording=false;this.notify();return;
     }
     if (on) {
       if (this.sharedTransportActive()) {
-        // Compilation does not need an audio gesture. Play reuses this
-        // promise, and a failed prefetch is retried by the normal loader.
+        // No AudioContext or graph is created before the gesture. Move
+        // module import and oscillator table work off the Play critical path.
+        this.cancelSharedWorkerWarmup();
+        const warmup=new AbortController();
+        this.sharedWorkerWarmup=warmup;
         void prepareStudioModules("./shared-studio/", {
-          sharedPreparation: import.meta.env?.VITE_MOWJ_SHARED_PREPARATION === "1"
+          sharedPreparation: import.meta.env?.VITE_MOWJ_SHARED_PREPARATION === "1",
+          prewarmWorker:true,signal:warmup.signal
         }).catch(() => {});
       }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
@@ -3245,6 +3254,7 @@ export class SY1StudioEngine {
 
   dispose(): void {
     this.active=false;
+    this.cancelSharedWorkerWarmup();
     this.clearSharedStandby();
     this.metronome.dispose();
     void this.stop();
