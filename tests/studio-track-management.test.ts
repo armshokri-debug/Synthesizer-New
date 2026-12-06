@@ -108,10 +108,13 @@ describe("Studio track management", () => {
     expect(engine.undoEdit()).toBe(true);
     expect(engine.getTrack(track.id)).toBeDefined();
     expect(engine.getTracks().length).toBe(3);
+    // The added track's creation is newer than the region edit.
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.getTracks().length).toBe(2);
     // The region edit from before the deletion is still valid history.
     expect(engine.undoEdit()).toBe(true);
     expect(engine.regions.regions(track.id)).toEqual([]);
-    expect(engine.getTracks().length).toBe(3);
+    expect(engine.getTracks().length).toBe(2);
     engine.dispose();
   });
 
