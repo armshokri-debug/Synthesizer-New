@@ -227,6 +227,15 @@ export class SY1StudioEngine {
       (context.state!=="running"&&context.state!=="suspended"))return;
     void prepareStudioWorklet(context,"./shared-studio/").catch(()=>{});
   }
+  prewarmSharedResources():void{
+    if(!this.sharedTransportActive()||this.sharedWorkerWarmup)return;
+    const warmup=new AbortController();
+    this.sharedWorkerWarmup=warmup;
+    void prepareStudioModules("./shared-studio/", {
+      sharedPreparation:import.meta.env?.VITE_MOWJ_SHARED_PREPARATION==="1",
+      prewarmWorker:true,signal:warmup.signal
+    }).catch(()=>{if(this.sharedWorkerWarmup===warmup)this.sharedWorkerWarmup=null;});
+  }
   private cancelSharedWorkerWarmup(){
     this.sharedWorkerWarmup?.abort();
     this.sharedWorkerWarmup=null;
@@ -237,7 +246,7 @@ export class SY1StudioEngine {
     if(this.sharedStandbyTimer!==null){clearTimeout(this.sharedStandbyTimer);this.sharedStandbyTimer=null;}
     const old=this.sharedStandby;this.sharedStandby=null;old?.transport.dispose();
   }
-  private scheduleSharedStandby(){
+  private scheduleSharedStandby(delay=80){
     if(!this.sharedTransportActive()||!this.active||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
     if(this.sharedStandbyTimer!==null)clearTimeout(this.sharedStandbyTimer);
     this.sharedStandbyTimer=setTimeout(()=>{
@@ -252,12 +261,19 @@ export class SY1StudioEngine {
       const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
       const previous=this.sharedStandby;
       if(previous&&!previous.ready)return;
-      if(previous?.context===ctx&&previous.transport.matchesPrepared(project,tick))return;
       if(previous?.context===ctx){
+        const same=previous.transport.matchesPrepared(project,tick);
+        const renewal=previous.transport.initialRenewalDelay();
+        if(same&&(renewal===null||renewal>0)){
+          if(renewal!==null)this.scheduleSharedStandby(Math.max(80,renewal));
+          return;
+        }
         previous.ready=false;
         previous.pending=(async()=>{
           try{
-            if(await previous.transport.refreshStandby(project,tick)&&this.sharedStandby===previous){
+            const valid=same?await previous.transport.renewInitialStandby(project,tick):
+              await previous.transport.refreshStandby(project,tick);
+            if(valid&&this.sharedStandby===previous){
               previous.ready=true;this.scheduleSharedStandby();return;
             }
           }catch{}
@@ -272,7 +288,7 @@ export class SY1StudioEngine {
       entry.pending=transport.prepareStandby(project,tick).then(()=>{
         if(this.sharedStandby===entry){entry.ready=true;this.scheduleSharedStandby();}
       }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
-    },80);
+    },delay);
   }
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
   private sharedPreparing = false;
@@ -407,9 +423,15 @@ export class SY1StudioEngine {
     let warm=false;
     if(standby?.context===context&&!this.recording&&!countInSeconds){
       try{
+        mark?.("standbyWaitStart");
         await standby.pending;
+        mark?.("standbyWaitEnd");
         if(epoch!==this.transportEpoch)return;
-        if(this.sharedStandby===standby&&standby.ready)warm=await standby.transport.refreshStandby(this.exportSharedPlayback(),tick);
+        if(this.sharedStandby===standby&&standby.ready){
+          mark?.("standbyValidationStart");
+          warm=await standby.transport.refreshStandby(this.exportSharedPlayback(),tick);
+          mark?.("standbyValidationEnd");
+        }
       }catch{}
     }
     if(epoch!==this.transportEpoch)return;
@@ -717,13 +739,7 @@ export class SY1StudioEngine {
       if (this.sharedTransportActive()) {
         // Prepare the renderer and its one context while the project opens.
         // Do not call resume or schedule transport before a trusted gesture.
-        this.cancelSharedWorkerWarmup();
-        const warmup=new AbortController();
-        this.sharedWorkerWarmup=warmup;
-        void prepareStudioModules("./shared-studio/", {
-          sharedPreparation: import.meta.env?.VITE_MOWJ_SHARED_PREPARATION === "1",
-          prewarmWorker:true,signal:warmup.signal
-        }).catch(() => {});
+        this.prewarmSharedResources();
         this.prepareInitialSharedContext();
       }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now

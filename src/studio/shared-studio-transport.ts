@@ -1,6 +1,6 @@
 import { StudioGraphRetirement } from "./shared-studio-graph-retirement";
 import { beatAtFrame, type RenderPosition } from "./shared-studio-clock";
-import { createScalableStudioSession } from "../engine/shared/studio-node.mjs";
+import { createScalableStudioSession, STUDIO_INITIAL_QUALIFICATION_TTL_MS } from "../engine/shared/studio-node.mjs";
 import { prepareStudioScore, STUDIO_SCORE_CAPACITY } from "../engine/shared/studio-wasm.mjs";
 import { getMasterVolume, masterGainFor, onMasterVolumeChange } from "../engine/bus";
 import type { SY1StudioEngine } from "./studio-engine";
@@ -66,7 +66,20 @@ export class SharedStudioTransport {
   private freshInitialPreparation():boolean{
     if(this.firstPreparationAt===null)return true;
     const age=Date.now()-this.firstPreparationAt;
-    return age>=0&&age<=60000;
+    return age>=0&&age<=STUDIO_INITIAL_QUALIFICATION_TTL_MS;
+  }
+  initialRenewalDelay():number|null{
+    if(this.firstPreparationAt===null)return null;
+    return Math.max(0,this.firstPreparationAt+STUDIO_INITIAL_QUALIFICATION_TTL_MS-10000-Date.now());
+  }
+  async renewInitialStandby(project:PlaybackProject,tick:number):Promise<boolean>{
+    const graph=this.graph,session=this.session,signature=this.signature(project,tick);
+    if(this.disposed||!graph||!session||this.firstPreparationAt===null||this.preparedSignature!==signature)return false;
+    const began=Date.now();
+    const accepted=await session.renewPreparation(graph.report);
+    if(!accepted||this.disposed||graph!==this.graph||this.preparedSignature!==signature)return false;
+    this.firstPreparationAt=began;
+    return this.freshInitialPreparation();
   }
   private readonly unsubscribeVolume: () => void;
 
@@ -319,13 +332,14 @@ export class SharedStudioTransport {
   }
   matchesPrepared(project:PlaybackProject,tick:number):boolean{
     return !this.disposed&&!!this.graph&&this.freshInitialPreparation()&&
+      (this.firstPreparationAt===null||this.session?.isPreparationCurrent(this.graph.report)===true)&&
       this.preparedSignature===this.signature(project,tick);
   }
   async refreshStandby(project:PlaybackProject,tick:number):Promise<boolean>{
     if(this.matchesPrepared(project,tick))return true;
     // Before the first Play, an edited workload or expired probe must be
     // qualified afresh. Do not adopt a stale initial graph via a score edit.
-    if(this.firstPreparationAt!==null)return false;
+    if(this.firstPreparationAt!==null)return this.renewInitialStandby(project,tick);
     const graph=this.graph;
     if(!graph||this.disposed||!this.preparedSignature||this.syncing)return false;
     if(!await this.updateGraph(graph,project)||this.disposed||graph!==this.graph)return false;
@@ -368,7 +382,9 @@ export class SharedStudioTransport {
     requestedAt=performance.now(),requestedEpoch=Date.now(),trace?:StudioStartupTrace): Promise<void> {
     this.startRequestedAt=requestedAt;this.startRequestedEpoch=requestedEpoch;
     const warm=!!this.graph&&!!this.preparedSignature;
-    if(warm&&!this.freshInitialPreparation())throw Error("Studio initial preparation expired");
+    if(warm&&(!this.freshInitialPreparation()||
+       this.firstPreparationAt!==null&&this.session?.isPreparationCurrent(this.graph!.report)!==true))
+      throw Error("Studio initial preparation expired or invalidated");
     this.diagnostics=null;
     this.alignedPCM=null;
     this.startDiagnostics={preparedMs:0,leadMs:0,queuedMs:0,appliedMs:null,warm,

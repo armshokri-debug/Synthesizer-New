@@ -189,3 +189,50 @@ await Promise.all([prepareStudioWorklet(anotherContext),prepareStudioWorklet(ano
 assert.equal(attempts,2);
 await assert.rejects(prepareStudioWorklet({state:'closed',audioWorklet:{addModule(){throw Error('must not register');}}}),/unavailable/);
 console.log('PASS context-local asynchronous AudioWorklet registration, pending graph gate, failure retry and closed-context rejection (control only)');
+
+// The first suspended renderer must not time out before activation.
+const callbacks=new Set(),timers=new Map();
+const realSet=setTimeout,realClear=clearTimeout;
+let timerId=0;
+const safari={state:'suspended',sampleRate:48000,audioWorklet:{addModule:async()=>{}},
+  addEventListener(type,fn){assert.equal(type,'statechange');callbacks.add(fn);},
+  removeEventListener(type,fn){callbacks.delete(fn);}
+};
+globalThis.setTimeout=(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id;};
+globalThis.clearTimeout=id=>timers.delete(id);
+const parkedSession=await createScalableStudioSession(safari,'./shared-studio/',{allowRunning:true,prepareTables:false});
+try{
+  const parked=await parkedSession.prepare(project,120,128,{}, {parked:true});
+  assert.equal(timers.size,0);
+  assert.equal(callbacks.size,1);
+  safari.state='running';for(const cb of callbacks)cb();
+  assert.equal([...timers.values()].filter(t=>t.ms===10000).length,1);
+  parked.node.port.onmessage({data:{type:'ready'}});
+  await parked.ready;
+  assert.equal(timers.size,0);assert.equal(callbacks.size,0);
+}finally{parkedSession.dispose();globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;}
+let renewalProbes=0,renewBudget=1,renewDelay=false,finishRenew;
+globalThis.Worker=class{
+  postMessage(m){
+    assert.equal(m.type,'qualify');renewalProbes++;
+    const done=()=>this.onmessage?.({data:{id:m.id,type:'qualified',budget:renewBudget}});
+    if(renewDelay)finishRenew=done;else queueMicrotask(done);
+  }
+  terminate(){}
+};
+const renewSession=await createScalableStudioSession(safari,'./shared-studio/',{allowRunning:true,prepareTables:false,measureCapacity:true});
+try{
+  const initial=await renewSession.prepare(project,120,128);
+  assert.equal(renewalProbes,1);
+  assert.equal(await renewSession.renewPreparation(initial.report),true);
+  assert.equal(renewalProbes,2);
+  renewDelay=true;
+  const renewal=renewSession.renewPreparation(initial.report);
+  renewSession.invalidatePreparation();finishRenew();renewDelay=false;
+  assert.equal(await renewal,false);
+  const replacement=await renewSession.prepare(project,120,128);
+  renewBudget=0;
+  assert.equal(await renewSession.renewPreparation(replacement.report),false);
+  assert.equal(await renewSession.renewPreparation(replacement.report),false);
+}finally{renewSession.dispose();}
+console.log('PASS suspended readiness and exact workload requalification');

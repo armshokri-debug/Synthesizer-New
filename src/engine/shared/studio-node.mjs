@@ -11,7 +11,8 @@ export function sharedStudioBase(base='./shared-studio/', documentURL=globalThis
 const compiledModules = new Map();
 const workletModules = new WeakMap();
 const preparationCaches = new WeakMap();
-const BUDGET_TTL_MS = 60000;
+export const STUDIO_INITIAL_QUALIFICATION_TTL_MS = 60000;
+const BUDGET_TTL_MS = STUDIO_INITIAL_QUALIFICATION_TTL_MS;
 function preparationCache(context,base) {
   let entries=preparationCaches.get(context);
   if(!entries){entries=new Map();preparationCaches.set(context,entries);}
@@ -173,9 +174,17 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
     if(!settled){settled=true;rejectReady(Error(reason));}
     close();notify(reason);listeners.clear();
   };
+  const clearReadyDeadline=()=>{clearTimeout(readyTimer);readyTimer=undefined;context.removeEventListener?.('statechange',onReadyState);};
+  // Safari can defer the processor constructor until activation.
+  const onReadyState=()=>{
+    if(closed||settled)return;
+    if(context.state==='closed'||!canPrepare())return fail('AudioContext changed state during preparation');
+    if(readyTimer===undefined&&(context.state==='running'||!playbackOptions.parked))
+      readyTimer=setTimeout(()=>fail('Shared Studio processor readiness timed out'),10000);
+  };
   const close=()=>{
     if(closed)return;
-    closed=true;clearTimeout(readyTimer);pager?.dispose();shared?.dispose();
+    closed=true;clearReadyDeadline();pager?.dispose();shared?.dispose();
     // Disconnection alone is not a processor shutdown signal. The processor
     // returns false on dispose, releases its references and acknowledges.
     // Do not call native destructors during a live render callback.
@@ -190,7 +199,7 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   };
   node.port.onmessage=({data})=>{
     if(closed)return;
-    if(data?.type==='ready'&&!settled){settled=true;clearTimeout(readyTimer);resolveReady(data.setup);}
+    if(data?.type==='ready'&&!settled){settled=true;clearReadyDeadline();resolveReady(data.setup);}
     else if(data?.type==='pagePosition'){
       startupMark?.('nodeCreated');
   if(shared?.pagePort)node.port.postMessage({type:'pageWake'});
@@ -201,7 +210,8 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   };
   node.port.onmessageerror=()=>fail('Shared Studio message error');
   node.onprocessorerror=()=>fail('Shared Studio processor failed');
-  readyTimer=setTimeout(()=>fail('Shared Studio processor readiness timed out'),10000);
+  if(playbackOptions.parked)context.addEventListener?.('statechange',onReadyState);
+  onReadyState();
   let startup=initialPages;
   return {node,ready,finished,
     async preparePosition(transport){
@@ -250,7 +260,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
   if(cache&&tables)cache.tables=tables;
   // Qualification has a fixed lifetime and belongs to the exact workload and
   // generation. A fault invalidates both session-local and shared records.
-  let localEpoch=0,localQualification=null,currentReport=null,currentQualification=null;
+  let localEpoch=0,localQualification=null,currentReport=null,currentQualification=null,currentProbe=null;
   const epoch=()=>cache?.epoch??localEpoch;
   const valid=(record,key)=>{
     const age=record?Date.now()-record.at:Infinity;
@@ -259,7 +269,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
   const invalidatePreparation=()=>{
     ++localEpoch;
     if(cache){++cache.epoch;cache.qualification=null;}
-    localQualification=null;currentReport=null;currentQualification=null;
+    localQualification=null;currentReport=null;currentQualification=null;currentProbe=null;
   };
   const candidates=new Map();
   const prune=()=>{
@@ -283,6 +293,31 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         cache.qualification=currentQualification;
       }
     },
+    // Requalify exactly the admitted workload, without replacing the graph.
+    isPreparationCurrent(report){
+      return !closed&&report===currentReport&&(!currentProbe||
+        !!currentQualification&&valid(currentQualification,currentQualification.key));
+    },
+    async renewPreparation(report){
+      if(closed||busy||!canPrepare()||report!==currentReport)return false;
+      if(!currentProbe)return currentQualification===null;
+      const previous=currentQualification,probe=currentProbe,generation=epoch();
+      if(!previous||previous.epoch!==generation||!worker.available)return false;
+      busy=true;
+      try{
+        const result=await worker.qualify(probe.project,probe.rate,probe.minimum,tables,false);
+        if(closed||!canPrepare()||generation!==epoch()||report!==currentReport||
+           currentQualification!==previous)return false;
+        if(!Number.isInteger(result.budget)||result.budget<previous.budget||
+           result.budget>probe.project.tracks.length){
+          invalidatePreparation();return false;
+        }
+        currentQualification=localQualification={...previous,at:Date.now()};
+        // Only a subsequent healthy render diagnostic can publish across sessions.
+        return true;
+      }catch{invalidatePreparation();return false;}
+      finally{busy=false;prune();}
+    },
     async prepare(project,bpm,frames,options,playbackOptions={},mark,reportWorker){
       if(closed||busy||!canPrepare())throw Error('Scalable Studio must be suspended and available');
       busy=true;
@@ -290,7 +325,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         const rate=context.sampleRate;
         const freezeOptions={paged:true,...options};
         let liveBudget=freezeOptions.maxLive??4;
-        let qualificationRecord=null;
+        let qualificationRecord=null,probe=null;
         const preparationEpoch=epoch();
         const assertQualificationCurrent=()=>{
           if(qualificationRecord&&(!valid(qualificationRecord,qualificationRecord.key)||
@@ -308,14 +343,13 @@ export async function createScalableStudioSession(context,base='./shared-studio/
               globalThis.crossOriginIsolated===true,tracks.map(t=>[
                 t.trackId,t.nativePatch,t.midiChannel,byId.get(t.trackId).events
               ])]);
+            probe={project:{format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0},rate,minimum};
             const prior=[localQualification,cache?.qualification].find(record=>valid(record,key));
             if(prior){
               qualificationRecord=prior;
             }else{
               mark?.('capacityProbeStart');
-              const qualification=await worker.qualify({
-                format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0
-              },rate,minimum,tables,!!reportWorker);
+              const qualification=await worker.qualify(probe.project,rate,minimum,tables,!!reportWorker);
               if(preparationEpoch!==epoch()||closed||!canPrepare())
                 throw Error('Studio capacity qualification invalidated');
               if(qualification.timings)reportWorker?.(qualification.timings);
@@ -366,9 +400,9 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         const liveIndices=new Map();
         result.project.tracks.forEach((track,index)=>{if(!track.frozen)liveIndices.set(track.trackId,index);});
         const report={...result.report,liveBudget};
-        currentReport=report;currentQualification=qualificationRecord;
+        currentReport=report;currentQualification=qualificationRecord;currentProbe=probe;
         return {...node,liveIndices,report,dispose(){
-          if(currentReport===report){currentReport=null;currentQualification=null;}
+          if(currentReport===report){currentReport=null;currentQualification=null;currentProbe=null;}
           candidates.delete(node);node.dispose();prune();
         }};
       }finally{busy=false;prune();}

@@ -14,8 +14,10 @@ try {
   // Keep the immediate first-Play test, then measure one fresh production
   // WebKit context with a representative pre-Play dwell, on the same runner.
   const scenarios=urls.map(url=>({url,dwellMs:Number(process.env.MOWJ_STUDIO_DWELL_MS??0),label:'immediate'}));
-  if(process.env.BROWSER==='webkit'&&!process.env.MOWJ_STUDIO_DWELL_MS&&urls.length)
+  if(process.env.BROWSER==='webkit'&&!process.env.MOWJ_STUDIO_DWELL_MS&&urls.length){
     scenarios.push({url:urls.at(-1),dwellMs:1000,label:'preactivation'});
+    scenarios.push({url:urls.at(-1),dwellMs:1000,label:'idle-renewal'});
+  }
   for (const {url,dwellMs,label} of scenarios) {
     const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834}});
     try {
@@ -71,6 +73,26 @@ try {
         e.setTrackMachine('audit-play','tabriz');e.setLoopEnabled(false);e.setRecordingSettings({countIn:false,metronome:false});e.seekToTick(0);
       });
       if (dwellMs>0) await new Promise(resolve=>setTimeout(resolve,dwellMs));
+      let renewalEvidence=null;
+      if(label==='idle-renewal'){
+        // Simulate the idle deadline, not the probe result: the actual Worker
+        // must requalify the real graph, with no renderer replacement.
+        await page.waitForFunction(()=>SY1_STUDIO.engine.isSharedStandbyReady(),{},{timeout:12000});
+        renewalEvidence=await page.evaluate(async()=>{
+          const e=SY1_STUDIO.engine,entry=e.sharedStandby,transport=entry.transport,graph=transport.graph;
+          const original=Date.now()-51000;
+          transport.firstPreparationAt=original;
+          e.scheduleSharedStandby(0);
+          for(let i=0;i<400;i++){
+            if(e.sharedStandby===entry&&entry.ready&&transport.firstPreparationAt>original+1000){
+              if(transport.graph!==graph)throw Error('Idle renewal replaced renderer');
+              return {sameGraph:true,renewed:true};
+            }
+            await new Promise(resolve=>setTimeout(resolve,20));
+          }
+          throw Error('Exact workload was not renewed before first Play');
+        });
+      }
       const prePlay=await page.evaluate(()=>({
         standby:SY1_STUDIO.engine.isSharedStandbyReady(),
         playing:SY1_STUDIO.engine.isPlaying(),
@@ -82,13 +104,17 @@ try {
       assert.ok(prePlay.contexts.length<=1);
       const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {observedAt:performance.now(),playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,worklets:auditWorklets.map(w=>({...w})),status:document.querySelector('#st-status')?.textContent};});
       const samples=[];
-      for(let i=0;i<(label==='preactivation'?1:3);i++){
+      for(let i=0;i<(label==='immediate'?3:1);i++){
         await page.locator('#st-play-btn:visible').first().tap({timeout:5000});
         await page.waitForFunction(()=>{const e=SY1_STUDIO.engine;return e.isPlaying()&&e.getSharedStartDiagnostics()?.firstPcmMs!=null&&e.getSharedAudioDiagnostics()?.outputPeak>0&&e.getTransportSnapshot().currentTick>0;},{},{timeout:12000});
         const s=await status();
         const tap=s.taps.at(-1);
         assert.ok(tap?.trusted);
-        samples.push({...s,tapToObservedPlayingAndPcmMs:s.observedAt-tap.time});assert.deepEqual(s.faults,[]);assert.equal(s.contexts.length,1);assert.ok(s.start.firstPcmMs>=0);
+        const handlerAt=s.start.trace?.requestEpochMs;
+        const origin=await page.evaluate(()=>performance.timeOrigin);
+        const tapToHandlerMs=Number.isFinite(handlerAt)?Math.max(0,handlerAt-origin-tap.time):null;
+        const tapToRenderedPcmMs=tapToHandlerMs===null?null:tapToHandlerMs+s.start.firstPcmMs;
+        samples.push({...s,tapToHandlerMs,tapToRenderedPcmMs,tapToObservedPlayingAndPcmMs:s.observedAt-tap.time});assert.deepEqual(s.faults,[]);assert.equal(s.contexts.length,1);assert.ok(s.start.firstPcmMs>=0);
         const registrations=s.worklets.filter(w=>new URL(w.url).pathname.endsWith('/shared-studio/studio-worklet.mjs'));
         assert.equal(registrations.length,1,JSON.stringify(s.worklets));
         assert.equal(registrations[0].ok,true,JSON.stringify(s.worklets));
@@ -97,7 +123,7 @@ try {
         assert.ok(!s.worklets.some(w=>new URL(w.url).pathname.includes('sy1-processor')),JSON.stringify(s.worklets));
         if(i<2){await page.evaluate(()=>SY1_STUDIO.engine.stop());await page.waitForFunction(()=>!SY1_STUDIO.engine.isPlaying());}
       }
-      if (label!=='preactivation'&&process.env.MOWJ_CHECK_OVERLAPPING_RESTART === "1") {
+      if (label==='immediate'&&process.env.MOWJ_CHECK_OVERLAPPING_RESTART === "1") {
         const previousFrame=samples.at(-1).start.firstPcmFrame;
         await page.evaluate(async()=>{
           const engine=SY1_STUDIO.engine;
@@ -115,7 +141,7 @@ try {
       const wasmRequests=await page.evaluate(()=>performance.getEntriesByType('resource')
         .filter(entry=>new URL(entry.name).pathname.endsWith('/shared-studio/studio.wasm'))
         .map(entry=>({initiator:entry.initiatorType,start:entry.startTime,end:entry.responseEnd,transferBytes:entry.transferSize})));
-      console.log('GEMINI_PARITY',JSON.stringify({browser:process.env.BROWSER,url:url.href,scenario:label,dwellMs,prePlay,samples,wasmRequests,errors}));
+      console.log('GEMINI_PARITY',JSON.stringify({browser:process.env.BROWSER,url:url.href,scenario:label,dwellMs,prePlay,renewalEvidence,samples,wasmRequests,errors}));
       assert.deepEqual(errors,[]);
     } finally {await context.close();}
   }

@@ -213,7 +213,7 @@ function initApp(): void {
     // Avoid constructing the standalone synth/FX graph (and loading its HQ
     // worklet) on a gesture belonging to the shared Studio transport.
     const openingStudio = event.target instanceof Element &&
-      !!event.target.closest('[data-action="studio-open"]');
+      !!event.target.closest('[data-action="studio-open"], [data-tehran-action="midi"]');
     if (!plugin && studioEngine.prepareSharedAudioGesture(openingStudio)) return;
     prepareAudio();
   });
@@ -341,6 +341,7 @@ function initApp(): void {
 
     initStudioPanel({onClose:exitStudioMode,instrumentHeader:()=>({output:projectMasterKnob(),connections:""}),closeInstrumentMenus:()=>{closeProjectLibrary(false);closeProjectMachineBrowser(false);},exportInstrumentPattern:()=>exportProjectDrumMidi(false)});
     setStudioOpenHandler(enterStudioMode);
+    if(!plugin&&import.meta.env.VITE_MOWJ_IPAD_PREVIEW==="1")studioEngine.prewarmSharedResources();
     const readyHydrate = nativeCandidate ? (restoreNativeProject?.()??Promise.resolve()).then(()=>{nativeRestoreDone=true;return true;}).catch(error=>{window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));return false;}) : hydrateStudioFromStorage();
     if(!nativeCandidate)synthRecording = initSynthRecording(studioEngine, { ready: readyHydrate, openStudio: enterStudioMode, autosave: scheduleAutosave, save: saveStudioProjectNow });
     setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording?.captureController(cmd,d1,d2,ch)??false);
