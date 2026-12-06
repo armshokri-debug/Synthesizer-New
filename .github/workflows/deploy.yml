@@ -7,31 +7,83 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.release.outputs.publish }}
+      index_hash: ${{ steps.release.outputs.index_hash }}
+      wasm_hash: ${{ steps.release.outputs.wasm_hash }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: release
+        name: Stage explicitly authorized, previously verified iPad candidate
+        if: github.event_name == 'push' && github.event.before == '6a96e6fe5c8e12c05209d256b7e308495a92f7da'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate='76d0e717fa97084ce38dd88c26dc5e09ac365b04'
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git diff --name-only "$candidate" HEAD)" = '.github/workflows/deploy.yml'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47650119101" --jq .head_sha)" = "$candidate"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47650119101" --jq .conclusion)" = success
+          gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/stable"
+          gh run download 47650119101 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/candidate"
+          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = "$candidate"
+          test -s "$RUNNER_TEMP/candidate/index.html"
+          test -s "$RUNNER_TEMP/candidate/shared-studio/studio.wasm"
+          curl -fsSL --retry 3 'https://armshokri-debug.github.io/Synthesizer-New/?mowj-root-check=1' -o "$RUNNER_TEMP/root-live.html"
+          cmp "$RUNNER_TEMP/stable/index.html" "$RUNNER_TEMP/root-live.html"
+          code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/previous-ipad.txt" -w '%{http_code}' 'https://armshokri-debug.github.io/Synthesizer-New/ipad/source-commit.txt?release-check=1')
+          case "$code" in
+            200) test "$(cat "$RUNNER_TEMP/previous-ipad.txt")" = 'a4c064e2e1e8a9b2308641dee88cb8cc3079db68' ;;
+            404) echo 'No existing public iPad revision marker' ;;
+            *) echo "Refusing unexpected iPad response $code"; exit 1 ;;
+          esac
+          test ! -e "$RUNNER_TEMP/stable/ipad"
+          python3 - "$RUNNER_TEMP/stable/sw.js" <<'PY'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          anchor='  const req = event.request;'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,anchor+'\n  if (req.url.startsWith(new URL("ipad/", self.registration.scope).href)) return;'))
+          PY
+          mv "$RUNNER_TEMP/stable" dist
+          mv "$RUNNER_TEMP/candidate" dist/ipad
+          echo "index_hash=$(sha256sum dist/ipad/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "wasm_hash=$(sha256sum dist/ipad/shared-studio/studio.wasm | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
+        if: steps.release.outputs.publish != 'true'
         with:
           node-version: 22
-      - run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-      - run: npm run lint
-      - run: npm run build
+      - if: steps.release.outputs.publish != 'true'
+        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+      - if: steps.release.outputs.publish != 'true'
+        run: npm run lint
+      - if: steps.release.outputs.publish != 'true'
+        run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
   deploy:
-    # Gemini source pushes must not overwrite the separately qualified iPad preview.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || needs.build.outputs.release == 'true'
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -40,3 +92,29 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  verify-ipad:
+    needs: [build, deploy]
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      INDEX_HASH: ${{ needs.build.outputs.index_hash }}
+      WASM_HASH: ${{ needs.build.outputs.wasm_hash }}
+    steps:
+      - name: Confirm live HTTPS revision and exact verified bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://armshokri-debug.github.io/Synthesizer-New/ipad/'
+          for i in $(seq 1 12); do
+            if curl -fsSL "${url}source-commit.txt?rev=$GITHUB_SHA" -o revision && test "$(cat revision)" = '76d0e717fa97084ce38dd88c26dc5e09ac365b04'; then
+              break
+            fi
+            sleep 5
+          done
+          test "$(cat revision)" = '76d0e717fa97084ce38dd88c26dc5e09ac365b04'
+          curl -fsSL "${url}?rev=$GITHUB_SHA" -o index.html
+          curl -fsSL "${url}shared-studio/studio.wasm?rev=$GITHUB_SHA" -o studio.wasm
+          echo "$INDEX_HASH  index.html" | sha256sum -c -
+          echo "$WASM_HASH  studio.wasm" | sha256sum -c -
+          echo "Verified: $url"
