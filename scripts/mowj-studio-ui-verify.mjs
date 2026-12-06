@@ -33,6 +33,17 @@ try{
   const before=await cdp.evaluate("SY1_STUDIO.engine.getTracks().length");
   await click('#st-add-track-btn');
   assert.equal(await cdp.evaluate("SY1_STUDIO.engine.getTracks().length"),before+1);
+  // Delete a track from its compact contextual menu, confirm, then Undo it.
+  const deleteId=await cdp.evaluate("SY1_STUDIO.engine.getTracks().at(-1).id");
+  await click('[data-st-action="track-menu"][data-track-id="'+deleteId+'"]');
+  assert(await cdp.evaluate("!!document.querySelector('.st-track-menu')"),"track menu missing");
+  await click('[data-st-action="delete-track"][data-track-id="'+deleteId+'"]');
+  assert(await cdp.evaluate("!!document.querySelector('#st-delete-track-dialog')"),"delete confirmation missing");
+  await click('#st-delete-track-confirm-btn');
+  assert.equal(await cdp.evaluate("SY1_STUDIO.engine.getTracks().length"),before,"track delete failed");
+  assert(await cdp.evaluate("!document.querySelector('#st-undo-btn').disabled"),"track delete must be undoable");
+  await click('#st-undo-btn');
+  assert.equal(await cdp.evaluate("SY1_STUDIO.engine.getTracks().length"),before+1,"track Undo failed");
   // Real note/region data, not a hardcoded illustrative arrangement.
   await cdp.evaluate("(()=>{const e=SY1_STUDIO.engine;while(e.getTracks().length<3)e.addTrack();e.setBars(12);const tracks=e.getTracks().slice(0,3),names=['tabriz','bam','kashan'];tracks.forEach((t,i)=>{e.setTrackMachine(t.id,names[i]);t.replaceNoteSpans(Array.from({length:10},(_,n)=>({midi:60+i*3+[0,2,4,5,7,5,4,2,0,4][n],startTick:n*480+(i===2?9600:0),endTick:n*480+400+(i===2?9600:0),velocity:.6+(n%3)*.1})));});e.setFocusedTrack(tracks[1].id);const region=e.regions.regions(tracks[1].id)[0];if(region)e.regions.select(region.id)})()");
   await click('.mw-nav-current');

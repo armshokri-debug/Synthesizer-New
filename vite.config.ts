@@ -28,8 +28,12 @@ function pwaServiceWorker() {
       const hash = crypto.createHash('sha1');
       list.forEach((f) => hash.update(f).update(fs.readFileSync(path.join(root, f))));
       const version = hash.digest('hex').slice(0, 10);
+      // The independent preview build stamps its own cache namespace, so it can
+      // never share or delete the stable release's cache on the same origin.
+      const cacheScope = process.env.VITE_MOWJ_IPAD_PREVIEW === '1' ? 'mowj-preview-' : 'sy1-';
       const src = fs.readFileSync(swPath, 'utf8')
         .replace('__SW_VERSION__', version)
+        .replace('__SW_SCOPE__', cacheScope)
         .replace('__SW_FILES__', JSON.stringify(['./', ...list]));
       fs.writeFileSync(swPath, src);
     },

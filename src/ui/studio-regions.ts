@@ -143,8 +143,8 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       {name:"Split at playhead",enabled:count>0&&edit,run:()=>editor.split(studioEngine.getCurrentTick())},
       {name:"Merge regions",enabled:count>1&&edit,run:()=>editor.merge()},
       {name:"Repeat to arrangement end",enabled:count>0&&edit,run:()=>editor.repeatToEnd()},
-      {name:"Undo",enabled:editor.canUndo()&&edit,run:()=>editor.undo()},
-      {name:"Redo",enabled:editor.canRedo()&&edit,run:()=>editor.redo()}
+      {name:"Undo",enabled:studioEngine.canUndoEdit()&&edit,run:()=>studioEngine.undoEdit()},
+      {name:"Redo",enabled:studioEngine.canRedoEdit()&&edit,run:()=>studioEngine.redoEdit()}
     ];
     menu.replaceChildren();
     const appendAction=(root:HTMLElement,action:Action)=>{
@@ -526,8 +526,8 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const selected = editor.selection().length > 0;
     const focusedId = target.closest<HTMLElement>("[data-region-id]")?.dataset.regionId;
     let action: (() => void) | undefined;
-    if (modifier && key === "z") action = event.shiftKey ? () => editor.redo() : () => editor.undo();
-    else if (modifier && key === "y") action = () => editor.redo();
+    if (modifier && key === "z") action = event.shiftKey ? () => studioEngine.redoEdit() : () => studioEngine.undoEdit();
+    else if (modifier && key === "y") action = () => studioEngine.redoEdit();
     else if(!noteEditor&&modifier&&key==="a")action=()=>editor.selectAll();
     else if(!noteEditor&&key==="escape"&&selected)action=()=>editor.clearSelection();
     else if (!noteEditor && modifier && key === "v" && editor.canPaste()) action = () => event.shiftKey ? editor.pasteInPlace(studioEngine.getFocusedTrack().id) : editor.paste(studioEngine.getFocusedTrack().id, studioEngine.getCurrentTick());

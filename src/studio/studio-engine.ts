@@ -41,7 +41,7 @@ import {
   validateStudioProject
 } from "./project-io";
 import { getStudioMachineDef, engineKindForMachine, SY1TrackEngine } from "./track-engine";
-import { RegionEditor } from "./region-editor";
+import { RegionEditor, nextHistorySeq } from "./region-editor";
 import { cloneRegion, flattenRegions, type MidiRegion } from "./midi-regions";
 import { createStudioMasterBus, disposeStudioMasterBus, type StudioMasterBus } from "./studio-master-bus";
 export { createStudioMasterBus, disposeStudioMasterBus, makeStudioMasterClipCurve, type StudioMasterBus } from "./studio-master-bus";
@@ -59,6 +59,7 @@ import {
   StudioMidiEvent,
   StudioNoteSpan,
   StudioProjectData,
+  StudioProjectTrackData,
   StudioRecordingMode,
   StudioStemTake,
   StudioTake,
@@ -131,6 +132,27 @@ export interface StudioEngineOptions {
 
 const DEFAULT_TRACK_PRESETS = ["softKeys", "moogBass", "warmPad", "lead"];
 
+/** One undoable track creation or deletion, ordered with the region history. */
+type TrackStructureEdit = {
+  seq: number;
+  op: "add" | "remove";
+  index: number;
+  track: StudioProjectTrackData;
+  focused: string;
+  bytes: number;
+};
+
+export const STUDIO_TRACK_HISTORY_LIMIT = 20;
+export const STUDIO_TRACK_HISTORY_MEMORY_BUDGET = 8 * 1024 * 1024;
+const TRACK_RETAINED_BYTES = 96;
+const TRACK_EVENT_RETAINED_BYTES = 40;
+
+function trackSnapshotBytes(track: StudioProjectTrackData): number {
+  const regions = track.regions || [];
+  return regions.reduce((n, region) => n + TRACK_RETAINED_BYTES + region.events.length * TRACK_EVENT_RETAINED_BYTES,
+    track.events.length * TRACK_EVENT_RETAINED_BYTES);
+}
+
 export class SY1StudioEngine {
   readonly regions = new RegionEditor({
     tracks: () => this.tracks,
@@ -187,6 +209,8 @@ export class SY1StudioEngine {
   }
 
   private tracks: SY1TrackEngine[] = [];
+  private structuralHistory: TrackStructureEdit[] = [];
+  private structuralFuture: TrackStructureEdit[] = [];
   private focusedTrackId: string;
   private projectId = createProjectId();
   private projectName = "Untitled Project";
@@ -1025,8 +1049,179 @@ export class SY1StudioEngine {
     if (ctx && this.masterBus && this.masterBus.ctx === ctx) {
       void track.attachAudio(ctx, this.masterBus.sum);
     }
+    this.rememberTrackStructure({
+      seq: nextHistorySeq(), op: "add", index: this.tracks.length - 1,
+      track: this.trackSnapshot(track), focused: this.focusedTrackId
+    });
     this.notify();
     return track;
+  }
+
+  /** Delete one track with its regions, mixer state and instrument settings.
+   * The last required track is never deleted, and Undo restores everything. */
+  removeTrack(id: string): void {
+    if (this.recording || this.preparingRecord) throw Error("Stop recording before deleting a track.");
+    if (this.tracks.length <= 1) throw Error("Keep at least one track.");
+    const index = this.tracks.findIndex(t => t.id === id);
+    if (index < 0) return;
+    const focused = this.focusedTrackId;
+    const removed = this.detachTrackAt(index);
+    if (!removed) return;
+    this.rememberTrackStructure({
+      seq: nextHistorySeq(), op: "remove", index, track: removed, focused
+    });
+    this.notify();
+    this.notifyKeys();
+  }
+
+  private rememberTrackStructure(edit: Omit<TrackStructureEdit, "bytes">): void {
+    this.structuralHistory.push({ ...edit, bytes: trackSnapshotBytes(edit.track) });
+    this.structuralFuture = [];
+    while (this.structuralHistory.length > STUDIO_TRACK_HISTORY_LIMIT) this.structuralHistory.shift();
+    const total = () => [...this.structuralHistory, ...this.structuralFuture].reduce((n, entry) => n + entry.bytes, 0);
+    while (this.structuralHistory.length > 1 && total() > STUDIO_TRACK_HISTORY_MEMORY_BUDGET) this.structuralHistory.shift();
+  }
+
+  /** Snapshot one track in the same shape a saved project uses. */
+  private trackSnapshot(track: SY1TrackEngine): StudioProjectTrackData {
+    track.ensureEventsSorted();
+    const regions = track.getRegions(this.getTotalTicks());
+    return {
+      id: track.id,
+      name: track.name,
+      machineId: track.machineId,
+      presetId: track.presetId,
+      presetName: track.presetName,
+      patch: { ...track.patch },
+      volume: track.volume,
+      pan: track.pan,
+      mute: track.mute,
+      solo: track.solo,
+      armed: track.armed,
+      midiChannel: track.midiChannel,
+      ...(track.freezeMode ? { freezeMode: track.freezeMode } : {}),
+      events: regions.length ? flattenRegions(regions) : [],
+      regions: regions.map(cloneRegion)
+    };
+  }
+
+  /** Remove one track from the live engine and retire its audio graph.
+   * Everything kept for Undo is captured first, so nothing here is lossy. */
+  private detachTrackAt(index: number): StudioProjectTrackData | null {
+    const track = this.tracks[index];
+    if (!track) return null;
+    const snapshot = this.trackSnapshot(track);
+    if (this.drumPreview?.track.id === track.id || this.sharedDrumPreview?.id === track.id) this.stopDrumPreview();
+    this.finiteScoreTracks.delete(track.id);
+    this.finiteDrumCursors.delete(track.id);
+    this.liveDrums.delete(track.id);
+    this.playbackOpenNotes.delete(track.id);
+    this.playbackSustainDown.delete(track.id);
+    for (const [midi, owners] of this.liveHeldTracksByMidi) {
+      owners.delete(track.id);
+      if (!owners.size) this.liveHeldTracksByMidi.delete(midi);
+    }
+    this.tracks.splice(index, 1);
+    this.regions.dropTrack(track.id);
+    track.dispose();
+    if (this.focusedTrackId === track.id) {
+      this.focusedTrackId = this.tracks[Math.min(index, this.tracks.length - 1)].id;
+    }
+    this.recomputeAudibility();
+    return snapshot;
+  }
+
+  /** Rebuild a removed track from its own snapshot at its original position. */
+  private restoreTrack(data: StudioProjectTrackData, index: number): SY1TrackEngine {
+    const track = new SY1TrackEngine({
+      id: data.id,
+      name: data.name,
+      machineId: data.machineId || "sy1",
+      presetId: data.presetId,
+      volume: data.volume,
+      pan: data.pan,
+      midiChannel: data.midiChannel
+    });
+    track.loadPatchSnapshot({ ...data.patch }, data.presetId, data.presetName, data.machineId || "sy1");
+    track.mute = data.mute;
+    track.solo = data.solo;
+    track.armed = data.armed;
+    track.freezeMode = data.freezeMode;
+    if (data.regions) track.setRegions(data.regions, data.events);
+    else track.setEvents(data.events);
+    track.syncTempo(this.bpm);
+    track.onChange(() => this.notify());
+    this.tracks.splice(Math.max(0, Math.min(index, this.tracks.length)), 0, track);
+    const ctx = getAudioCtxIfAny();
+    if (ctx && this.masterBus && this.masterBus.ctx === ctx) {
+      void track.attachAudio(ctx, this.masterBus.sum);
+    }
+    this.recomputeAudibility();
+    return track;
+  }
+
+  canUndoEdit(): boolean {
+    return this.regions.canUndo() || this.structuralHistory.length > 0;
+  }
+
+  canRedoEdit(): boolean {
+    return this.regions.canRedo() || this.structuralFuture.length > 0;
+  }
+
+  /** How many track creations and deletions the Undo history still holds. */
+  getTrackHistorySize(): number {
+    return this.structuralHistory.length + this.structuralFuture.length;
+  }
+
+  /** Memory the Undo history retains right now: track structure plus MIDI. */
+  getUndoRetainedBytes(): number {
+    const structure = [...this.structuralHistory, ...this.structuralFuture]
+      .reduce((n, entry) => n + entry.bytes, 0);
+    return this.regions.retainedMemoryBytes() + structure;
+  }
+
+  /** Undo the newest edit, whether it changed a track or its MIDI. */
+  undoEdit(): boolean {
+    if (this.recording || this.preparingRecord) throw Error("Stop recording before undo.");
+    const structural = this.structuralHistory.at(-1);
+    if (structural && (!this.regions.canUndo() || structural.seq > this.regions.lastSeq())) {
+      this.structuralHistory.pop();
+      if (structural.op === "remove") {
+        this.restoreTrack(structural.track, structural.index);
+        if (this.tracks.some(t => t.id === structural.focused)) this.focusedTrackId = structural.focused;
+      } else {
+        this.detachTrackAt(this.tracks.findIndex(t => t.id === structural.track.id));
+      }
+      this.structuralFuture.push(structural);
+      this.notify();
+      this.notifyKeys();
+      return true;
+    }
+    if (!this.regions.canUndo()) return false;
+    this.regions.undo();
+    return true;
+  }
+
+  /** Redo the edit that Undo just took back. */
+  redoEdit(): boolean {
+    if (this.recording || this.preparingRecord) throw Error("Stop recording before redo.");
+    const structural = this.structuralFuture.at(-1);
+    if (structural && (!this.regions.canRedo() || structural.seq > this.regions.lastRedoSeq())) {
+      this.structuralFuture.pop();
+      if (structural.op === "remove") {
+        this.detachTrackAt(this.tracks.findIndex(t => t.id === structural.track.id));
+      } else {
+        this.restoreTrack(structural.track, structural.index);
+        if (this.tracks.some(t => t.id === structural.focused)) this.focusedTrackId = structural.focused;
+      }
+      this.structuralHistory.push(structural);
+      this.notify();
+      this.notifyKeys();
+      return true;
+    }
+    if (!this.regions.canRedo()) return false;
+    this.regions.redo();
+    return true;
   }
 
   private recomputeAudibility(): void {

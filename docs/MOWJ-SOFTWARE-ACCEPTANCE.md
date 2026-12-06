@@ -18,7 +18,7 @@ checkpoint `be0b071` and the public release `a4c064e`.
 | `studio` | `studio-integration-check.yml` | the browser gates (Chrome, `vite preview`) |
 | `golden` | `golden-pcm.yml` | the worklet and drum fixtures against the pinned checkpoint |
 | `deadline` | `native-deadline-qualification.yml` | the callback budget matrix, ten seconds at 64-frame blocks and a sustained minute at 128-frame blocks; a strict miss fails the workflow, and the 32-frame run is measured and recorded without gating |
-| `preview` | `software-acceptance.yml` (job) | publishes the exact candidate to the independent preview site: its checksums are verified first, and the URL is attached as `mowj-preview-published` |
+| `preview` | `software-acceptance.yml` (job) | publishes the exact candidate to the independent preview site once its checksums are verified, and attaches the URL as `mowj-preview-published`; without the `PREVIEW_TOKEN` secret it records that it did not publish |
 | `package` | `software-acceptance.yml` (job) | collects the successful macOS, iPad and VST3 runs for this commit, checks every stamp, and packages them with `SHA256SUMS` as `MOWJ-Physical-Acceptance` |
 
 AI Studio is a source backup destination only. Its workflow is
@@ -160,10 +160,12 @@ The native suite in `acceptance` covers the real C++ engines:
 ## Sustained native deadline
 
 `native-deadline-qualification.yml` runs the matrix, the fixed-arithmetic
-control, the Studio probe for ten seconds and the same probe for one sustained
-minute at 48 kHz with 32-frame blocks, on a pinned core, with
-`--require-deadlines`. `product_sustain_stress` adds held six-note chords and
-full cutoff/resonance sweeps with `0/4096` CPU and wall misses at both rates.
+control, the Studio probe recording 32-frame blocks for ten seconds and the same
+probe for one sustained minute at 48 kHz with 128-frame blocks, on a pinned
+core. The strict gate is 64-frame blocks with `--require-deadlines`; the
+32-frame and 128-frame runs are measured and recorded, and only 64 frames can
+fail the workflow. `product_sustain_stress` adds held six-note chords and full
+cutoff/resonance sweeps with `0/4096` CPU and wall misses at both rates.
 
 ## VST3 on Intel and ARM Linux
 
@@ -184,10 +186,11 @@ downloaded from the run's page under Artifacts.
 
 ## What this does not establish
 
-- The independent preview site needs one external step, and it is the only one:
-  create its repository, add a `PREVIEW_TOKEN` secret with contents write on it
-  and a `PREVIEW_REPOSITORY` variable, and set its Pages source to GitHub
-  Actions. Until then the `preview` job records that it did not publish, and
+- The independent preview site needs two external settings, and only those:
+  add a `PREVIEW_TOKEN` secret with contents write on its repository (the
+  `PREVIEW_REPOSITORY` variable is optional and defaults to its name), and set
+  its Pages source to "Deploy from a branch", branch `main`, folder `/`.
+  Until then the `preview` job records that it did not publish, and
   the production Pages tree, its service worker and the stable `ipad/` release
   are never touched.
 - No physical-device acceptance: the protocol in

@@ -7,7 +7,36 @@ import {trackEditorNotes,editTrackRegions} from "./track-midi-editor";
 import { STUDIO_TICKS_PER_BAR, type StudioNoteSpan, type StudioMidiEvent } from "./types";
 
 type Tracks = Map<string, MidiRegion[]>;
-type History = { before: Tracks; after: Tracks; beforeSelection: string[]; afterSelection: string[] };
+type History = {
+  seq: number;
+  before: Tracks;
+  after: Tracks;
+  beforeSelection: string[];
+  afterSelection: string[];
+  bytes: number;
+};
+
+/** One ordering counter for every undoable Studio edit, so track and region
+ * history can share one Undo/Redo order without merging their storage. */
+let historySequence = 0;
+export function nextHistorySeq(): number {
+  return ++historySequence;
+}
+
+/** Bound Undo by the memory it actually retains, not only by entry count. */
+export const REGION_HISTORY_ENTRY_LIMIT = 50;
+export const REGION_HISTORY_MEMORY_BUDGET = 8 * 1024 * 1024;
+const REGION_RETAINED_BYTES = 96;
+const EVENT_RETAINED_BYTES = 40;
+
+function retainedBytes(tracks: Tracks): number {
+  let total = 0;
+  for (const regions of tracks.values()) {
+    total += regions.length * REGION_RETAINED_BYTES;
+    for (const region of regions) total += region.events.length * EVENT_RETAINED_BYTES;
+  }
+  return total;
+}
 
 interface TimelineHost {
   tracks(): SY1TrackEngine[];
@@ -116,13 +145,45 @@ export class RegionEditor {
     if (!before.size) return;
     const after = new Map([...before.keys()].map(id => [id, this.regions(id)]));
     const selection = this.selection();
-    this.remember({ before, after, beforeSelection: selection, afterSelection: selection });
+    this.remember({ seq: nextHistorySeq(), before, after, beforeSelection: selection, afterSelection: selection,
+      bytes: retainedBytes(before) + retainedBytes(after) });
   }
 
   private remember(entry: History): void {
     this.history.push(entry);
-    if (this.history.length > 50) this.history.shift();
     this.future = [];
+    this.trim();
+  }
+
+  /** Drop the oldest history that no longer fits the retained-memory budget. */
+  private trim(): void {
+    while (this.history.length > REGION_HISTORY_ENTRY_LIMIT) this.history.shift();
+    while (this.future.length > REGION_HISTORY_ENTRY_LIMIT) this.future.shift();
+    const total = () => this.history.reduce((n, entry) => n + entry.bytes, 0) +
+      this.future.reduce((n, entry) => n + entry.bytes, 0);
+    while ((this.history.length > 1 || this.future.length) && total() > REGION_HISTORY_MEMORY_BUDGET) {
+      if (this.history.length > 1) this.history.shift();
+      else this.future.shift();
+    }
+  }
+
+  /** Forget every history, clipboard and selection reference to a removed track. */
+  dropTrack(trackId: string): void {
+    for (const entries of [this.history, this.future]) {
+      for (const entry of entries) {
+        entry.before.delete(trackId);
+        entry.after.delete(trackId);
+      }
+    }
+    this.history = this.history.filter(entry => entry.before.size || entry.after.size);
+    this.future = this.future.filter(entry => entry.before.size || entry.after.size);
+    this.clipboard = this.clipboard.filter(region => region.trackId !== trackId);
+  }
+
+  lastSeq(): number { return this.history.at(-1)?.seq ?? 0; }
+  lastRedoSeq(): number { return this.future.at(-1)?.seq ?? 0; }
+  retainedMemoryBytes(): number {
+    return [...this.history, ...this.future].reduce((n, entry) => n + entry.bytes, 0);
   }
 
   private assertEditable() {
@@ -148,7 +209,8 @@ export class RegionEditor {
     const before = new Map([...after.keys()].map(id => [id, this.regions(id)]));
     const beforeSelection = this.selection();
     this.apply(after, afterSelection);
-    this.remember({ before, after, beforeSelection, afterSelection });
+    this.remember({ seq: nextHistorySeq(), before, after, beforeSelection, afterSelection,
+      bytes: retainedBytes(before) + retainedBytes(after) });
   }
 
   /** Commit a fully validated native take in one undoable transaction. */
@@ -160,6 +222,7 @@ export class RegionEditor {
     this.apply(entry.before, entry.beforeSelection);
     this.history.pop();
     this.future.push(entry);
+    this.trim();
   }
 
   redo(): void {
@@ -168,6 +231,7 @@ export class RegionEditor {
     this.apply(entry.after, entry.afterSelection);
     this.future.pop();
     this.history.push(entry);
+    this.trim();
   }
 
   canUndo() { return this.history.length > 0; }

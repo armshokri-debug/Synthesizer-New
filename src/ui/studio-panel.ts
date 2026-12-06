@@ -172,6 +172,8 @@ let instPageFilter = "all";
 let exportMenuOpen = false;
 let studioMenuKind: "settings" | "project" = "project";
 let pendingClearTrackId: string | null = null;
+let trackMenuTrackId: string | null = null;
+let pendingDeleteTrackId: string | null = null;
 let pendingDeleteProject: { id: string; name: string } | null = null;
 let pendingProjectNameModal: {
   kind: "new" | "rename-current" | "rename-saved" | "duplicate-current" | "duplicate-saved";
@@ -697,6 +699,7 @@ export function renderStudioHtml(): string {
             <select class="st-select st-machine-sel" data-st-select="machine" data-track-id="${escapeHtml(t.id)}" aria-label="${escapeHtml(t.name)} instrument" title="Change instrument">
               ${machineOptionsHtml(t.machineId)}
             </select>
+            <button type="button" class="st-btn st-mini-btn st-track-menu-btn${trackMenuTrackId === t.id ? " is-active" : ""}" data-st-action="track-menu" data-track-id="${escapeHtml(t.id)}" aria-haspopup="menu" aria-expanded="${trackMenuTrackId === t.id}" aria-label="${escapeHtml(t.name)} options" title="Track options">${stIcon("more")}</button>
 
           </div>
           <div class="st-track-mid">
@@ -708,6 +711,13 @@ export function renderStudioHtml(): string {
             <input type="range" class="st-range st-track-vol" min="0" max="1" step="0.01" value="${t.volume.toFixed(2)}" data-st-range="volume" data-track-id="${escapeHtml(t.id)}" aria-label="${escapeHtml(mDef.name)} volume" title="Volume" />
           </div>
         </div>
+        ${trackMenuTrackId === t.id ? `<div class="st-track-menu" role="menu" aria-label="${escapeHtml(t.name)} options">
+          <div class="st-menu-title">${escapeHtml(t.name)}</div>
+          <button type="button" class="st-menu-item" role="menuitem" data-st-action="open-track-instrument" data-track-id="${escapeHtml(t.id)}">Edit Sound</button>
+          <button type="button" class="st-menu-item" role="menuitem" data-st-action="clear-track" data-track-id="${escapeHtml(t.id)}"${studioEngine.regions.regions(t.id).length === 0 ? " disabled" : ""}>Clear MIDI…</button>
+          <div class="st-menu-sep"></div>
+          <button type="button" class="st-menu-item st-menu-destructive" role="menuitem" data-st-action="delete-track" data-track-id="${escapeHtml(t.id)}"${tr.recording || tracks.length <= 1 ? " disabled" : ""} title="${tracks.length <= 1 ? "Keep at least one track" : tr.recording ? "Stop recording before deleting a track" : "Delete this track and its regions"}">Delete Track…</button>
+        </div>` : ""}
         <div class="st-lane" data-st-lane="1" data-track-id="${escapeHtml(t.id)}" style="${laneZoomStyle}" title="Click to select track & seek · Double-click to open Piano Roll">
           <div class="st-lane-grid">${renderLaneGrid(tr.bars, arrZoom)}</div>
           <div class="st-lane-notes">${renderRegions(t, tr.totalTicks, color, isFocused)}</div>
@@ -723,8 +733,8 @@ export function renderStudioHtml(): string {
     else if(activeDockTab==="mixer")dockContent=renderMixerHtml(tracks, focused, getMasterVolume(), studioEngine.getMasterTrimDb(), trackColor);
   }
 
-  const canUndo = studioEngine.regions.canUndo() && !tr.recording;
-  const canRedo = studioEngine.regions.canRedo() && !tr.recording;
+  const canUndo = studioEngine.canUndoEdit() && !tr.recording;
+  const canRedo = studioEngine.canRedoEdit() && !tr.recording;
   const recSettings = studioEngine.getRecordingSettings();
   const recMode = studioEngine.getRecordingMode();
   const countInBeat = studioEngine.getCountInBeat();
@@ -748,9 +758,30 @@ export function renderStudioHtml(): string {
 
   const pendingClearTrack = pendingClearTrackId ? studioEngine.getTrack(pendingClearTrackId) : null;
   if (pendingClearTrackId && !pendingClearTrack) pendingClearTrackId = null;
+  const pendingDeleteTrack = pendingDeleteTrackId ? studioEngine.getTrack(pendingDeleteTrackId) : null;
+  if (pendingDeleteTrackId && !pendingDeleteTrack) pendingDeleteTrackId = null;
 
   let activeDialogHtml = "";
-  if (pendingClearTrack) {
+  if (pendingDeleteTrack) {
+    const deleteMachine = getStudioMachineDef(pendingDeleteTrack.machineId);
+    const deleteRegions = studioEngine.regions.regions(pendingDeleteTrack.id).length;
+    const deleteNotes = pendingDeleteTrack.getNoteCount();
+    const regionLabel = deleteRegions === 1 ? "1 MIDI region" : `${deleteRegions} MIDI regions`;
+    const noteUnit = pendingDeleteTrack.isDrumTrack()
+      ? deleteNotes === 1 ? "hit" : "hits"
+      : deleteNotes === 1 ? "note" : "notes";
+    activeDialogHtml = `<div class="st-dialog-backdrop">
+      <div class="st-dialog-scrim" data-st-action="cancel-delete-track" aria-hidden="true"></div>
+      <div class="st-dialog" id="st-delete-track-dialog" role="alertdialog" aria-modal="true" aria-labelledby="st-delete-track-title" aria-describedby="st-delete-track-desc">
+        <h2 class="st-dialog-title" id="st-delete-track-title">Delete ${escapeHtml(pendingDeleteTrack.name)}?</h2>
+        <p class="st-dialog-desc" id="st-delete-track-desc">Removes ${regionLabel} (${deleteNotes} ${noteUnit}) from ${escapeHtml(deleteMachine.name)}, with its instrument settings and its mixer state. Undo restores the whole track.</p>
+        <div class="st-dialog-actions">
+          <button type="button" class="st-btn" id="st-delete-track-cancel-btn" data-st-action="cancel-delete-track">Cancel</button>
+          <button type="button" class="st-btn is-danger" id="st-delete-track-confirm-btn" data-st-action="confirm-delete-track" data-track-id="${escapeHtml(pendingDeleteTrack.id)}">Delete Track</button>
+        </div>
+      </div>
+    </div>`;
+  } else if (pendingClearTrack) {
     const clearMachine = getStudioMachineDef(pendingClearTrack.machineId);
     const clearRegions = studioEngine.regions.regions(pendingClearTrack.id).length;
     const clearNotes = pendingClearTrack.getNoteCount();
@@ -1379,6 +1410,13 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     Boolean(pendingClearTrackId || pendingUnsavedAction || pendingDeleteProject || pendingProjectNameModal);
 
   const dismissActiveModal = () => {
+    if (pendingDeleteTrackId) {
+      const restoreId = pendingDeleteTrackId;
+      pendingDeleteTrackId = null;
+      renderStudioPanel();
+      container.querySelector<HTMLElement>(`button[data-st-action="track-menu"][data-track-id="${restoreId}"]`)?.focus();
+      return;
+    }
     if (pendingClearTrackId) {
       const restoreId = pendingClearTrackId;
       pendingClearTrackId = null;
@@ -1699,6 +1737,16 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     }
   });
 
+  // Close the contextual track menu on outside click
+  document.addEventListener("click", (e) => {
+    if (!trackMenuTrackId) return;
+    const t = e.target as HTMLElement | null;
+    if (!t || (!t.closest(".st-track-menu") && !t.closest('button[data-st-action="track-menu"]'))) {
+      trackMenuTrackId = null;
+      renderStudioPanel();
+    }
+  });
+
   // ---- Click actions ----
   eventRoot.addEventListener("click", (e) => {
     if(!projectTarget(e.target))return;
@@ -1830,10 +1878,64 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         case "add-track":
           studioEngine.addTrack();
           break;
+        case "track-menu": {
+          if (!trackId) break;
+          exportMenuOpen = false;
+          trackMenuTrackId = trackMenuTrackId === trackId ? null : trackId;
+          renderStudioPanel();
+          break;
+        }
+        case "delete-track": {
+          if (!trackId) break;
+          trackMenuTrackId = null;
+          exportMenuOpen = false;
+          if (studioEngine.getTransportSnapshot().recording) {
+            setStatus("Stop recording before deleting a track.", "error");
+            renderStudioPanel();
+            break;
+          }
+          if (!studioEngine.getTrack(trackId)) break;
+          if (studioEngine.getTracks().length <= 1) {
+            setStatus("Keep at least one track.", "error");
+            renderStudioPanel();
+            break;
+          }
+          pendingDeleteTrackId = trackId;
+          renderStudioPanel();
+          container.querySelector<HTMLElement>("#st-delete-track-cancel-btn")?.focus();
+          break;
+        }
+        case "cancel-delete-track": {
+          const restoreId = pendingDeleteTrackId;
+          pendingDeleteTrackId = null;
+          renderStudioPanel();
+          if (restoreId) {
+            container.querySelector<HTMLElement>(`button[data-st-action="track-menu"][data-track-id="${restoreId}"]`)?.focus();
+          }
+          break;
+        }
+        case "confirm-delete-track": {
+          const targetId = trackId || pendingDeleteTrackId || "";
+          pendingDeleteTrackId = null;
+          if (targetId) {
+            const name = studioEngine.getTrack(targetId)?.name || "track";
+            try {
+              studioEngine.removeTrack(targetId);
+              setStatus(`Deleted ${name} — Undo restores it.`, "info");
+            } catch (error) {
+              setStatus(error instanceof Error ? error.message : String(error), "error");
+            }
+          }
+          renderStudioPanel();
+          const undoBtn = container.querySelector<HTMLButtonElement>("#st-undo-btn");
+          if (undoBtn && !undoBtn.disabled) undoBtn.focus();
+          break;
+        }
         case "focus-track":
           if (trackId) focusTrackSelection(trackId);
           break;
         case "open-track-instrument":
+          trackMenuTrackId = null;
           if (trackId) focusTrackSelection(trackId);
           openInstrumentPage();
           break;
@@ -1874,6 +1976,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         }
         case "clear-track": {
           if (!trackId) break;
+          trackMenuTrackId = null;
           if (studioEngine.getTransportSnapshot().recording) {
             setStatus("Stop recording before editing regions.", "error");
             renderStudioPanel();
@@ -1917,18 +2020,18 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           break;
         }
         case "undo":
-          if (!studioEngine.regions.canUndo()) break;
+          if (!studioEngine.canUndoEdit()) break;
           try {
-            studioEngine.regions.undo();
+            studioEngine.undoEdit();
           } catch (error) {
             setStatus(error instanceof Error ? error.message : String(error), "error");
           }
           renderStudioPanel();
           break;
         case "redo":
-          if (!studioEngine.regions.canRedo()) break;
+          if (!studioEngine.canRedoEdit()) break;
           try {
-            studioEngine.regions.redo();
+            studioEngine.redoEdit();
           } catch (error) {
             setStatus(error instanceof Error ? error.message : String(error), "error");
           }
@@ -3257,7 +3360,9 @@ export function hideStudioPanel(): void {
   instrumentFocusMode = false;
   preInstFocusState = null;
   exportMenuOpen = false;
+  trackMenuTrackId = null;
   pendingClearTrackId = null;
+  pendingDeleteTrackId = null;
   pendingDeleteProject = null;
   pendingProjectNameModal = null;
   pendingUnsavedAction = null;

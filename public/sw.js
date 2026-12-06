@@ -3,12 +3,12 @@
    version and file list. In dev the list is empty and everything is network-first. */
 const VERSION = "__SW_VERSION__";
 const FILES = __SW_FILES__;
-// Each deployment path gets its own cache prefix, so a preview's activation
-// can never delete the stable release's cache, and vice versa.
+// Each site keeps its own cache prefix, so no deployment's activation can
+// delete another's cache. The stable /ipad/ release keeps its original prefix;
+// every other deployment uses the prefix its build was stamped with (the
+// independent preview site builds with `mowj-preview-`).
 const scopePath = new URL(self.registration.scope).pathname;
-const PREFIX = scopePath.includes("/ipad-experimental/") ? "mowj-preview-"
-  : scopePath.endsWith("/ipad/") ? "mowj-ipad-"
-  : "sy1-";
+const PREFIX = scopePath.endsWith("/ipad/") ? "mowj-ipad-" : "__SW_SCOPE__";
 const CACHE = PREFIX + VERSION;
 const scope = self.registration.scope;
 
