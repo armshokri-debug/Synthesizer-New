@@ -208,7 +208,15 @@ function initApp(): void {
   renderPanel();
   renderKeyboard();
 
-  installAudioUnlock(prepareAudio);
+  installAudioUnlock(event => {
+    // The global gesture capture fires before the Studio click handler.
+    // Avoid constructing the standalone synth/FX graph (and loading its HQ
+    // worklet) on a gesture belonging to the shared Studio transport.
+    const openingStudio = event.target instanceof Element &&
+      !!event.target.closest('[data-action="studio-open"]');
+    if (!plugin && studioEngine.prepareSharedAudioGesture(openingStudio)) return;
+    prepareAudio();
+  });
 
   initKnobInteractions();
   initKeyboardInteractions();

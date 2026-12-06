@@ -19,10 +19,24 @@ try {
       page.on('pageerror',e=>errors.push(e.message));
       page.on('requestfailed',r=>console.log('REQUEST FAILED',r.url(),r.failure()));
       await page.addInitScript(()=>{
-        window.auditContexts=[];window.auditFaults=[];window.auditTaps=[];
+        window.auditContexts=[];window.auditFaults=[];window.auditTaps=[];window.auditWorklets=[];
         const Original=window.AudioContext||window.webkitAudioContext;
         if(Original){
-          const observed=new Proxy(Original,{construct(t,a,n){const c=Reflect.construct(t,a,n);auditContexts.push(c);return c;}});
+          const observed=new Proxy(Original,{construct(t,a,n){
+            const c=Reflect.construct(t,a,n);auditContexts.push(c);
+            const worklet=c.audioWorklet;
+            if(worklet){
+              const add=worklet.addModule;
+              Object.defineProperty(worklet,'addModule',{configurable:true,value:function(url,...options){
+                const record={url:new URL(String(url),location.href).href,start:performance.now(),end:null,ok:null};
+                auditWorklets.push(record);
+                return Reflect.apply(add,this,[url,...options]).then(value=>{
+                  record.end=performance.now();record.ok=true;return value;
+                },error=>{record.end=performance.now();record.ok=false;throw error;});
+              }});
+            }
+            return c;
+          }});
           if(window.AudioContext)window.AudioContext=observed;else window.webkitAudioContext=observed;
         }
         window.addEventListener('sy1-studio-take-error',e=>auditFaults.push(String(e.detail)));
@@ -48,7 +62,7 @@ try {
       });
       const dwellMs=Number(process.env.MOWJ_STUDIO_DWELL_MS??0);
       if (dwellMs>0) await new Promise(resolve=>setTimeout(resolve,dwellMs));
-      const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {observedAt:performance.now(),playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,status:document.querySelector('#st-status')?.textContent};});
+      const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {observedAt:performance.now(),playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,worklets:auditWorklets.map(w=>({...w})),status:document.querySelector('#st-status')?.textContent};});
       const samples=[];
       for(let i=0;i<3;i++){
         await page.locator('#st-play-btn:visible').first().tap({timeout:5000});
@@ -57,6 +71,12 @@ try {
         const tap=s.taps.at(-1);
         assert.ok(tap?.trusted);
         samples.push({...s,tapToObservedPlayingAndPcmMs:s.observedAt-tap.time});assert.deepEqual(s.faults,[]);assert.equal(s.contexts.length,1);assert.ok(s.start.firstPcmMs>=0);
+        const registrations=s.worklets.filter(w=>new URL(w.url).pathname.endsWith('/shared-studio/studio-worklet.mjs'));
+        assert.equal(registrations.length,1,JSON.stringify(s.worklets));
+        assert.equal(registrations[0].ok,true,JSON.stringify(s.worklets));
+        // Opening/playing an arrangement without any audition must not load
+        // the independent HQ synth voice processor.
+        assert.ok(!s.worklets.some(w=>new URL(w.url).pathname.includes('sy1-processor')),JSON.stringify(s.worklets));
         if(i<2){await page.evaluate(()=>SY1_STUDIO.engine.stop());await page.waitForFunction(()=>!SY1_STUDIO.engine.isPlaying());}
       }
       if (process.env.MOWJ_CHECK_OVERLAPPING_RESTART === "1") {

@@ -207,11 +207,11 @@ export function unlockAudio(): void {
 }
 
 /** Resume audio on any gesture anywhere on the page (and again after the OS suspends/interrupts it). */
-export function installAudioUnlock(onGesture: () => void): void {
-  const handler = () => {
+export function installAudioUnlock(onGesture: (event: Event) => void): void {
+  const handler = (event: Event) => {
     const ctx = getAudioCtxIfAny();
     if (ctx && ctx.state === "running" && unlockedOnce) return;
-    onGesture();
+    onGesture(event);
   };
   ["pointerdown", "touchstart", "touchend", "mousedown", "click", "keydown"].forEach((type) => {
     window.addEventListener(type, handler, { capture: true, passive: true });

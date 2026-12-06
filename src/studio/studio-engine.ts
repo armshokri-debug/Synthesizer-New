@@ -854,6 +854,23 @@ export class SY1StudioEngine {
     return ctx;
   }
 
+  /**
+   * Gesture-only unlock for the shared Studio. Unlike the standalone synth
+   * and audition paths, this neither creates legacy FX buses nor loads their
+   * voice processors. The existing AudioContext is still unlocked normally.
+   */
+  prepareSharedAudioGesture(openingStudio = false): boolean {
+    if (!this.sharedTransportActive() || (!this.active && !openingStudio)) return false;
+    unlockAudio();
+    const context = getAudioCtxIfAny();
+    if (context && (context.state === "running" || context.state === "suspended")) {
+      // The capture-phase Studio-open gesture may precede setActive(true).
+      void prepareStudioWorklet(context, "./shared-studio/").catch(() => {});
+    }
+    if (this.active) this.scheduleSharedStandby();
+    return true;
+  }
+
   /** Synchronous kick for immediate audio unlock + bus attachment inside a user gesture. */
   prepareAudioSync(onlyTrack?:SY1TrackEngine): AudioContext | null {
     if(this.nativeSession)return null;
