@@ -100,7 +100,11 @@ async function takeWarmWorker(base){
   }catch{/* cold path retries with a new Worker and the same qualified module */}
   return null;
 }
-/** Prepare the renderer without creating an AudioContext or starting playback. */
+/**
+ * Prepare the renderer without creating an AudioContext or starting playback.
+ * @param {string} [base]
+ * @param {{sharedPreparation?: boolean, prewarmWorker?: boolean, signal?: AbortSignal}} [options]
+ */
 export async function prepareStudioModules(base='./shared-studio/', {sharedPreparation=false,prewarmWorker=false,signal}={}) {
   base=sharedStudioBase(base);
   const work=[loadModule(base)];
