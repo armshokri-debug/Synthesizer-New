@@ -3,6 +3,10 @@ import { createStudioWasm } from './studio-wasm.mjs';
 import { FREEZE_PAGE_SLOTS, FREEZE_BANK_SLOTS } from './studio-freeze-plan.mjs';
 
 const queueSize = 1024;
+// The DSP delay can be as long as 1.5 seconds. Require a longer continuous
+// quiet interval before suspending a retained renderer, not one quiet block.
+// Match the existing first-PCM amplitude threshold (-100 dBFS).
+const parkQuietSeconds=2,parkQuietAmplitude=1e-5;
 const midiStatus = new Set([128, 144, 176, 224]);
 const midiByte = value => Number.isInteger(value) && value >= 0 && value <= 127;
 
@@ -29,6 +33,10 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.head = this.tail = 0;
     this.renderedEnd = null;
     this.parked=options.parked===true;
+    this.parkDraining=false;this.parkTailFrames=0;this.parkQuietFrames=0;this.parkTailPeak=0;
+    // Keep stopped-tail protection and measurements separate from the
+    // playback window, so residual PCM cannot pollute the next start gate.
+    this.parkMonitor=this.monitor?new StudioOutputMonitor(sampleRate):null;
     this.firstPcmId=null;
     this.retiredSamples=null;
     this.transportQueue = new Array(64);
@@ -112,7 +120,9 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         frame:this.renderedEnd??currentFrame,beat:this.engine.beatAt(),
         cycle:this.engine.cycleAt(),playing:this.engine.playing()});
     } else if (message?.type === 'diagnostics') {
-      if (this.monitor) this.port.postMessage({...this.monitor.snapshot(),sharedPageCommits:this.sharedPageCommits});
+      if (this.monitor) this.port.postMessage({...this.monitor.snapshot(),sharedPageCommits:this.sharedPageCommits,
+        parkDraining:this.parkDraining,parkTailFrames:this.parkTailFrames,
+        parkQuietFrames:this.parkQuietFrames,parkTailPeak:this.parkTailPeak});
     } else if (message?.type === 'freezePage') {
       if(message.pageEpoch===this.pageEpoch){
         if(this.pagePort)this.requestPageJob(message);
@@ -124,6 +134,12 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     } else if(message?.type==='park'){
       const accepted=!this.engine.playing()&&this.transportHead===this.transportTail&&this.retiredSamples===null;
       if(accepted){
+        if(!this.parked){
+          // Stop has already been applied by the render owner. Drain the
+          // retained native graph with its stopped clock, not a second arena
+          // or an artificial reverb reset. A repeated park is idempotent.
+          this.parkDraining=true;this.parkTailFrames=0;this.parkQuietFrames=0;this.parkTailPeak=0;
+        }
         this.parked=true;this.head=this.tail;this.mixerHead=this.mixerTail;
         this.panic=true;this.firstPcmId=null;this.monitor?.snapshot();
       }
@@ -322,18 +338,48 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     return true;
   }
 
+  renderParked(left,right) {
+    if(!this.parkDraining){
+      left.fill(0);right.fill(0);return true;
+    }
+    // Never dispatch queued MIDI or advance the song clock during a park
+    // drain. The native stopped renderer advances releases, delay, reverb,
+    // smoothing and internal histories at the real sample rate.
+    if(this.engine.playing())return false;
+    for(let start=0;start<left.length;){
+      const count=Math.min(256,left.length-start);
+      if(!this.engine.renderClocked(left,right,start,count,this.panic,this.parkMonitor))return false;
+      this.panic=false;
+      for(let i=start;i<start+count;i++){
+        const magnitude=Math.max(Math.abs(left[i]),Math.abs(right[i]));
+        if(!Number.isFinite(magnitude))return false;
+        this.parkTailPeak=Math.max(this.parkTailPeak,magnitude);
+        this.parkQuietFrames=magnitude<parkQuietAmplitude?this.parkQuietFrames+1:0;
+      }
+      this.parkTailFrames+=count;
+      start+=count;
+    }
+    // Audible tails are not hard-cut at a fixed duration. Only a quiet
+    // graph becomes DSP-idle. An early Play leaves this drain immediately.
+    if(this.parkQuietFrames>=Math.ceil(sampleRate*parkQuietSeconds))this.parkDraining=false;
+    return true;
+  }
+
   process(_inputs, outputs) {
     const out = outputs[0];
     if (!out || out.length !== 2) return true;
     const left = out[0], right = out[1];
     if (this.failed||this.disposed) { left.fill(0); right.fill(0); return false; }
-    // Prepared standby retains the one initialized graph without running
-    // synthesis or advancing the musical clock while the user edits.
+    // Initial standby and settled post-Stop standby are DSP-idle. A stopped
+    // graph with an audible release keeps rendering until its tail is quiet.
     if(this.parked&&this.transportHead===this.transportTail){
-      left.fill(0);right.fill(0);this.renderedEnd=currentFrame+left.length;return true;
+      if(!this.renderParked(left,right)){
+        this.error('Stopped Studio tail render failed');left.fill(0);right.fill(0);return false;
+      }
+      this.renderedEnd=currentFrame+left.length;return true;
     }
     if(this.parked&&this.monitor)this.monitor.previousEnd=null;
-    this.parked=false;
+    this.parked=false;this.parkDraining=false;
     const startTime = this.monitor?.clock();
     const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
     for (let start = 0; start < length;) {

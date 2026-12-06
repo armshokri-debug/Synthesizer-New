@@ -59,3 +59,46 @@ normal.beginAligned(100005,37,99999,36);
 assert.equal(normal.alignedLeft,null);
 assert.equal(normal.snapshot().aligned,undefined);
 console.log('PASS bounded opt-in PCM capture from exact renderer command frame');
+
+// Stopped-tail ownership: no timeline/MIDI dispatch, no synthesis after
+// the full quiet guard, and no early sleep during a delayed repeat.
+globalThis.currentFrame=200000;
+globalThis.sampleRate=48000;
+const draining=fixture();
+Object.assign(draining,{parked:false,parkDraining:false,retiredSamples:null,
+  mixerHead:0,mixerTail:0,panic:false,firstPcmId:null,disposed:false});
+let renders=0;
+draining.engine={playing:()=>false,beatAt:()=>3.25,cycleAt:()=>2,
+  renderClocked(l,r,start,n,panic){
+    assert.equal(panic,renders===0);
+    // A repeat arrives after 1.5 s of silence. No idle transition may
+    // suppress it. The next complete two-second quiet interval can park.
+    const audible=renders===562;
+    l.fill(audible?.02:0,start,start+n);r.fill(audible?-.02:0,start,start+n);
+    renders++;return true;
+  }
+};
+draining.receive({type:'park',id:101});
+assert.equal(draining.messages.at(-1).accepted,true);
+assert.equal(draining.parkDraining,true);
+for(let i=0;i<562;i++){
+  assert.equal(draining.process([],out),true);
+  assert.equal(draining.parkDraining,true);
+  globalThis.currentFrame+=128;
+}
+assert.equal(draining.process([],out),true);
+assert.equal(out[0][0][0],Math.fround(.02));
+assert.equal(draining.parkQuietFrames,0);
+globalThis.currentFrame+=128;
+for(let i=0;i<750;i++){
+  assert.equal(draining.process([],out),true);
+  globalThis.currentFrame+=128;
+}
+assert.equal(draining.parkDraining,false);
+const settledRenders=renders;
+assert.equal(draining.process([],out),true);
+assert.equal(renders,settledRenders);
+assert.ok(out[0].every(ch=>ch.every(v=>v===0)));
+assert.equal(draining.parkTailFrames,1313*128);
+assert.equal(draining.parkQuietFrames,96000);
+console.log('PASS stopped tail keeps delayed repeat, then parks without DSP after two seconds of silence');
