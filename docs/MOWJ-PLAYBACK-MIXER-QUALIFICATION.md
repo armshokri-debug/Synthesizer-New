@@ -12,3 +12,15 @@ Baseline (0c594bf, run 47639519380) and Worker prewarm (73868fc, run 47641648234
 These are single observations on separate CI runners, not paired benchmarks or physical iPad latency. No stable cold-start improvement is established. Keep full capacity qualification; do not lower its workload. The browser test now enables existing startup traces by default (explicit MOWJ_STARTUP_PROFILE=0 disables them). The mixer regression additionally captures an opt-in fixed 8192-frame stereo window from the acknowledged playback frame, correlates the startup mixer's command ID and applied frame, and reports peak, settled RMS, repeated-run maximum absolute/RMS differences and first divergent sample. The old peak gate remains intact; an additional aligned peak gate uses the same threshold. No DSP or mixer smoothing changes are made; the remaining issue requires evidence before changing the algorithm. No public deployment or Main change.
 
 Physical iPad and Mac/Ableton qualification remains outstanding.
+
+## Reproduced red gate (0413944, run 47645618479)
+
+A real mixer failure assertion was reproduced: peak ratio 0.94497, above the 0.90 gate. However the same aligned sample window has settled RMS 0.007062 versus 0.020669 (ratio 0.342), and every startup mixer command was acknowledged exactly 128 frames before transport. Unchanged live restarts already differ from frame zero; their maximum absolute errors (0.06799–0.09095) exceed the reference signal peak (0.05214). The live signal is not a repeatable gain reference. The native mixer has an intentional 12 ms exponential smoothing law, and the parked graph preserves DSP state; peak comparison during the attack does not isolate a gain change.
+
+The regression now separates two acceptance cases:
+- Actual live graph: keep reuse/receipt checks and the numeric 0.90 reduction limit on settled RMS versus all five live references. Log the original transient peak ratio, including any result above 0.90.
+- Actual retained graph, one live route and one frozen stem: use identical PCM on both starts, exact unchanged-repeat verification, retain both original 0.90 peak gates, and compare every stereo sample with the expected frame-anchored 12 ms gain ramp. The settled gain must match 0.31/0.83 within 0.01; max/rms ramp errors must be <=1e-5/1e-6 respectively.
+
+This changes the live test's measured statistic, not the numerical reduction threshold, and adds a strictly controlled peak/PCM test. It does not claim that all live DSP differences are benign or that the parked effect-tail lifecycle is solved. Do not clear oscillator/effect state, change the smoothing law, or rebuild the graph to make the test pass. The actual tests must pass before accepting the change.
+
+Worklet preloading (0413944) reduced the observed development WebKit first PCM to 541 ms, while production was 732 ms (previous 723/659). Registration still took 611 ms in production, and the concurrent capacity measurement took 410 ms in development. No stable cold-start improvement is established. The exact worklet/Worker scheduling contention and retained effect-tail lifecycle remain open.

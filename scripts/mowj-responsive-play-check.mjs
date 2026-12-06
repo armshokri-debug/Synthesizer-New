@@ -71,7 +71,7 @@ try{
  const evidence=await cdp.evaluate(`(async()=>{
    const e=SY1_STUDIO.engine,wait=async(fn,label)=>{for(let i=0;i<500;i++){if(faults.length)throw Error(label+JSON.stringify(faults));if(fn())return;await new Promise(r=>setTimeout(r,10));}throw Error('timeout '+label);};
    await e.stop();const p=e.exportProject(),first=p.tracks[0];
-   await e.loadProject({...p,bars:8,tracks:[{...first,regions:undefined,events:[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:1920,midi:60}]}]});
+   await e.loadProject({...p,bars:8,tracks:[{...first,volume:.83,regions:undefined,events:[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:1920,midi:60}]}]});
    e.setRecordingSettings({countIn:false,metronome:false});e.setLoopEnabled(false);e.seekToTick(0);
    const play=async(label)=>{
      const start=performance.now();
@@ -119,9 +119,16 @@ try{
      unchangedRepeats:warm.slice(1).map(r=>({mixerLeadFrames:r.mixerLeadFrames,...difference(warm[0],r)})),
      changedPCM:difference(warm[0],changed)};
    console.log('ALIGNED_MIXER_PCM '+JSON.stringify(mixerEvidence));
-   // Preserve the original 90% peak gate AND check the sample-aligned window.
-   if(!changed.warm||!changed.reused||changed.peak>=warm[0].peak*.9||changed.alignedPeak>=warm[0].alignedPeak*.9)
-     throw Error('mixer update '+JSON.stringify(mixerEvidence));
+   // A live oscillator/effect graph retains phase and state across Stop.
+   // Its peak is not a gain oracle: even unchanged repeats differ substantially.
+   // Keep the 90% reduction limit on the settled live RMS against EVERY
+   // reference repeat. The original peak limit is enforced below with the
+   // exact same frozen PCM and retained graph, including its initial ramp.
+   mixerEvidence.livePeakRatio=changed.alignedPeak/warm[0].alignedPeak;
+   mixerEvidence.liveRmsRatio=changed.settledRms/Math.min(...warm.map(r=>r.settledRms));
+   if(!changed.warm||!changed.reused||!warm.every(r=>r.settledRms>1e-5)||
+      changed.settledRms<=1e-5||mixerEvidence.liveRmsRatio>=.9)
+     throw Error('live mixer update '+JSON.stringify(mixerEvidence));
    t.setEvents([{type:'noteOn',tick:0,midi:67,velocity:.8},{type:'noteOff',tick:1920,midi:67}]);
    const score=await play('score edit');
    if(!score.warm||!score.reused||score.firstPcmMs>100)throw Error('score update '+JSON.stringify(score));
@@ -132,7 +139,56 @@ try{
    await wait(()=>e.isSharedStandbyReady(),'six-track prepared graph');
    const six=await play('six tracks');
    if(!six.warm||!six.reused||six.firstPcmMs>150)throw Error('six-track PCM '+JSON.stringify(six));
-   return {cold:compact(cold),warm:warm.map(compact),changed:compact(changed),score:compact(score),six:compact(six),faults,mixerEvidence};
+   // The app itself prepares a real frozen synth stem. Keep one silent live
+   // route so this exercises the ordinary mandatory capacity/graph path too.
+   // Reuse the same graph and frozen PCM, not a second render of the synth.
+   const fp=e.exportProject(),template=structuredClone(fp.tracks[0]);
+   const stem={...structuredClone(template),id:'mixer-stem',volume:.83,pan:0,
+     mute:false,solo:false,armed:false,midiChannel:0,freezeMode:'frozen',
+     regions:undefined,events:[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:1920,midi:60}]};
+   const silent={...structuredClone(template),id:'mixer-silent-live',volume:0,pan:0,
+     mute:false,solo:false,armed:true,midiChannel:0,freezeMode:'live',regions:undefined,events:[]};
+   await e.loadProject({...fp,bars:2,tracks:[silent,stem],focusedTrackId:silent.id});
+   e.setLoopEnabled(false);e.seekToTick(0);
+   await wait(()=>e.isSharedStandbyReady(),'frozen mixer prepared graph');
+   const originalGraph=e.sharedStandby.transport.graph;
+   if(originalGraph.report.frozen!==1||originalGraph.report.live!==1)
+     throw Error('incorrect mixer control workload '+JSON.stringify(originalGraph.report));
+   const fixed=await play('frozen mixer reference');
+   const fixedRepeat=await play('frozen mixer unchanged repeat');
+   const unchanged=difference(fixed,fixedRepeat);
+   if(!fixed.reused||!fixedRepeat.reused||e.sharedStandby.transport.graph!==originalGraph||
+      fixed.alignedPeak<=1e-5||unchanged.maxAbs>1e-6)
+     throw Error('frozen PCM control not deterministic '+JSON.stringify({fixed:compact(fixed),repeat:compact(fixedRepeat),unchanged}));
+   e.setTrackVolume(stem.id,.31);
+   const fixedChanged=await play('frozen mixer changed');
+   if(!fixedChanged.warm||!fixedChanged.reused||e.sharedStandby.transport.graph!==originalGraph)
+     throw Error('mixer replaced deterministic control graph');
+   // Same pre-fader samples: compare the full stereo output to the actual
+   // frame-anchored 12 ms exponential coefficient ramp, not unrelated peaks.
+   const rate=fixed.pcm.rate,target=.31/.83,lead=fixedChanged.mixerLeadFrames;
+   if(fixedChanged.pcm.rate!==rate||lead<0)throw Error('invalid frozen mixer timing');
+   let maxRampError=0,rampErrorPower=0,samples=0,settledReferencePower=0,settledChangedPower=0;
+   for(const channel of ['left','right']){
+     const a=fixed.pcm[channel],b=fixedChanged.pcm[channel];
+     for(let i=0;i<a.length;i++){
+       const expected=a[i]*(target+(1-target)*Math.exp(-(lead+i+1)/(rate*.012)));
+       const delta=b[i]-expected;
+       maxRampError=Math.max(maxRampError,Math.abs(delta));rampErrorPower+=delta*delta;samples++;
+       if(i>=Math.ceil(rate*.060)){settledReferencePower+=a[i]*a[i];settledChangedPower+=b[i]*b[i];}
+     }
+   }
+   const fixedEvidence={reference:compact(fixed),repeat:compact(fixedRepeat),changed:compact(fixedChanged),
+     unchanged,maxRampError,rmsRampError:Math.sqrt(rampErrorPower/samples),
+     expectedSettledGain:target,settledGain:Math.sqrt(settledChangedPower/settledReferencePower),
+     peakRatio:fixedChanged.alignedPeak/fixed.alignedPeak,polledPeakRatio:fixedChanged.peak/fixed.peak};
+   // Retain the previous numeric peak gate, with a much stronger causal PCM
+   // criterion and exact repeat control. No relaxed gain target or DSP edit.
+   if(!Number.isFinite(fixedEvidence.settledGain)||fixedEvidence.peakRatio>=.9||
+      fixedEvidence.polledPeakRatio>=.9||Math.abs(fixedEvidence.settledGain-target)>.01||
+      maxRampError>1e-5||fixedEvidence.rmsRampError>1e-6)
+     throw Error('deterministic mixer PCM '+JSON.stringify(fixedEvidence));
+   return {cold:compact(cold),warm:warm.map(compact),changed:compact(changed),score:compact(score),six:compact(six),faults,mixerEvidence,fixedEvidence};
  })()`);
  console.log('PASS immediate repeat Play first actual PCM, retained graph and compatible edits',JSON.stringify(evidence));
 }finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
