@@ -37,9 +37,19 @@ function loadWorklet(context,url){
   let modules=workletModules.get(context);
   if(!modules){modules=new Map();workletModules.set(context,modules);}
   if(!modules.has(url)){
-    modules.set(url,context.audioWorklet.addModule(url).catch(error=>{modules.delete(url);throw error;}));
+    // Start immediately and share the same in-flight registration. A failed
+    // request is not a permanent cache entry.
+    const pending=Promise.resolve().then(()=>context.audioWorklet.addModule(url))
+      .catch(error=>{if(modules.get(url)===pending)modules.delete(url);throw error;});
+    modules.set(url,pending);
   }
   return modules.get(url);
+}
+/** Register the processor on an existing context; never construct or resume one. */
+export async function prepareStudioWorklet(context,base='./shared-studio/'){
+  if(!context||context.state==='closed'||!context.audioWorklet)
+    throw Error('AudioContext unavailable for Studio worklet registration');
+  await loadWorklet(context,sharedStudioBase(base)+'studio-worklet.mjs');
 }
 async function loadSharedModules(base){
   const modules=await Promise.all(['studio-shared-prepare.wasm','studio-shared-attach.wasm'].map(name=>loadModule(base,name)));
@@ -220,6 +230,12 @@ export async function createScalableStudioSession(context,base='./shared-studio/
 }={},startupMark){
   const canPrepare=()=>context.state==='suspended'||(allowRunning&&context.state==='running');
   base=sharedStudioBase(base);
+  // Overlap context-local module registration with WASM compilation and the
+  // mandatory capacity/freeze preparation. constructNode still awaits it.
+  if(canPrepare()){
+    startupMark?.('workletPreloadRequested');
+    void prepareStudioWorklet(context,base).catch(()=>{});
+  }
   startupMark?.('moduleRequest');
   const module=await loadModule(base),coordinator=new StudioFreezeCoordinator();
   startupMark?.('moduleReady');

@@ -1,6 +1,6 @@
 // Control/lifecycle test only. Fake nodes and an empty WASM module are not DSP evidence.
 import assert from 'node:assert/strict';
-import {sharedStudioBase,prepareStudioModules,prepareSharedStudioNode,createScalableStudioSession} from '../../src/engine/shared/studio-node.mjs';
+import {sharedStudioBase,prepareStudioModules,prepareStudioWorklet,prepareSharedStudioNode,createScalableStudioSession} from '../../src/engine/shared/studio-node.mjs';
 assert.equal(sharedStudioBase('./shared-studio/','https://example.org/Synthesizer-New/index.html'),'https://example.org/Synthesizer-New/shared-studio/');
 assert.equal(sharedStudioBase('/shared-studio','https://example.org/Synthesizer-New/'),'https://example.org/shared-studio/');
 globalThis.document={baseURI:'https://example.org/Synthesizer-New/'};
@@ -155,3 +155,37 @@ try{
   assert.equal(warmWorkersCreated,5);assert.equal(warmProbes,3);
 }finally{joined.dispose();}
 console.log('PASS: asynchronous Worker prewarm, single ownership, cancellation, failure recovery, in-flight handoff and mandatory capacity probe (control only)');
+
+// Registration is per context and URL, shared even while pending. Preload
+// must not resume a context, allocate a graph, or cache a failed registration.
+let registrations=0,releaseRegistration;
+const pendingContext={state:'suspended',sampleRate:48000,audioWorklet:{
+  addModule(url){
+    assert.equal(url,'https://example.org/Synthesizer-New/shared-studio/studio-worklet.mjs');
+    registrations++;
+    return new Promise(resolve=>{releaseRegistration=resolve;});
+  }
+}};
+const preload=prepareStudioWorklet(pendingContext);
+const duplicate=prepareStudioWorklet(pendingContext);
+await Promise.resolve();
+assert.equal(registrations,1);
+let graphResolved=false;
+const graphPending=prepareSharedStudioNode(pendingContext,{}).then(n=>{graphResolved=true;return n;});
+await Promise.resolve();await Promise.resolve();
+assert.equal(graphResolved,false);
+releaseRegistration();
+await Promise.all([preload,duplicate]);
+const registeredGraph=await graphPending;
+assert.equal(registrations,1);assert.equal(pendingContext.state,'suspended');
+registeredGraph.node.port.onmessage({data:{type:'ready'}});
+await registeredGraph.ready;registeredGraph.dispose();
+let attempts=0;
+const anotherContext={state:'running',audioWorklet:{addModule:async()=>{
+  if(++attempts===1)throw Error('registration fixture failure');
+}}};
+await assert.rejects(prepareStudioWorklet(anotherContext),/registration fixture failure/);
+await Promise.all([prepareStudioWorklet(anotherContext),prepareStudioWorklet(anotherContext)]);
+assert.equal(attempts,2);
+await assert.rejects(prepareStudioWorklet({state:'closed',audioWorklet:{addModule(){throw Error('must not register');}}}),/unavailable/);
+console.log('PASS context-local asynchronous AudioWorklet registration, pending graph gate, failure retry and closed-context rejection (control only)');

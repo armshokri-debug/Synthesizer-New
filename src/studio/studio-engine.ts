@@ -25,7 +25,7 @@ import { trimCaptureWindow } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-transport";
-import { prepareStudioModules } from "../engine/shared/studio-node.mjs";
+import { prepareStudioModules, prepareStudioWorklet } from "../engine/shared/studio-node.mjs";
 import { MAX_WEB_LIVE } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
 import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
@@ -210,6 +210,11 @@ export class SY1StudioEngine {
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private sharedWorkerWarmup:AbortController|null=null;
+  private preloadSharedWorklet(context=getAudioCtxIfAny()){
+    if(!this.active||!this.sharedTransportActive()||!context||
+      (context.state!=="running"&&context.state!=="suspended"))return;
+    void prepareStudioWorklet(context,"./shared-studio/").catch(()=>{});
+  }
   private cancelSharedWorkerWarmup(){
     this.sharedWorkerWarmup?.abort();
     this.sharedWorkerWarmup=null;
@@ -352,6 +357,8 @@ export class SY1StudioEngine {
     mark?.("unlockReturned");
     const context = getAudioCtxIfAny();
     if (!context) { this.sharedError("AudioContext unavailable"); return; }
+    // Begin registration at unlock, before waiting for a stop or graph prep.
+    this.preloadSharedWorklet(context);
     if(this.sharedStopping)await this.sharedStopping;
     if(epoch!==this.transportEpoch || this.playing || this.finalizingRecord ||
        this.sharedPreparing || this.sharedStopping) return;
@@ -602,8 +609,10 @@ export class SY1StudioEngine {
     }
     this.unsubAudioState = onAudioContextStateChange((state, ctx) => {
       this.handleAudioContextStateChange(state, ctx.currentTime);
-      if(state==="running")this.scheduleSharedStandby();
-      else this.clearSharedStandby();
+      if(state==="running"){
+        this.preloadSharedWorklet(ctx);
+        this.scheduleSharedStandby();
+      }else this.clearSharedStandby();
     });
   }
 
@@ -684,6 +693,7 @@ export class SY1StudioEngine {
           sharedPreparation: import.meta.env?.VITE_MOWJ_SHARED_PREPARATION === "1",
           prewarmWorker:true,signal:warmup.signal
         }).catch(() => {});
+        this.preloadSharedWorklet();
       }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
       if (this.hasRestoredBpmPending && !this.isolatedTempo) {
@@ -852,6 +862,7 @@ export class SY1StudioEngine {
     unlockAudio();
     const ctx = getAudioCtx();
     if (!ctx) return null;
+    this.preloadSharedWorklet(ctx);
     if (!this.masterBus || this.masterBus.ctx !== ctx) {
       disposeStudioMasterBus(this.masterBus);
       this.masterBus = createStudioMasterBus(ctx, { connectToDestination: true, trimDb: this.masterTrimDb });
