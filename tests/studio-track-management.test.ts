@@ -83,7 +83,13 @@ describe("Studio track management", () => {
     const [first] = engine.getTracks().map(t => t.id);
     engine.removeTrack(first);
     expect(engine.getTracks().length).toBe(1);
-    expect(() => engine.removeTrack(engine.getTracks()[0].id)).toThrow("Keep at least one track.");
+    let lastTrackError = "";
+    try {
+      engine.removeTrack(engine.getTracks()[0].id);
+    } catch (error) {
+      lastTrackError = error instanceof Error ? error.message : String(error);
+    }
+    expect(lastTrackError).toBe("Keep at least one track.");
     engine.dispose();
   });
 
