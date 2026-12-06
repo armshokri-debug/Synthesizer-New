@@ -159,7 +159,8 @@ export class SY1StudioEngine {
     length: () => this.getTotalTicks(),
     focus: id => this.setFocusedTrack(id),
     recording: () => this.recording || this.preparingRecord,
-    commit: ids => this.refreshRegionPlayback(ids)
+    commit: ids => this.refreshRegionPlayback(ids),
+    invalidateRedo: () => { this.structuralFuture = []; }
   });
 
   private refreshRegionPlayback(trackIds: readonly string[]): void {
@@ -1045,7 +1046,7 @@ export class SY1StudioEngine {
 
   addTrack(presetId?: string): SY1TrackEngine | null {
     if (this.tracks.length >= STUDIO_MAX_TRACKS) return null;
-    const idx = this.tracks.length + 1;
+    const idx = this.nextTrackIndex();
     const track = this.createTrackInstance(idx, presetId || DEFAULT_TRACK_PRESETS[(idx - 1) % DEFAULT_TRACK_PRESETS.length], false);
     this.tracks.push(track);
     if (this.recording) track.beginRegionTake(this.getTotalTicks());
@@ -1062,10 +1063,23 @@ export class SY1StudioEngine {
     return track;
   }
 
+  /** The next free `track-N`, never the current count: deleting and adding
+   * must not reuse (or collide with) a live track's ID. */
+  private nextTrackIndex(): number {
+    let max = 0;
+    for (const track of this.tracks) {
+      const match = /^track-(\d+)$/.exec(track.id);
+      if (match) max = Math.max(max, Number(match[1]));
+    }
+    return max + 1;
+  }
+
   /** Delete one track with its regions, mixer state and instrument settings.
    * The last required track is never deleted, and Undo restores everything. */
   removeTrack(id: string): void {
     if (this.recording || this.preparingRecord) throw Error("Stop recording before deleting a track.");
+    if (this.nativeLiveTake) throw Error("Finish the native take before deleting a track.");
+    if (this.sharedDrumTake) throw Error("Finish the shared drum take before deleting a track.");
     if (this.tracks.length <= 1) throw Error("Keep at least one track.");
     const index = this.tracks.findIndex(t => t.id === id);
     if (index < 0) return;
@@ -1080,11 +1094,18 @@ export class SY1StudioEngine {
   }
 
   private rememberTrackStructure(edit: Omit<TrackStructureEdit, "bytes">): void {
-    this.structuralHistory.push({ ...edit, bytes: trackSnapshotBytes(edit.track) });
+    this.regions.invalidateFuture();
+    const bytes = trackSnapshotBytes(edit.track);
+    // One oversized structural edit is applied but never retained.
+    if (bytes > STUDIO_TRACK_HISTORY_MEMORY_BUDGET) {
+      this.structuralFuture = [];
+      return;
+    }
+    this.structuralHistory.push({ ...edit, bytes });
     this.structuralFuture = [];
     while (this.structuralHistory.length > STUDIO_TRACK_HISTORY_LIMIT) this.structuralHistory.shift();
     const total = () => [...this.structuralHistory, ...this.structuralFuture].reduce((n, entry) => n + entry.bytes, 0);
-    while (this.structuralHistory.length > 1 && total() > STUDIO_TRACK_HISTORY_MEMORY_BUDGET) this.structuralHistory.shift();
+    while (total() > STUDIO_TRACK_HISTORY_MEMORY_BUDGET && this.structuralHistory.length) this.structuralHistory.shift();
   }
 
   /** Snapshot one track in the same shape a saved project uses. */
@@ -1128,6 +1149,7 @@ export class SY1StudioEngine {
     }
     this.tracks.splice(index, 1);
     this.regions.dropTrack(track.id);
+    track.cancelFiniteScore();
     track.dispose();
     if (this.focusedTrackId === track.id) {
       this.focusedTrackId = this.tracks[Math.min(index, this.tracks.length - 1)].id;
@@ -1158,7 +1180,8 @@ export class SY1StudioEngine {
     track.onChange(() => this.notify());
     this.tracks.splice(Math.max(0, Math.min(index, this.tracks.length)), 0, track);
     const ctx = getAudioCtxIfAny();
-    if (ctx && this.masterBus && this.masterBus.ctx === ctx) {
+    // A frozen track keeps its captured source; only a live track owns a graph.
+    if (ctx && this.masterBus && this.masterBus.ctx === ctx && track.freezeMode !== "frozen") {
       void track.attachAudio(ctx, this.masterBus.sum);
     }
     this.recomputeAudibility();
@@ -3059,6 +3082,8 @@ export class SY1StudioEngine {
     this.tracks = [t1, t2];
     this.focusedTrackId = t1.id;
     this.regions.reset();
+    this.structuralHistory = [];
+    this.structuralFuture = [];
     this.recomputeAudibility();
 
     const ctx = getAudioCtxIfAny();
@@ -3164,6 +3189,8 @@ export class SY1StudioEngine {
 
     this.tracks = rebuilt;
     this.regions.reset();
+    this.structuralHistory = [];
+    this.structuralFuture = [];
     this.setRecordingSettings(
       proj.recordingSettings || { metronome: false, countIn: false, clickVolume: 0.25, mode: "overdub" }
     );

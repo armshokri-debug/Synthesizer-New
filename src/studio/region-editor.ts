@@ -44,6 +44,8 @@ interface TimelineHost {
   focus(trackId: string): void;
   commit(trackIds: readonly string[]): void;
   recording(): boolean;
+  /** A new region edit invalidates the track structure's Redo stack too. */
+  invalidateRedo?(): void;
 }
 
 function clampGridStart(tick: number, grid: number, totalLength: number): number {
@@ -150,8 +152,16 @@ export class RegionEditor {
   }
 
   private remember(entry: History): void {
+    // A single edit larger than the whole budget is applied but not retained,
+    // so one oversized paste can never evict every smaller undo step.
+    if (entry.bytes > REGION_HISTORY_MEMORY_BUDGET) {
+      this.future = [];
+      this.trim();
+      return;
+    }
     this.history.push(entry);
     this.future = [];
+    this.host.invalidateRedo?.();
     this.trim();
   }
 
@@ -161,27 +171,22 @@ export class RegionEditor {
     while (this.future.length > REGION_HISTORY_ENTRY_LIMIT) this.future.shift();
     const total = () => this.history.reduce((n, entry) => n + entry.bytes, 0) +
       this.future.reduce((n, entry) => n + entry.bytes, 0);
-    while ((this.history.length > 1 || this.future.length) && total() > REGION_HISTORY_MEMORY_BUDGET) {
-      if (this.history.length > 1) this.history.shift();
+    while (total() > REGION_HISTORY_MEMORY_BUDGET && (this.history.length || this.future.length)) {
+      if (this.history.length) this.history.shift();
       else this.future.shift();
     }
   }
 
-  /** Forget every history, clipboard and selection reference to a removed track. */
+  /** The track is gone, so its clipboard has no destination. Its region
+   * history stays intact and resumes if Undo restores the track. */
   dropTrack(trackId: string): void {
-    for (const entries of [this.history, this.future]) {
-      for (const entry of entries) {
-        entry.before.delete(trackId);
-        entry.after.delete(trackId);
-      }
-    }
-    this.history = this.history.filter(entry => entry.before.size || entry.after.size);
-    this.future = this.future.filter(entry => entry.before.size || entry.after.size);
     this.clipboard = this.clipboard.filter(region => region.trackId !== trackId);
   }
 
   lastSeq(): number { return this.history.at(-1)?.seq ?? 0; }
   lastRedoSeq(): number { return this.future.at(-1)?.seq ?? 0; }
+  /** A structural edit invalidates the MIDI Redo stack. */
+  invalidateFuture(): void { this.future = []; this.trim(); }
   retainedMemoryBytes(): number {
     return [...this.history, ...this.future].reduce((n, entry) => n + entry.bytes, 0);
   }
@@ -192,7 +197,9 @@ export class RegionEditor {
 
   private apply(tracks: Tracks, selection: string[]): void {
     this.assertEditable();
-    const playback = [...tracks].map(([trackId, regions]) => {
+    const live = new Set(this.host.tracks().map(track => track.id));
+    // A deleted track's retained history applies again once it is restored.
+    const playback = [...tracks].filter(([trackId]) => live.has(trackId)).map(([trackId, regions]) => {
       if (regions.length > MAX_REGIONS_PER_TRACK || regions.some(region => region.events.length > MAX_REGION_EVENTS) ||
           regions.reduce((n, region) => n + region.events.length, 0) > MAX_REGION_EVENTS) {
         throw new Error("Track exceeds the region or source event limit.");

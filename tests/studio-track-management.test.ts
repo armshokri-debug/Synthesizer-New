@@ -93,7 +93,7 @@ describe("Studio track management", () => {
     engine.dispose();
   });
 
-  test("deleting a track drops its regions from the Edit history and clipboard", () => {
+  test("a deleted track keeps its region history for Undo and its clipboard is retired", () => {
     const engine = setup();
     const track = engine.getFocusedTrack();
     engine.regions.create(track.id, 0);
@@ -104,10 +104,66 @@ describe("Studio track management", () => {
     engine.addTrack("softKeys");
     engine.removeTrack(track.id);
     expect(engine.regions.canPaste()).toBe(false);
-    expect(engine.regions.lastSeq()).toBe(0);
+    expect(engine.regions.canUndo()).toBe(true);
     expect(engine.undoEdit()).toBe(true);
     expect(engine.getTrack(track.id)).toBeDefined();
     expect(engine.getTracks().length).toBe(3);
+    // The region edit from before the deletion is still valid history.
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.regions.regions(track.id)).toEqual([]);
+    expect(engine.getTracks().length).toBe(3);
+    engine.dispose();
+  });
+
+  test("a new track never reuses a deleted track's ID", () => {
+    const engine = setup();
+    const first = engine.getTracks()[0].id;
+    engine.addTrack();
+    engine.removeTrack(first);
+    const added = engine.addTrack()!;
+    expect(added.id).toBe("track-4");
+    expect(new Set(engine.getTracks().map(t => t.id)).size).toBe(engine.getTracks().length);
+    expect(engine.getTracks().map(t => t.id)).toEqual(["track-2", "track-3", "track-4"]);
+    engine.dispose();
+  });
+
+  test("a new edit invalidates both Redo stacks, whichever kind it is", () => {
+    const engine = setup();
+    const track = engine.getFocusedTrack();
+    engine.regions.create(track.id, 0);
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.canRedoEdit()).toBe(true);
+    engine.addTrack("yazd");
+    expect(engine.canRedoEdit()).toBe(false);
+
+    expect(engine.undoEdit()).toBe(true);
+    expect(engine.canRedoEdit()).toBe(true);
+    engine.regions.create(track.id, 1920);
+    expect(engine.canRedoEdit()).toBe(false);
+    engine.dispose();
+  });
+
+  test("project creation and loading reset both histories", () => {
+    const engine = setup();
+    const track = engine.getFocusedTrack();
+    engine.regions.create(track.id, 0);
+    engine.addTrack();
+    engine.undoEdit();
+    expect(engine.canUndoEdit()).toBe(true);
+    expect(engine.canRedoEdit()).toBe(true);
+    const next = await engine.createNewProject({ name: "Reset" });
+    expect(next.tracks.length).toBe(2);
+    expect(engine.canUndoEdit()).toBe(false);
+    expect(engine.canRedoEdit()).toBe(false);
+    expect(engine.getTrackHistorySize()).toBe(0);
+
+    engine.addTrack();
+    engine.undoEdit();
+    expect(engine.canRedoEdit()).toBe(true);
+    await engine.loadProject(next);
+    expect(engine.canUndoEdit()).toBe(false);
+    expect(engine.canRedoEdit()).toBe(false);
+    expect(engine.getUndoRetainedBytes()).toBe(0);
     engine.dispose();
   });
 

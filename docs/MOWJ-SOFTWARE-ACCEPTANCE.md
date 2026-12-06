@@ -160,12 +160,12 @@ The native suite in `acceptance` covers the real C++ engines:
 ## Sustained native deadline
 
 `native-deadline-qualification.yml` runs the matrix, the fixed-arithmetic
-control, the Studio probe recording 32-frame blocks for ten seconds and the same
-probe for one sustained minute at 48 kHz with 128-frame blocks, on a pinned
-core. The strict gate is 64-frame blocks with `--require-deadlines`; the
-32-frame and 128-frame runs are measured and recorded, and only 64 frames can
-fail the workflow. `product_sustain_stress` adds held six-note chords and full
-cutoff/resonance sweeps with `0/4096` CPU and wall misses at both rates.
+control, and two strict probes on a pinned core with `--require-deadlines`:
+ten seconds at 64-frame blocks and one sustained minute at 48 kHz with
+128-frame blocks. Both strict runs can fail the workflow. The 32-frame run
+(725 µs at 44.1 kHz, 666.67 µs at 48 kHz) is diagnostic only: recorded and
+uploaded without gating. `product_sustain_stress` adds held six-note chords and
+full cutoff/resonance sweeps with `0/4096` CPU and wall misses at both rates.
 
 ## VST3 on Intel and ARM Linux
 
