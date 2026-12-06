@@ -1,0 +1,7 @@
+# Paced native deadline qualification — isolated audit
+
+Product source: 76d0e717fa97084ce38dd88c26dc5e09ac365b04. This audit commit changes only measurement code and documentation. No native engine source, WASM, web runtime or deployed assets are changed.
+
+The earlier burst measurements were runner-sensitive. This experiment adds periodic release at the original 44.1/48 kHz and 32/64/128/256-frame deadlines, with exactly the original 4096 callbacks and 1/4/6/8 engine workloads. Absolute deadlines are not reset after late callbacks. No realtime-priority privilege, busy wait or timing calibration is used. Record execution CPU, execution elapsed time, release jitter, and completion relative to the intended release independently. Run the fixed 65,536-step arithmetic control before and after the matrix at every rate/buffer; preserve its checksum. Compare the paced and original burst PCM hashes within each runner. Existing allocation and finite PCM assertions remain active.
+
+Qualification requires zero CPU, elapsed, release and completion misses, and clean controls, for every case. A runner that misses in the fixed computation control cannot establish a clean DSP deadline. These hosted-runner observations are not physical Ableton callback or iPad audio-device measurements. A red result is not automatically a DSP defect. Do not loosen a threshold, omit a case or select only a favorable host. Keep all raw evidence.

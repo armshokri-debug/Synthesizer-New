@@ -1,0 +1,48 @@
+name: MOWJ paced native deadline evidence
+on:
+  push:
+    branches: [audit/mowj-paced-deadlines]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Measure exact native workload and fixed arithmetic control
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir results
+          git rev-parse HEAD > results/revision.txt
+          uname -a > results/host.txt
+          c++ --version >> results/host.txt
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread native/rebuild/tests/product_sustain_stress.cpp -o "$RUNNER_TEMP/stress"
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread native/rebuild/tests/paced_deadline_control.cpp -o "$RUNNER_TEMP/control"
+          if command -v taskset >/dev/null; then
+            cpu=$(taskset -pc $$ | sed 's/.*: //; s/[-,].*//')
+            run=(taskset -c "$cpu")
+            taskset -pc $$ >> results/host.txt
+          else
+            run=(env)
+          fi
+          "${run[@]}" "$RUNNER_TEMP/control" | tee results/control-before.txt
+          "${run[@]}" "$RUNNER_TEMP/stress" --matrix | tee results/burst.txt
+          "${run[@]}" "$RUNNER_TEMP/stress" --paced | tee results/paced.txt
+          "${run[@]}" "$RUNNER_TEMP/control" | tee results/control-after.txt
+      - name: Strict zero-miss gate and complete measurement report
+        run: python3 scripts/report-paced-deadlines.py results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paced-native-${{ matrix.host }}
+          path: results
+          if-no-files-found: error
+          retention-days: 7

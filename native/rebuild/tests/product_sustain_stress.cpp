@@ -13,6 +13,7 @@
 #include <fstream>
 #include <string>
 #include <cstdint>
+#include <thread>
 namespace {bool scoped=false;unsigned allocs=0,frees=0;}
 void* operator new(std::size_t n){if(scoped)++allocs;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};}
 void* operator new[](std::size_t n){return ::operator new(n);}
@@ -30,9 +31,10 @@ static double micros(){
   return timestamp.tv_sec*1e6+timestamp.tv_nsec/1e3;
 }
 int main(int argc,char** argv){
+ const bool paced=argc==2&&std::strcmp(argv[1],"--paced")==0;
  const bool profile=argc==2&&std::strcmp(argv[1],"--profile")==0;
  const bool capture=argc==3&&std::strcmp(argv[1],"--pcm-dir")==0;
- const bool matrix=profile||capture||(argc==2&&std::strcmp(argv[1],"--matrix")==0);
+ const bool matrix=paced||profile||capture||(argc==2&&std::strcmp(argv[1],"--matrix")==0);
  if(argc!=1&&!matrix)return 2;
  for(int frames:{32,64,128,256}){
  if(!matrix&&frames!=32)continue;
@@ -57,9 +59,23 @@ int main(int argc,char** argv){
    const bool haveUsage=false;
 #endif
    double automationTotal=0,renderTotal=0;
+   using Clock=std::chrono::steady_clock;
+   const auto origin=Clock::now()+std::chrono::milliseconds(20);
+   double maxWake=0,maxCompletion=0;
+   unsigned wakeLate=0,completionLate=0;
+   std::array<double,blocks> wakeTimes{},completionTimes{};
+   // The synthetic periodic host uses absolute deadlines. No spin waiting,
+   // no realtime priority or modified clock policy, no skipped callbacks.
+   // Preserve the exact existing DSP input sequence and PCM verification.
    for(int b=0;b<blocks;++b) {
       double automationCpu=0,renderCpu=0;
-      const auto wallStart=std::chrono::steady_clock::now();
+      const auto due=origin+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double,std::micro>(b*deadline));
+      if(paced)std::this_thread::sleep_until(due);
+      const auto wallStart=Clock::now();
+      if(paced){
+        const auto wake=std::max(0.,std::chrono::duration<double,std::micro>(wallStart-due).count());
+        wakeTimes[b]=wake;maxWake=std::max(maxWake,wake);wakeLate+=wake>deadline;
+      }
       const double start=micros();
       scoped=true;
       for(int i=0;i<count;++i) {
@@ -75,7 +91,13 @@ int main(int argc,char** argv){
       }
       scoped=false;
       const double elapsed=micros()-start;
-      const auto wall=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-wallStart).count();
+      const auto finished=Clock::now();
+      const auto wall=std::chrono::duration<double,std::micro>(finished-wallStart).count();
+      if(paced){
+        const double completion=std::chrono::duration<double,std::micro>(finished-due).count();
+        completionTimes[b]=completion;maxCompletion=std::max(maxCompletion,completion);
+        completionLate+=completion>deadline;
+      }
       maximum=std::max(maximum,elapsed);total+=elapsed;late+=elapsed>deadline;
       wallMaximum=std::max(wallMaximum,wall);wallLate+=wall>deadline;
       if(profile){
@@ -105,6 +127,13 @@ int main(int argc,char** argv){
      std::printf("PROFILE %.0f %d %d cpuP50=%.2f cpuP99=%.2f wallP99=%.2f automationMean=%.2f renderMean=%.2f\n",
        rate,frames,count,cpuTimes[blocks/2],cpuTimes[(blocks*99)/100],wallTimes[(blocks*99)/100],
        automationTotal/blocks,renderTotal/blocks);
+   }
+   if(paced){
+     std::sort(wakeTimes.begin(),wakeTimes.end());
+     std::sort(completionTimes.begin(),completionTimes.end());
+     std::printf("PACED %.0f %d %d wakeP99=%.2f wakeMax=%.2f wakeMisses=%u completionP99=%.2f completionMax=%.2f completionMisses=%u/%d\n",
+       rate,frames,count,wakeTimes[(blocks*99)/100],maxWake,wakeLate,
+       completionTimes[(blocks*99)/100],maxCompletion,completionLate,blocks);
    }
    assert(peak>1e-6&&allocs==0&&frees==0);
    if(save){
