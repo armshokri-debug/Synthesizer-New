@@ -1,9 +1,10 @@
-name: MOWJ Mac and Ableton qualification candidate
+name: MOWJ frozen physical acceptance package
 on:
   push:
-    branches: [dev/mowj-mac-qualification]
+    branches: [audit/mowj-physical-76d0e71]
 permissions:
   contents: read
+  actions: read
 jobs:
   mac:
     strategy:
@@ -21,8 +22,13 @@ jobs:
       SY1_MACOS_PRODUCT: '1'
       SY1_REQUIRE_VALIDATORS: '1'
       VITE_SY1_NATIVE_STUDIO_CANDIDATE: '1'
+      PRODUCT_SHA: '76d0e717fa97084ce38dd88c26dc5e09ac365b04'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: '76d0e717fa97084ce38dd88c26dc5e09ac365b04'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -54,6 +60,7 @@ jobs:
       - name: Build and verify the production-identity plugin
         shell: bash
         run: |
+          set -euo pipefail
           bash plugin/build-offline-macos.sh 2>&1 | tee validation.log
       - name: Assemble the Ableton kit
         shell: bash
@@ -64,7 +71,7 @@ jobs:
           cp plugin/qualification/* validation.log "$name/"
           (
             cd "$name"
-            printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            printf '%s\n' "$PRODUCT_SHA" > source-commit.txt
             printf '%s\n' "$SY1_ARCH" > architecture.txt
             codesign --verify --deep --strict VST3/SY-1.vst3
             shasum -a 256 VST3/SY-1.vst3/Contents/MacOS/SY-1 > SHA256.txt
@@ -77,3 +84,68 @@ jobs:
           name: MOWJ-Mac-Ableton-${{ matrix.arch }}
           path: MOWJ-Mac-Ableton-${{ matrix.arch }}.zip
           if-no-files-found: error
+
+  ipad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRODUCT_SHA: '76d0e717fa97084ce38dd88c26dc5e09ac365b04'
+    steps:
+      - name: Recover only the already verified web artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47650119101" --jq .head_sha)" = "$PRODUCT_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47650119101" --jq .conclusion)" = success
+          gh run download 47650119101 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir web
+          test "$(cat web/source-commit.txt)" = "$PRODUCT_SHA"
+          test -s web/index.html
+          test -s web/shared-studio/studio.wasm
+          (cd web && find . -type f -print0 | sort -z | xargs -0 sha256sum > ../web-SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOWJ-iPad-76d0e71
+          path: |
+            web
+            web-SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+  integrated:
+    needs: [mac, ipad]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MOWJ-Mac-Ableton-*
+          path: kit
+      - uses: actions/download-artifact@v4
+        with:
+          name: MOWJ-iPad-76d0e71
+          path: kit/iPad
+      - name: Validate source identity and assemble one test package
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x86_64 arm64; do
+            zip="kit/MOWJ-Mac-Ableton-$arch/MOWJ-Mac-Ableton-$arch.zip"
+            test "$(unzip -p "$zip" "MOWJ-Mac-Ableton-$arch/source-commit.txt")" = "76d0e717fa97084ce38dd88c26dc5e09ac365b04"
+            test "$(unzip -p "$zip" "MOWJ-Mac-Ableton-$arch/architecture.txt")" = "$arch"
+            unzip -tq "$zip"
+          done
+          test "$(cat kit/iPad/web/source-commit.txt)" = "76d0e717fa97084ce38dd88c26dc5e09ac365b04"
+          (cd kit/iPad/web && sha256sum -c ../web-SHA256SUMS)
+          cp docs/MOWJ-PHYSICAL-76d0e71.md kit/README.md
+          printf '%s\n' '76d0e717fa97084ce38dd88c26dc5e09ac365b04' > kit/source-commit.txt
+          (cd kit && find . -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS)
+          mv SHA256SUMS kit/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOWJ-physical-acceptance-76d0e71
+          path: kit
+          if-no-files-found: error
+          retention-days: 7
