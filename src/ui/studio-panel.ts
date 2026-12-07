@@ -193,6 +193,9 @@ let statusTone: StatusTone = "info";
 let openDrawerVisible = false;
 let savedProjectsCache: StudioSavedProjectMeta[] = [];
 let autosaveMetaCache: { id: string; name: string; updatedAt: number; trackCount: number; bpm: number; bars: number } | null = null;
+let corruptAutosave = false;
+let inFlightAutosave: Promise<void> | null = null;
+let refreshCleanBaseline = () => {};
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAutosave = false;
 let projectTransition:string|null=null;
@@ -203,7 +206,8 @@ let preserveFailedRecovery=false;
 function beginProjectTransition(label:string):boolean{
   if(projectTransition||studioEngine.isProjectMutationPending())return false;
   projectTransition=label;
-  transitionPreviousAutosave={id:studioEngine.getProjectId(),pending:autosaveTimer!==null};
+  studioEngine.projectSession.invalidate();
+  transitionPreviousAutosave={id:studioEngine.getProjectId(),pending:autosaveTimer!==null||inFlightAutosave!==null};
   suppressNextAutosave=true;suppressDirtyTracking=true;
   if(autosaveTimer!==null){clearTimeout(autosaveTimer);autosaveTimer=null;}
   setStatus(label,"info");
@@ -340,8 +344,17 @@ function markProjectDirty(): void {
 }
 
 function markProjectSaved(): void {
+  refreshCleanBaseline();
   projectDirty = false;
   saveState = "saved";
+}
+
+function finishSupersededSave(generation: number): false {
+  if (generation === studioEngine.projectSession.getGeneration()) {
+    saveState = projectDirty ? "unsaved" : "saved";
+    renderStudioPanel();
+  }
+  return false;
 }
 
 export async function saveStudioProjectNow(): Promise<boolean> {
@@ -352,22 +365,29 @@ export async function saveStudioProjectNow(): Promise<boolean> {
   }
   saveState = "saving";
   renderStudioPanel();
+  const generation = studioEngine.projectSession.getGeneration();
+  const isCurrent = studioEngine.projectSession.capture();
   const proj = studioEngine.exportProject();
-  const res = await studioStorage.saveProject(proj);
+  const res = await studioStorage.saveProject(proj, isCurrent);
+  if (!isCurrent()) return finishSupersededSave(generation);
   if (res.ok === false) {
     saveState = "error";
     setStatus(res.message, "error");
     renderStudioPanel();
     return false;
   }
-  const autoRes = await studioStorage.saveAutosave(proj);
-  if (autoRes.ok === false) {
-    saveState = "error";
-    setStatus(autoRes.message, "error");
+  const autoRes = preserveFailedRecovery
+    ? { ok: true as const }
+    : await studioStorage.saveAutosave(proj, isCurrent);
+  if (!isCurrent()) return finishSupersededSave(generation);
+  if (!autoRes.ok) {
+    if (autoRes.kind === "conflict" || autoRes.kind === "corrupt") preserveFailedRecovery = true;
+    if (autoRes.kind === "corrupt") corruptAutosave = true;
+    markProjectSaved();
+    setStatus(`Saved "${proj.name}" locally · ${autoRes.message}`, "info");
     renderStudioPanel();
-    return false;
+    return true;
   }
-  preserveFailedRecovery=false;
   markProjectSaved();
   setStatus(`Saved "${proj.name}" locally`, "ok");
   if (openDrawerVisible) await refreshOpenDrawerData();
@@ -406,7 +426,7 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     dockPinnedOpen = false;
     dockExpanded = false;
     const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
-    if(saved.ok===false)throw Error(saved.message);
+    if(saved.ok===false){projectDirty=true;saveState="error";throw Error(saved.message);}
     preserveFailedRecovery=false;
     markProjectSaved();
     openDrawerVisible = false;
@@ -435,6 +455,7 @@ async function refreshOpenDrawerData(): Promise<void> {
     savedProjectsCache = [];
     setStatus(listRes.message, "error");
   }
+  corruptAutosave = !autoRes.ok && autoRes.kind === "corrupt";
   if (autoRes.ok && autoRes.data) {
     const p = autoRes.data.project;
     autosaveMetaCache = {
@@ -459,7 +480,7 @@ export function hydrateStudioFromStorage():Promise<boolean>{
     if(!beginProjectTransition("Restoring saved project…"))return false;
     try{
       const res=await studioStorage.loadAutosave();
-      if(res.ok===false){preserveFailedRecovery=true;setStatus(res.message+" · Autosave protected until explicit Save or Open.","error");return false;}
+      if(res.ok===false){preserveFailedRecovery=true;corruptAutosave=res.kind==="corrupt";setStatus(res.message+" · Original recovery data protected.","error");return false;}
       if(!res.data){setStatus("New project","info");return false;}
       await studioEngine.loadProject(res.data.project);
       markProjectSaved();
@@ -483,16 +504,25 @@ export function scheduleAutosave(): void {
   }, 800);
 }
 
-async function flushAutosave(): Promise<void> {
-  if (suppressNextAutosave||isStudioProjectTransitionPending()||preserveFailedRecovery||!studioStorage.isAvailable()) return;
-  const res = await studioStorage.saveAutosave(studioEngine.exportProject());
-  if (res.ok === false) {
-    if (res.kind === "quota") {
-      saveState = "error";
-      setStatus(res.message, "error");
-      renderStudioPanel();
-    }
-  }
+function flushAutosave(): Promise<void> | undefined {
+  if (inFlightAutosave) return inFlightAutosave;
+  if (!projectDirty || suppressNextAutosave || isStudioProjectTransitionPending() ||
+      preserveFailedRecovery || !studioStorage.isAvailable() ||
+      studioEngine.getTransportSnapshot().recording) return;
+  const generation = studioEngine.projectSession.getGeneration();
+  const isCurrent = studioEngine.projectSession.capture();
+  inFlightAutosave = studioStorage.saveAutosave(studioEngine.exportProject(), isCurrent).then(res => {
+    if (!isCurrent() || res.ok || res.kind === "stale") return;
+    if (res.kind === "conflict" || res.kind === "corrupt") preserveFailedRecovery = true;
+    if (res.kind === "corrupt") corruptAutosave = true;
+    saveState = "error";
+    setStatus(res.message, "error");
+    renderStudioPanel();
+  }).finally(() => {
+    inFlightAutosave = null;
+    if (generation === studioEngine.projectSession.getGeneration() && !isCurrent()) scheduleAutosave();
+  });
+  return inFlightAutosave;
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -998,6 +1028,13 @@ export function renderStudioHtml(): string {
                 ${tr.recording ? `<span class="st-drawer-rec-guard">Stop recording to switch or create projects</span>` : ""}
               </div>
               <div class="st-drawer-list">
+                ${corruptAutosave ? `<div class="st-drawer-item is-recovery">
+                  <span>Corrupted autosave · Original data protected</span>
+                  <div class="st-drawer-actions">
+                    <button type="button" class="st-btn st-tiny-btn" data-st-action="export-corrupted-autosave">Export recovery data</button>
+                    <button type="button" class="st-btn st-tiny-btn" data-st-action="discard-corrupted-autosave">Discard corrupted autosave</button>
+                  </div>
+                </div>` : ""}
                 ${
                   autosaveMetaCache
                     ? `<div class="st-drawer-item is-recovery">
@@ -1643,47 +1680,21 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     const tr = studioEngine.getTransportSnapshot();
     const rs = studioEngine.getRecordingSettings();
     const tracks = studioEngine.getTracks();
-    const parts: string[] = [
-      tr.projectId,
-      tr.projectName,
-      String(tr.bpm),
-      String(tr.bars),
-      String(studioEngine.getMasterTrimDb()),
-      tr.loopEnabled ? "1" : "0",
-      String(tr.loopStartBar),
-      String(tr.loopEndBar),
-      rs.metronome ? "1" : "0",
-      rs.countIn ? "1" : "0",
-      rs.mode ?? "overdub"
-    ];
-    for (let i = 0; i < tracks.length; i++) {
-      const t = tracks[i];
-      const regs = t.getRegions(tr.totalTicks);
-      let evHash = 0;
-      for (let j = 0; j < t.events.length; j++) {
-        const ev = t.events[j];
-        const code =
-          ev.type === "noteOn"
-            ? (ev.midi << 8) ^ Math.round(ev.velocity * 127)
-            : ev.type === "noteOff"
-              ? ev.midi ^ 0x1000
-              : ev.type === "cc"
-                ? (ev.cc << 8) ^ Math.round(ev.value) ^ 0x2000
-                : Math.round((ev.value + 1) * 1000) ^ 0x3000;
-        evHash = ((evHash * 31) ^ (ev.tick + code)) | 0;
-      }
-      parts.push(
-        `${t.id}:${t.name}:${t.machineId}:${t.presetId}:${t.volume.toFixed(3)}:${t.pan.toFixed(3)}:${t.mute ? 1 : 0}:${t.solo ? 1 : 0}:${t.midiChannel}:${t.events.length}:${evHash}:${regs.length}:${JSON.stringify(t.patch)}:${regs.map((r) => `${r.id}@${r.startTick}:${r.length}:${r.offset}:${r.loop ? 1 : 0}:${r.events.length}`).join(",")}`
-      );
-    }
-    return parts.join("|");
+    // Track editing APIs advance their revision for patch, MIDI and region
+    // changes. Include mixer and routing fields that the engine sets directly.
+    return JSON.stringify([
+      tr.projectId, tr.projectName, tr.bpm, tr.bars, studioEngine.getMasterTrimDb(),
+      tr.loopEnabled, tr.loopStartBar, tr.loopEndBar, rs.metronome, rs.countIn, rs.clickVolume, rs.mode,
+      tracks.map(track => [
+        track.id, track.name, track.getChangeRevision(), track.volume, track.pan,
+        track.mute, track.solo, track.armed, track.midiChannel, track.freezeMode
+      ])
+    ]);
   };
-  lastSavedContentSig = computeProjectContentSig();
+  refreshCleanBaseline = () => { lastSavedContentSig = computeProjectContentSig(); };
+  refreshCleanBaseline();
 
-  const syncCleanContentBaseline = () => {
-    lastSavedContentSig = computeProjectContentSig();
-    markProjectSaved();
-  };
+  const syncCleanContentBaseline = markProjectSaved;
 
   const updateRecordingStatsDOM = () => {
     const tracks = studioEngine.getTracks();
@@ -1806,8 +1817,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       if (sig !== lastSavedContentSig) {
         markProjectDirty();
       }
-    } else if (suppressDirtyTracking) {
-      lastSavedContentSig = computeProjectContentSig();
     }
 
     if (studioEngine.isActive()) {
@@ -2453,7 +2462,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
                 dockPinnedOpen = false;
                 dockExpanded = false;
                 const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
-                if(saved.ok===false)throw Error(saved.message);
+                if(saved.ok===false){projectDirty=true;saveState="error";throw Error(saved.message);}
                 preserveFailedRecovery=false;
                 syncCleanContentBaseline();
                 openDrawerVisible = false;
@@ -2488,31 +2497,33 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
             })();
           } else if (modal.kind === "rename-current") {
             void (async () => {
+              const generation = studioEngine.projectSession.getGeneration();
               studioEngine.setProjectName(nextName);
               const curId = studioEngine.getProjectId();
               const existing = await studioStorage.loadProject(curId);
               if (existing.ok && existing.data) {
                 await studioStorage.renameProject(curId, nextName);
               }
-              await studioStorage.saveAutosave(studioEngine.exportProject());
-              if (!projectDirty) syncCleanContentBaseline();
+              if (generation !== studioEngine.projectSession.getGeneration() || curId !== studioEngine.getProjectId()) return;
+              void flushAutosave();
               setStatus(`Renamed to "${nextName}"`, "ok");
               await refreshOpenDrawerData();
               renderStudioPanel();
             })();
           } else if (modal.kind === "rename-saved" && modal.projectId) {
             const targetId = modal.projectId;
+            const generation = studioEngine.projectSession.getGeneration();
             void studioStorage.renameProject(targetId, nextName).then(async (res) => {
               if (res.ok === false) {
                 setStatus(res.message, "error");
               } else {
-                if (studioEngine.getProjectId() === targetId) {
+                if (generation === studioEngine.projectSession.getGeneration() && studioEngine.getProjectId() === targetId) {
                   suppressDirtyTracking = true;
                   studioEngine.setProjectName(nextName);
                   if (!projectDirty) syncCleanContentBaseline();
                   suppressDirtyTracking = false;
                 }
-                setStatus(`Renamed project to "${nextName}"`, "ok");
+                if (generation === studioEngine.projectSession.getGeneration()) setStatus(`Renamed project to "${nextName}"`, "ok");
               }
               await refreshOpenDrawerData();
               renderStudioPanel();
@@ -2536,7 +2547,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         case "discard-unsaved-action": {
           const next = pendingUnsavedAction;
           pendingUnsavedAction = null;
-          projectDirty = false;
           renderStudioPanel();
           if (next) void next.run();
           break;
@@ -2581,7 +2591,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               dockPinnedOpen = false;
               dockExpanded = false;
               const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
-              if(saved.ok===false)throw Error(saved.message);
+              if(saved.ok===false){projectDirty=true;saveState="error";throw Error(saved.message);}
               preserveFailedRecovery=false;
               syncCleanContentBaseline();
               openDrawerVisible = false;
@@ -2635,6 +2645,23 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           });
           break;
         }
+        case "export-corrupted-autosave": {
+          void studioStorage.exportCorruptedAutosave().then(res => {
+            if (res.ok) downloadBlob(res.data, "mowj-corrupted-autosave.json");
+            else { setStatus(res.message, "error"); renderStudioPanel(); }
+          });
+          break;
+        }
+        case "discard-corrupted-autosave": {
+          if (!window.confirm("Permanently discard corrupted recovery data? Export it first if you need a copy.")) break;
+          if (!beginProjectTransition("Discarding corrupted autosave…")) break;
+          void studioStorage.discardCorruptedAutosave().then(async res => {
+            if (res.ok) preserveFailedRecovery = false;
+            await refreshOpenDrawerData();
+            setStatus(res.ok ? "Corrupted autosave discarded" : res.message, res.ok ? "ok" : "error");
+          }).finally(endProjectTransition);
+          break;
+        }
         case "restore-autosave": {
           if (studioEngine.getTransportSnapshot().recording) {
             setStatus("Stop recording before recovering autosave.", "error");
@@ -2644,6 +2671,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           const performRestore = async () => {
             if(!beginProjectTransition("Recovering saved project…"))return;
             try{
+            await inFlightAutosave;
             const res = await studioStorage.loadAutosave();
             if (res.ok === false || !res.data) {
               setStatus(res.ok === true ? "No autosave available" : res.message, "error");

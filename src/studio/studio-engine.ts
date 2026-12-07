@@ -1,3 +1,4 @@
+import { ProjectSession } from "./project-session";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
 import { STUDIO_MACRO_KEYS, studioMacroSupported } from "./studio-macro-keys";
@@ -211,7 +212,7 @@ export class SY1StudioEngine {
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private projectMutation=false;
-  private projectNotificationRevision=0;
+  readonly projectSession = new ProjectSession();
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
   private openingNeedsGesture=false;
   getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
@@ -226,6 +227,7 @@ export class SY1StudioEngine {
     if(this.projectMutation)throw Error("A project is already loading.");
     if(this.recording||this.preparingRecord||this.finalizingRecord)throw Error("Stop recording before switching projects.");
     this.projectMutation=true;
+    this.projectSession.invalidate();
     this.openingPreparation="idle";
     this.clearSharedStandby();
     this.notifyTransportState();
@@ -301,9 +303,11 @@ export class SY1StudioEngine {
       const previous=this.sharedStandby;
       if(previous&&!previous.ready)return;
       let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
-      const preparationRevision=this.projectNotificationRevision;
+      const preparationCurrent=this.projectSession.capture();
       try{project=this.exportSharedPlayback();}catch{this.completeOpeningPreparation(false);return;}
-      const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
+      const startTick = () => this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
+      const tick = startTick();
+      const isPreparedForCurrentRequest = () => preparationCurrent() && tick === startTick();
       if(previous?.context===ctx){
         const same=previous.transport.matchesPrepared(project,tick);
         const renewal=previous.transport.initialRenewalDelay();
@@ -318,7 +322,9 @@ export class SY1StudioEngine {
             const valid=same?await previous.transport.renewInitialStandby(project,tick):
               await previous.transport.refreshStandby(project,tick);
             if(valid&&this.sharedStandby===previous){
-              previous.ready=true;this.completeOpeningPreparation(true);this.scheduleSharedStandby();return;
+              previous.ready=true;
+              if(isPreparedForCurrentRequest())this.completeOpeningPreparation(true);
+              this.scheduleSharedStandby();return;
             }
           }catch{}
           if(this.sharedStandby===previous){this.clearSharedStandby();this.completeOpeningPreparation(false);this.scheduleSharedStandby();}
@@ -342,7 +348,7 @@ export class SY1StudioEngine {
             // notifications occurred. Play still checks the exact current
             // workload independently; this only avoids a duplicate export
             // in the completion notification.
-            if(preparationRevision===this.projectNotificationRevision&&transport.matchesPrepared(project,tick))
+            if(isPreparedForCurrentRequest()&&transport.matchesPrepared(project,tick))
               this.completeOpeningPreparation(true);
           }
           this.scheduleSharedStandby();
@@ -791,7 +797,7 @@ export class SY1StudioEngine {
 
   private notify(): void {
     if (this.sharedDrumBatch) return;
-    this.projectNotificationRevision++;
+    this.projectSession.changed();
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
     this.scheduleSharedStandby();
     this.stateListeners.forEach((cb) => cb());
@@ -1465,9 +1471,12 @@ export class SY1StudioEngine {
 
   seekToTick(tick: number): void {
     if(this.sharedTransport){
-      if (!this.recording && !this.sharedPreparing) void this.sharedTransport.seek(Math.max(0, Math.min(this.getTotalTicks() - 1, Math.round(tick))))
-        .then(next => { if (next !== null) { this.playheadTick = next; this.notify(); } })
-        .catch(reason => this.sharedError(reason));
+      const transport = this.sharedTransport;
+      const generation = this.projectSession.getGeneration();
+      const current = () => this.sharedTransport === transport && this.projectSession.getGeneration() === generation;
+      if (!this.recording && !this.sharedPreparing) void transport.seek(Math.max(0, Math.min(this.getTotalTicks() - 1, Math.round(tick))))
+        .then(next => { if (current() && next !== null) { this.playheadTick = next; this.notifyTransportState(); } })
+        .catch(reason => { if (current()) this.sharedError(reason); });
       return;
     }
     if(this.nativeSession){try{this.nativeSession.seek(tick);}catch(e){this.nativeSession.error(e);}return;}
@@ -1494,7 +1503,8 @@ export class SY1StudioEngine {
       this.cursorAudioTime = startAt;
       this.cursorTick = clamped;
     }
-    this.notify();
+    this.scheduleSharedStandby();
+    this.notifyTransportState();
   }
 
   seekToBar(bar1Indexed: number): void {
@@ -2990,6 +3000,7 @@ export class SY1StudioEngine {
 
     let nextId = createProjectId();
     while (nextId === this.projectId) nextId = createProjectId();
+    this.projectSession.invalidate();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(opts.name ?? "Untitled Project");
     this.applyMasterTrim(import.meta.env?.MODE==="candidate" ? -6 : 0);
@@ -3047,6 +3058,7 @@ export class SY1StudioEngine {
     }
     let nextId = createProjectId();
     while (nextId === this.projectId) nextId = createProjectId();
+    this.projectSession.invalidate();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(newName || `${this.projectName} Copy`);
     this.notify();

@@ -7,7 +7,7 @@ const url=new URL(process.argv[2]??'http://127.0.0.1:4178/ipad/');
 const expectedRevision=process.env.MOWJ_EXPECT_REVISION;
 const browser=await (name==='webkit'?webkit:chromium).launch({headless:true});
 const results=[];
-const scenarios=[
+const allScenarios=[
  {label:'small-immediate-play',tracks:1,bars:8,notesPerBar:4,action:'play',waitReady:false},
  {label:'dense-immediate-play',tracks:4,bars:32,notesPerBar:16,action:'play',waitReady:false},
  {label:'dense-prepared-play',tracks:4,bars:32,notesPerBar:16,action:'play',waitReady:true},
@@ -15,10 +15,17 @@ const scenarios=[
  {label:'dense-prepared-record',tracks:4,bars:32,notesPerBar:16,action:'record',waitReady:true},
  {label:'delayed-storage-race',tracks:4,bars:32,notesPerBar:16,action:'play',waitReady:false,delay:1500}
 ];
+const measured = Number(process.env.MOWJ_RESTORE_REPETITIONS ?? 0);
+assert.ok(Number.isInteger(measured) && (measured === 0 || measured >= 30));
+const scenarios = measured ? allScenarios.filter(s =>
+ s.label === 'dense-immediate-play' || s.label === 'dense-immediate-record') : allScenarios;
+const warmups = measured ? 2 : 0;
+const queue = Array.from({length: measured + warmups || 1}, (_, repetition) =>
+ scenarios.map(scenario => ({scenario, repetition, warmup: repetition < warmups}))).flat();
 const clean=p=>{const {savedAt,...rest}=p;return rest;};
-for(const scenario of scenarios){
+for(const {scenario,repetition,warmup} of queue){
  const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834}});
- const evidence={browser:name,revision:expectedRevision,scenario,passed:false};
+ const evidence={browser:name,revision:expectedRevision,scenario,repetition,warmup,passed:false};
  let page;
  try{
   // Use real stored project data, not a post-reload loadProject() fixture.
@@ -133,7 +140,9 @@ for(const scenario of scenarios){
    return e.isPlaying()&&!e.getTransportPending()&&e.getSharedStartDiagnostics()?.firstPcmMs!=null&&e.getSharedAudioDiagnostics()?.outputPeak>0&&
     (action!=='record'||e.isRecording()&&e.recorder?.firstFrame!=null);
   },scenario.action,{timeout:20000});
-  const after=await page.evaluate(()=>({audit:restoreAudit,start:SY1_STUDIO.engine.getSharedStartDiagnostics(),project:SY1_STUDIO.engine.exportProject(),state:SY1_STUDIO.engine.getTransportSnapshot(),origin:performance.timeOrigin,observed:performance.now()}));
+  const after=await page.evaluate(()=>({audit:restoreAudit,start:SY1_STUDIO.engine.getSharedStartDiagnostics(),project:SY1_STUDIO.engine.exportProject(),state:SY1_STUDIO.engine.getTransportSnapshot(),origin:performance.timeOrigin,observed:performance.now(),
+   audio:SY1_STUDIO.engine.getSharedAudioDiagnostics(),
+   heapUsedBytes:performance.memory?.usedJSHeapSize??null}));
   const tap=after.audit.taps.find(x=>x.id===action.slice(1));assert.ok(tap?.trusted);
   evidence.after={...after,project:undefined};
   evidence.tapToPCM=Number.isFinite(after.start?.trace?.requestEpochMs)?Math.max(0,after.start.trace.requestEpochMs-after.origin-tap.at)+after.start.firstPcmMs:after.start.firstPcmMs;
@@ -169,5 +178,23 @@ for(const scenario of scenarios){
  finally{results.push(evidence);console.log('MOWJ_RESTORE_EVIDENCE',JSON.stringify(evidence));await context.close();}
 }
 await browser.close();
-await writeFile(process.env.REPORT_PATH??'project-restore-'+name+'.json',JSON.stringify({browser:name,revision:expectedRevision,results},null,2));
+const summarize = values => {
+ const sorted=values.filter(Number.isFinite).sort((a,b)=>a-b);
+ if(!sorted.length)return null;
+ const percentile=p=>sorted[Math.ceil(p*sorted.length)-1];
+ return {n:sorted.length,p50:percentile(.5),p95:percentile(.95),worst:sorted.at(-1)};
+};
+const summary=Object.fromEntries(scenarios.map(s=>{
+ const rows=results.filter(r=>r.scenario.label===s.label&&!r.warmup);
+ return [s.label,{
+  failed:rows.filter(r=>!r.passed).length,
+  openToRendered:summarize(rows.map(r=>r.openToRendered)),
+  tapToPCM:summarize(rows.map(r=>r.tapToPCM)),
+  frameGaps:summarize(rows.map(r=>r.after?.audio?.frameGaps)),
+  renderLoad:summarize(rows.map(r=>r.after?.audio?.renderLoad)),
+  heapUsedBytes:summarize(rows.map(r=>r.after?.heapUsedBytes)),
+  longTaskMs:summarize(rows.filter(r=>r.after).map(r=>r.after.audit.longTasks.reduce((ms,t)=>ms+t.duration,0)))
+ }];
+}));
+await writeFile(process.env.REPORT_PATH??'project-restore-'+name+'.json',JSON.stringify({browser:name,revision:expectedRevision,summary,results},null,2));
 assert.ok(results.every(x=>x.passed),'Saved-project lifecycle qualification failed; inspect full evidence');

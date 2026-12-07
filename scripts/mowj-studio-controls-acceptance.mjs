@@ -18,7 +18,7 @@ for(const file of ['studio-panel.ts','studio-instrument.ts','instrument-controls
 }
 const browser=await type.launch({headless:true});
 const results=[],covered=new Set(),groups=[];
-const plannedGroups=['transport','settings','workspace','project','region-editing','instrument','drums','exports','project-lifecycle','arp-close','bushehr-pads','kit-library'];
+const plannedGroups=['transport','settings','workspace','project','region-editing','instrument','drums','exports','project-lifecycle','recovery-integrity','arp-close','bushehr-pads','kit-library'];
 // Do not count unrendered legacy handlers as tested controls.
 const unrendered=['close-studio','drum-pick-kit','open-browser-for-track','track-drum-live'];
 async function scan(dir){
@@ -459,6 +459,62 @@ async function runGroup(group){
   await tap('#st-unsaved-discard-btn','discard-unsaved-action',id=>SY1_STUDIO.engine.getProjectId()===id&&SY1_STUDIO.engine.getBpm()===133,original);
   await tap('#st-open-btn','toggle-open-drawer',open);
   await tap('[data-st-action="restore-autosave"]','restore-autosave',()=>document.querySelector('#st-status')?.textContent?.startsWith('Recovered '));
+ }
+
+ if(group==='recovery-integrity'){
+  // Two real database connections observe the same initial recovery generation.
+  const second=await context.newPage();
+  await second.goto(base);
+  await second.waitForFunction(()=>!!window.SY1_STUDIO);
+  await second.evaluate(()=>SY1_STUDIO.ready);
+  const initial=await page.evaluate(()=>SY1_STUDIO.storage.loadAutosave());
+  assert.ok(initial.ok);
+  const firstWrite=await page.evaluate(async()=>{
+   const {engine,storage}=SY1_STUDIO;
+   return storage.saveAutosave({...engine.exportProject(),name:'Owning tab'});
+  });
+  assert.ok(firstWrite.ok,JSON.stringify(firstWrite));
+  const staleWrite=await second.evaluate(async()=>{
+   const {engine,storage}=SY1_STUDIO;
+   await storage.loadAutosave();
+   return storage.saveAutosave({...engine.exportProject(),name:'Stale tab'});
+  });
+  assert.equal(staleWrite.kind,'conflict');
+  await second.close();
+  assert.equal((await page.evaluate(()=>SY1_STUDIO.storage.loadAutosave())).data.project.name,'Owning tab');
+  const rejected=await page.evaluate(()=>SY1_STUDIO.storage.saveAutosave(SY1_STUDIO.engine.exportProject(),()=>false));
+  assert.equal(rejected.kind,'stale');
+
+  // Corrupt the slot through the actual IndexedDB record, then exercise the
+  // public recovery controls after a new load.
+  await page.evaluate(()=>new Promise((resolve,reject)=>{
+   const open=indexedDB.open('mowj-ipad-preview-db');
+   open.onerror=()=>reject(open.error);
+   open.onsuccess=()=>{
+    const db=open.result,tx=db.transaction('autosave','readwrite');
+    tx.oncomplete=()=>{db.close();resolve();};
+    tx.onabort=()=>reject(tx.error);
+    tx.objectStore('autosave').put({slot:'latest',updatedAt:42,project:{name:'Damaged recovery payload'}});
+   };
+  }));
+  await page.reload();
+  await page.waitForFunction(()=>!!window.SY1_STUDIO);
+  await page.evaluate(()=>SY1_STUDIO.ready);
+  await page.evaluate(()=>SY1_STUDIO.open());
+  await page.locator('#st-open-btn').tap();
+  const file=page.waitForEvent('download');
+  await tap('[data-st-action="export-corrupted-autosave"]','export-corrupted-autosave',()=>true,undefined,async()=>{
+   const download=await file;
+   const payload=JSON.parse(await readFile(await download.path(),'utf8'));
+   assert.equal(payload.project.name,'Damaged recovery payload');
+  });
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.locator('[data-st-action="discard-corrupted-autosave"]').tap();
+  assert.equal((await page.evaluate(()=>SY1_STUDIO.storage.loadAutosave())).kind,'corrupt');
+  page.once('dialog',dialog=>dialog.accept());
+  await tap('[data-st-action="discard-corrupted-autosave"]','discard-corrupted-autosave',
+   ()=>document.querySelector('#st-status')?.textContent==='Corrupted autosave discarded');
+  assert.deepEqual(await page.evaluate(()=>SY1_STUDIO.storage.loadAutosave()),{ok:true,data:null});
  }
 
  if(group==='arp-close'){

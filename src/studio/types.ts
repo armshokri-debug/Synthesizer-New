@@ -159,7 +159,7 @@ export interface StudioSavedProjectMeta {
   noteCount: number;
 }
 
-export type StorageErrorKind = "unavailable" | "quota" | "corrupt" | "io";
+export type StorageErrorKind = "unavailable" | "quota" | "corrupt" | "io" | "stale" | "conflict";
 
 export interface StudioTransportSnapshot {
   projectId: string;
