@@ -152,6 +152,26 @@ try {
         const restart=await status();
         assert.deepEqual(restart.faults,[]);
         console.log('GEMINI_OVERLAPPING_RESTART',JSON.stringify({browser:process.env.BROWSER,url:url.href,start:restart.start}));
+        // A project transition invalidates queued transport intent before its
+        // asynchronous storage read completes. Do not start the old project.
+        for (const action of ['play','record']) {
+          await page.evaluate(async action=>{
+            const engine=SY1_STUDIO.engine;
+            const stopping=engine.stop();
+            const pending=action==='play'?engine.togglePlayback():engine.toggleRecording({midiOnly:true});
+            engine.projectSession.invalidate();
+            await Promise.all([stopping,pending]);
+          },action);
+          await page.waitForFunction(()=>{
+            const engine=SY1_STUDIO.engine;
+            return !engine.isPlaying()&&!engine.isRecording()&&!engine.getTransportPending();
+          },null,{timeout:12000});
+          assert.deepEqual((await status()).faults,[]);
+          // Reestablish a real running graph for the next overlap.
+          await page.locator('#st-play-btn:visible').first().tap();
+          await page.waitForFunction(()=>SY1_STUDIO.engine.isPlaying()&&SY1_STUDIO.engine.getSharedStartDiagnostics()?.firstPcmMs!=null,null,{timeout:12000});
+        }
+        console.log('PASS superseded queued Play and Record cannot restart an older project generation');
       }
       const wasmRequests=await page.evaluate(()=>performance.getEntriesByType('resource')
         .filter(entry=>new URL(entry.name).pathname.endsWith('/shared-studio/studio.wasm'))

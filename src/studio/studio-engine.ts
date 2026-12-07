@@ -453,6 +453,7 @@ export class SY1StudioEngine {
     const mark=trace?(label:string)=>trace.main.push({label,ms:performance.now()-requestedAt}):undefined;
     if (!this.sharedStopping && (this.playing || this.finalizingRecord || this.sharedPreparing)) return;
     const epoch = this.transportEpoch;
+    const generation = this.projectSession.getGeneration();
     // Resume in the Play gesture, including Play while a Stop receipt is in flight.
     // WebKit can require transient activation even for an existing context.
     mark?.("unlockRequested");
@@ -463,7 +464,8 @@ export class SY1StudioEngine {
     // Begin registration at unlock, before waiting for a stop or graph prep.
     this.preloadSharedWorklet(context);
     if(this.sharedStopping)await this.sharedStopping;
-    if(epoch!==this.transportEpoch || this.playing || this.finalizingRecord ||
+    if(epoch!==this.transportEpoch || generation!==this.projectSession.getGeneration() ||
+       this.projectMutation || this.playing || this.finalizingRecord ||
        this.sharedPreparing || this.sharedStopping) return;
     this.stopDrumPreview();
     this.allNotesOff();
@@ -553,8 +555,8 @@ export class SY1StudioEngine {
       if (epoch === this.transportEpoch) {
         this.sharedPreparing = false;
         this.completeOpeningPreparation(this.playing);
+        this.notify();
       }
-      this.notify();
     }
   }
 
@@ -1762,9 +1764,13 @@ export class SY1StudioEngine {
     if(this.sharedTransportActive()){
       unlockAudio();
       const epoch=this.transportEpoch;
+      const generation=this.projectSession.getGeneration();
+      const current=()=>epoch===this.transportEpoch &&
+        generation===this.projectSession.getGeneration() && !this.projectMutation;
       if(this.sharedStopping)await this.sharedStopping;
+      if(!current())return;
       if(this.sharedPreparing&&this.sharedPlayOperation)await this.sharedPlayOperation;
-      if(epoch!==this.transportEpoch)return;
+      if(!current())return;
       if(this.finalizingRecord||this.preparingFiniteScores||this.sharedPreparing)
         throw Error("The previous transport command is still finishing.");
     }
