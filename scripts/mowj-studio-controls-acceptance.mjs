@@ -2,7 +2,7 @@
 // being checked. Fixtures and read-only state assertions use the Studio API.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {readFile} from 'node:fs/promises';
+import {readFile,readdir} from 'node:fs/promises';
 const {chromium,webkit,devices}=createRequire(import.meta.url)(process.env.PW_ROOT);
 const browserName=process.env.BROWSER==='webkit'?'webkit':'chromium';
 const type=browserName==='webkit'?webkit:chromium;
@@ -18,7 +18,25 @@ for(const file of ['studio-panel.ts','studio-instrument.ts','instrument-controls
 }
 const browser=await type.launch({headless:true});
 const results=[],covered=new Set(),groups=[];
-const plannedGroups=['transport','settings','workspace','project','region-editing','instrument','drums','exports','project-lifecycle'];
+const plannedGroups=['transport','settings','workspace','project','region-editing','instrument','drums','exports','project-lifecycle','arp-close','bushehr-pads','kit-library'];
+// Do not count unrendered legacy handlers as tested controls.
+const unrendered=['close-studio','drum-pick-kit','open-browser-for-track','track-drum-live'];
+async function scan(dir){
+ const found=[];
+ for(const item of await readdir(dir,{withFileTypes:true})){
+  const url=new URL(item.name+(item.isDirectory()?'/':''),dir);
+  if(item.isDirectory())found.push(...await scan(url));
+  else if(/\.(ts|tsx|js|jsx|mjs|html)$/.test(item.name))found.push({path:url.pathname,content:await readFile(url,'utf8')});
+ }
+ return found;
+}
+const sources=await scan(new URL('../src/',import.meta.url));
+sources.push({path:'index.html',content:await readFile(new URL('../index.html',import.meta.url),'utf8')});
+for(const action of unrendered){
+ const locations=sources.flatMap(f=>f.content.split('\n').flatMap((line,i)=>line.includes(action)?[{path:f.path,line:i+1,text:line.trim()}]:[]));
+ assert.equal(locations.length,1,'legacy action acquired a renderer or new reference: '+JSON.stringify(locations));
+ assert.ok(locations[0].path.endsWith('/ui/studio-panel.ts')&&locations[0].text.startsWith('case "'+action+'"'),'unproven unrendered action '+action);
+}
 async function runGroup(group){
  const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834},acceptDownloads:true});
  let page,lastAction=null,failure;
@@ -428,6 +446,61 @@ async function runGroup(group){
   await tap('[data-st-action="restore-autosave"]','restore-autosave',()=>document.querySelector('#st-status')?.textContent?.startsWith('Recovered '));
  }
 
+ if(group==='arp-close'){
+  await tap('#st-tab-instrument','open-track-instrument',()=>document.querySelector('#sy1-panel').dataset.studioInstrument==='true');
+  await page.locator('#kb-arp').tap();
+  await wait(()=>!!document.querySelector('.st-arp-pop')&&document.querySelector('#kb-arp').getAttribute('aria-expanded')==='true');
+  const before=await page.evaluate(()=>JSON.stringify(SY1_STUDIO.engine.getFocusedTrack().patch));
+  await tap('[data-st-action="close-arp"]','close-arp',before=>!document.querySelector('.st-arp-pop')&&document.querySelector('#kb-arp').getAttribute('aria-expanded')==='false'&&JSON.stringify(SY1_STUDIO.engine.getFocusedTrack().patch)===before,before);
+  await page.locator('#kb-arp').tap();
+  await wait(()=>!!document.querySelector('.st-arp-pop'));
+  await tap('[data-st-action="close-arp"]','close-arp',()=>!document.querySelector('.st-arp-pop'));
+ }
+ if(group==='bushehr-pads'){
+  await page.evaluate(()=>{
+   const e=SY1_STUDIO.engine;e.setTrackMachine('control-lead','bushehr');e.setFocusedTrack('control-lead');e.setTrackMute('control-backing',true);
+  });
+  const expected={kick:36,rim:37,snare:38,clap:39,ch:42,tom:45,oh:46,bell:56};
+  await tap('#st-rec-btn','record',recordingReady);
+  await tap('#st-tab-instrument','open-track-instrument',()=>document.querySelector('#sy1-panel .synth-panel')?.dataset.machine==='bushehr');
+  await tap('[data-st-action="inst-page"][data-st-page="sound"]','inst-page',()=>document.querySelector('#sy1-panel .synth-panel').dataset.page==='sound');
+  for(const [voice,midi] of Object.entries(expected)){
+   const selector='[data-st-action="drum-audition"][data-st-drum-voice="'+voice+'"]';
+   await tap(selector,'drum-audition',({voice,midi})=>{
+    const e=SY1_STUDIO.engine,t=e.getTrack('control-lead');
+    return document.querySelector('[data-st-action="drum-audition"][data-st-drum-voice="'+voice+'"]')?.getAttribute('aria-pressed')==='true'&&
+      t.events.filter(x=>x.type==='noteOn'&&x.midi===midi).length===1;
+   },{voice,midi});
+  }
+  await tap('#st-inst-back-btn','close-track-instrument',()=>!document.querySelector('#sy1-studio').hidden);
+  await tap('#st-stop-btn','stop',stopped);
+  const evidence=await page.evaluate(async()=>{
+    const e=SY1_STUDIO.engine,t=e.getLastLiveTake(),events=e.getTrack('control-lead').events;
+    const bytes=new Uint8Array(await t.wav.arrayBuffer());
+    return {hits:events.filter(x=>x.type==='noteOn').map(x=>x.midi),frames:t.frames,bytes:bytes.length,nonzero:bytes.subarray(44).some(b=>b!==0),warning:e.getTransportSnapshot().liveRecWarning};
+  });
+  assert.deepEqual(evidence.hits.sort((a,b)=>a-b),Object.values(expected).sort((a,b)=>a-b),'wrong or duplicate drum MIDI');
+  assert.ok(evidence.nonzero&&evidence.frames>0&&evidence.bytes>44);assert.equal(evidence.warning,'');
+  console.log('MOWJ_BUSHEHR_PAD_EVIDENCE',JSON.stringify({browser:browserName,...evidence}));
+ }
+ if(group==='kit-library'){
+  await page.evaluate(()=>{const e=SY1_STUDIO.engine;e.setTrackMachine('control-lead','bushehr');e.setFocusedTrack('control-lead');});
+  await tap('#st-tab-instrument','open-track-instrument',()=>document.querySelector('#sy1-panel .synth-panel')?.dataset.machine==='bushehr');
+  const nativeTap=async(selector,expect,arg)=>{
+   const loc=page.locator(selector).filter({visible:true}).first();
+   await loc.tap();await wait(expect,arg);
+  };
+  await nativeTap('#preset-btn',()=>!!document.querySelector('.lib-pop'));
+  await nativeTap('[data-lib-tab="kits"]',()=>document.querySelector('[data-lib-tab="kits"]')?.getAttribute('aria-selected')==='true');
+  const before=await page.evaluate(()=>SY1_STUDIO.engine.getFocusedTrack().presetId);
+  const kit=await page.locator('[data-lib-pick]').filter({visible:true}).evaluateAll((els,before)=>els.map(x=>x.dataset.libPick).find(id=>'kit:'+id!==before),before);
+  assert.ok(kit);
+  await nativeTap('[data-lib-pick="'+kit+'"]',kit=>SY1_STUDIO.engine.getFocusedTrack().presetId==='kit:'+kit,kit);
+  await nativeTap('[data-lib-close]',()=>!document.querySelector('.lib-pop'));
+  await tap('#st-inst-back-btn','close-track-instrument',()=>!document.querySelector('#sy1-studio').hidden);
+  console.log('MOWJ_KIT_LIBRARY_EVIDENCE',JSON.stringify({browser:browserName,before,selected:'kit:'+kit}));
+ }
+
  assert.deepEqual(errors,[]);
  }catch(error){
    failure=error;
@@ -450,7 +523,8 @@ async function runGroup(group){
 try{
  for(const group of plannedGroups)await runGroup(group);
 }finally{
- console.log('MOWJ_CONTROL_ACCEPTANCE',JSON.stringify({browser:browserName,complete:groups.length===plannedGroups.length&&groups.every(g=>g.passed),handlers:inventory.length,groups,verifiedTrustedActions:[...covered].sort(),notVerifiedByThisSuite:inventory.filter(a=>!covered.has(a)),results}));
+ console.log('MOWJ_CONTROL_ACCEPTANCE',JSON.stringify({browser:browserName,complete:groups.length===plannedGroups.length&&groups.every(g=>g.passed),handlers:inventory.length,groups,verifiedTrustedActions:[...covered].sort(),notVerifiedByThisSuite:inventory.filter(a=>!covered.has(a)),unrenderedHandlers:unrendered,unverifiedRendered:inventory.filter(a=>!covered.has(a)&&!unrendered.includes(a)),results}));
  await browser.close();
 }
 assert.ok(groups.length===plannedGroups.length&&groups.every(g=>g.passed),'One or more independent Studio control groups failed');
+assert.deepEqual(inventory.filter(a=>!covered.has(a)).sort(),[...unrendered].sort(),'Rendered handler coverage incomplete');
