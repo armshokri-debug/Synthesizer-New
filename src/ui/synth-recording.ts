@@ -38,6 +38,8 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     frame = 0;
     root.hidden = engine.isActive()&&!isStudioInstrumentFocusOpen();
     const state = engine.getTransportSnapshot(), settings = engine.getRecordingSettings(), count = engine.getCountInBeat();
+    const loading=isStudioProjectTransitionPending();
+    const preparing=engine.isActive()&&!state.playing&&!state.recording&&!engine.getTransportPending()&&engine.getProjectPreparationState()==="preparing";
     if (ownsPatternClock && ((!state.recording && !busy) || engine.isActive())) releasePatternClock();
     if (captureTrackId && !state.recording && !busy) {
       captureTrackId = null;
@@ -49,13 +51,16 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     $("sr-play").setAttribute("aria-pressed", String(state.playing));
     $("sr-click").setAttribute("aria-pressed", String(settings.metronome));
     $("sr-count-in").setAttribute("aria-pressed", String(settings.countIn));
-    ($("sr-record") as HTMLButtonElement).disabled = busy;
+    ($("sr-record") as HTMLButtonElement).disabled = busy||loading||preparing;
+    ($("sr-play") as HTMLButtonElement).disabled = loading||preparing;
+    for(const id of ["sr-stop","sr-click","sr-count-in"])($<HTMLButtonElement>(id)).disabled=loading;
+    for(const id of ["sr-bpm","sr-click-volume"])($<HTMLInputElement>(id)).disabled=loading;
     if (document.activeElement !== $("sr-bpm")) $("sr-bpm").setAttribute("value", String(state.bpm));
     if (document.activeElement !== $("sr-bpm")) ($<HTMLInputElement>("sr-bpm")).value = String(state.bpm);
     if (document.activeElement !== $("sr-click-volume")) ($<HTMLInputElement>("sr-click-volume")).value = String(settings.clickVolume);
     $("sr-position").textContent = count ? `IN : ${count}` : `${String(state.currentBar).padStart(2,"0")} : ${state.currentBeat}`;
     const modeLabel = settings.mode === "takes" ? "New Take" : settings.mode === "replace" ? "Replace" : "MIDI overdub";
-    const status = error || (busy ? "Preparing…" : count ? "Count-in" : state.recording ? `Recording · ${modeLabel}` : state.playing ? `Playing · ${state.projectName}` : `Ready · ${state.projectName} · ${modeLabel}`);
+    const status = error || (loading?"Loading project…":preparing?"Preparing audio engine…":busy ? "Preparing…" : count ? "Count-in" : state.recording ? `Recording · ${modeLabel}` : state.playing ? `Playing · ${state.projectName}` : `Ready · ${state.projectName} · ${modeLabel}`);
     if ($("sr-status").textContent !== status) $("sr-status").textContent = status;
     root.dataset.hasError=String(!!error);
     root.dataset.state = count ? "count-in" : state.recording ? "recording" : state.playing ? "playing" : "idle";
@@ -74,10 +79,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     if (!id) return;
     // The standalone strip must not mutate or save the temporary project
     // while IndexedDB restoration or a project replacement is in flight.
-    if(isStudioProjectTransitionPending()){
-      if(id==="sr-play"||id==="sr-record"){await options.ready;}
-      if(isStudioProjectTransitionPending()||id==="sr-stop")return;
-    }
+    if(isStudioProjectTransitionPending())return;
     error = "";
     try {
       if (id === "sr-record" || id === "sr-play") engine.prepareAudioSync();
@@ -153,7 +155,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     if(!engine.isActive()&&track?.machineId===getMachine().id){track.loadPatchSnapshot({...getSynthPatch()},getSynthPresetId(),"Custom",track.machineId);options.autosave();}
   });
   onMachineChange(()=>{if(captureTrackId&&!engine.isActive()){void finish();}else refresh();});
-  engine.onChange(refresh);document.addEventListener("sy1-view-change",refresh);refresh();
+  engine.onChange(refresh);document.addEventListener("sy1-view-change",refresh);void options.ready.then(refresh,refresh);refresh();
   return {
     captureController(cmd:number,d1:number,d2:number,channel:number) {
       const selected=getMidiChannel();

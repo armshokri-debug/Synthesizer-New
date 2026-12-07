@@ -1,7 +1,7 @@
 name: Saved project restore baseline (published artifact, no deployment)
 on:
   push:
-    branches: [audit/mowj-project-readiness]
+    branches: [audit/mowj-project-readiness, dev/mowj-architecture]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
       matrix:
         browser: [chromium, webkit]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +29,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/site/ipad"
           gh run download 47662584206 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/site/ipad"
           test "$(cat "$RUNNER_TEMP/site/ipad/source-commit.txt")" = 4c622a52c80c5bfebcc65c8f5b333eb25f599acd
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - name: Build exact candidate with previously qualified renderer bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VITE_MOWJ_IPAD_PREVIEW: '1'
+        run: |
+          set -euo pipefail
+          sha256sum -c native/web/gemini-resources.sha256
+          for file in public/shared-studio/*.wasm; do cmp "$file" "$RUNNER_TEMP/site/ipad/shared-studio/$(basename "$file")"; done
+          for file in src/engine/shared/*.mjs; do cmp "$file" "public/shared-studio/$(basename "$file")"; done
+          npm ci
+          npm run lint
+          npm run build:studio
+          diff -r public/shared-studio dist/shared-studio
+          mkdir -p "$RUNNER_TEMP/site/candidate"
+          cp -a dist/. "$RUNNER_TEMP/site/candidate/"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/site/candidate/source-commit.txt"
       - name: Install pinned browser
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
@@ -38,17 +57,33 @@ jobs:
           PW_ROOT: ${{ runner.temp }}/browser/node_modules/playwright
           BROWSER: ${{ matrix.browser }}
           MOWJ_EXPECT_REVISION: 4c622a52c80c5bfebcc65c8f5b333eb25f599acd
-          REPORT_PATH: ${{ runner.temp }}/project-restore.json
+          REPORT_PATH: ${{ runner.temp }}/project-restore-baseline.json
         run: |
           set -euo pipefail
           python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" > "$RUNNER_TEMP/server.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ipad/ >/dev/null && break; sleep 1; done
-          node scripts/mowj-project-restore-audit.mjs http://127.0.0.1:4178/ipad/
+          baseline=0
+          node scripts/mowj-project-restore-audit.mjs http://127.0.0.1:4178/ipad/ || baseline=$?
+          candidate=0
+          REPORT_PATH="$RUNNER_TEMP/project-restore-candidate.json" MOWJ_EXPECT_REVISION="$GITHUB_SHA" node scripts/mowj-project-restore-audit.mjs http://127.0.0.1:4178/candidate/ || candidate=$?
+          python3 - "$RUNNER_TEMP/project-restore-baseline.json" "$RUNNER_TEMP/project-restore-candidate.json" "$baseline" "$candidate" <<'PY'
+          import json,sys
+          a,b=[json.load(open(p)) for p in sys.argv[1:3]]
+          assert len(a['results'])==len(b['results'])==6
+          for x,y in zip(a['results'],b['results']):
+              assert x['scenario']==y['scenario']
+              if not x['passed']:
+                  assert x['scenario']['label']=='delayed-storage-race' and x['earlyInteractive'] is True and 'transport exposed before project hydration' in x['error'],x
+              print('MOWJ_RESTORE_AB',json.dumps({'browser':a['browser'],'scenario':x['scenario']['label'],'baseline':{k:x.get(k) for k in ['passed','tapToPCM','tapToObserved','openToRendered','openToObserved','earlyInteractive']},'candidate':{k:y.get(k) for k in ['passed','tapToPCM','tapToObserved','openToRendered','openToObserved','earlyInteractive']}}))
+          assert int(sys.argv[4])==0 and all(x['passed'] for x in b['results']), 'candidate failed lifecycle acceptance'
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: project-restore-baseline-${{ matrix.browser }}
-          path: ${{ runner.temp }}/project-restore.json
+          name: project-restore-comparison-${{ matrix.browser }}
+          path: |
+            ${{ runner.temp }}/project-restore-baseline.json
+            ${{ runner.temp }}/project-restore-candidate.json
           if-no-files-found: error

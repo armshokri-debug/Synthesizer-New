@@ -46,8 +46,8 @@ for(const scenario of scenarios){
    return snapshot;
   },scenario);
   // New document with same browser storage; instrumentation starts before app scripts.
-  await page.addInitScript(({delay})=>{
-   window.restoreAudit={taps:[],faults:[],contexts:[],idb:[],openedAt:null,hydratedAt:null,hydrated:false,readyResult:null,longTasks:[]};
+  await page.addInitScript(({delay,expectedId})=>{
+   window.restoreAudit={taps:[],faults:[],contexts:[],idb:[],openedAt:null,hydratedAt:null,hydrated:false,readyResult:null,longTasks:[],earlyInteractive:false,earlySamples:[]};
    const a=restoreAudit;
    try{new PerformanceObserver(list=>{for(const t of list.getEntries())a.longTasks.push({start:t.startTime,duration:t.duration});}).observe({type:'longtask',buffered:true});}catch{}
    const orig=window.AudioContext||window.webkitAudioContext;
@@ -65,7 +65,12 @@ for(const scenario of scenarios){
    const descriptor=Object.getOwnPropertyDescriptor(IDBTransaction.prototype,'oncomplete');
    if(delay&&(!descriptor?.set||!descriptor.configurable))throw Error('Cannot instrument IDB transaction completion');
    if(descriptor?.set&&descriptor.configurable){
-    let delayed=false;
+    let delayed=false;let releaseRead=null;
+    document.addEventListener('pointerup',e=>{
+     if(e.isTrusted&&e.target.closest?.('#open-studio-btn')&&releaseRead){
+      const release=releaseRead;releaseRead=null;setTimeout(release,delay);
+     }
+    },true);
     Object.defineProperty(IDBTransaction.prototype,'oncomplete',{...descriptor,set(fn){
      const tx=this,autosave=tx.mode==='readonly'&&tx.objectStoreNames.contains('autosave');
      if(!autosave||typeof fn!=='function')return descriptor.set.call(tx,fn);
@@ -73,7 +78,14 @@ for(const scenario of scenarios){
      return descriptor.set.call(tx,function(event){
       const entry={begin,complete:performance.now(),delivered:null,delayed:!!delay&&!delayed};a.idb.push(entry);
       const finish=()=>{entry.delivered=performance.now();fn.call(tx,event);};
-      if(entry.delayed){delayed=true;setTimeout(finish,delay);}else finish();
+      if(entry.delayed){
+       delayed=true;let done=false;
+       const release=()=>{if(done)return;done=true;finish();};
+       releaseRead=release;
+       // If the actual gesture preceded the IDB callback, still delay it.
+       if(a.taps.some(x=>x.id==='open-studio-btn'&&x.trusted))setTimeout(release,delay);
+       else setTimeout(release,10000);
+      }else finish();
      });
     }});
    }
@@ -88,9 +100,15 @@ for(const scenario of scenarios){
     const api=window.SY1_STUDIO;
     if(api&&!attached){attached=true;Promise.resolve(api.ready).then(v=>{a.hydrated=true;a.readyResult=v;a.hydratedAt=performance.now();},e=>a.faults.push(String(e)));}
     if(a.openedAt===null&&api?.isOpen())a.openedAt=performance.now();
-    requestAnimationFrame(observe);
-   };requestAnimationFrame(observe);
-  },{delay:scenario.delay??0});
+    if(api?.isOpen()&&api.engine.getProjectId()!==expectedId&&document.querySelector('#st-play-btn:not(:disabled)')){
+     if(!a.earlyInteractive)a.earlySamples.push({at:performance.now(),project:api.engine.getProjectId()});
+     a.earlyInteractive=true;
+    }
+   };
+   const tick=()=>{observe();requestAnimationFrame(tick);};
+   requestAnimationFrame(tick);
+   new MutationObserver(observe).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['disabled','hidden']});
+  },{delay:scenario.delay??0,expectedId:saved.id});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>!!window.SY1_STUDIO);
@@ -101,14 +119,14 @@ for(const scenario of scenarios){
   if(scenario.delay){
    // Capture whether an interactive old/default project is exposed while
    // storage is still pending. Do not actually record into the wrong project.
-   evidence.earlyInteractive=await page.evaluate(()=>!restoreAudit.hydrated&&!!document.querySelector('#st-play-btn:not(:disabled)'));
+   evidence.earlyInteractive=await page.evaluate(()=>restoreAudit.earlyInteractive);
    await page.waitForFunction(()=>restoreAudit.hydrated,undefined,{timeout:15000});
   }
   if(scenario.waitReady){
    await page.waitForFunction(()=>restoreAudit.hydrated&&SY1_STUDIO.engine.isSharedStandbyReady(),undefined,{timeout:20000});
   }
   const action=scenario.action==='record'?'#st-rec-btn':'#st-play-btn';
-  evidence.before=await page.evaluate(()=>({hydrated:restoreAudit.hydrated,project:SY1_STUDIO.engine.getProjectId(),standby:SY1_STUDIO.engine.isSharedStandbyReady(),at:performance.now()}));
+  evidence.before=await page.evaluate(()=>({hydrated:restoreAudit.hydrated,project:SY1_STUDIO.engine.getProjectId(),standby:SY1_STUDIO.engine.isSharedStandbyReady(),preparation:SY1_STUDIO.engine.getProjectPreparationState?.(),at:performance.now()}));
   await page.locator(action).tap({timeout:8000});
   await page.waitForFunction(action=>{
    const e=SY1_STUDIO.engine;
@@ -120,6 +138,11 @@ for(const scenario of scenarios){
   evidence.after={...after,project:undefined};
   evidence.tapToPCM=Number.isFinite(after.start?.trace?.requestEpochMs)?Math.max(0,after.start.trace.requestEpochMs-after.origin-tap.at)+after.start.firstPcmMs:after.start.firstPcmMs;
   evidence.tapToObserved=after.observed-tap.at;
+  const openTap=after.audit.taps.find(x=>x.id==='open-studio-btn');
+  evidence.openToRendered=evidence.tapToPCM+tap.at-openTap.at;
+  evidence.openToObserved=after.observed-openTap.at;
+  evidence.navigationToRendered=evidence.tapToPCM+tap.at;
+  evidence.preparationWait=tap.at-evidence.before.at;
   evidence.firstPCMMeasurement=Number.isFinite(after.start?.trace?.requestEpochMs)?'gesture-to-rendered':'handler-to-rendered';
   assert.equal(after.project.id,saved.id,'wrong project played');
   if(scenario.action==='record'){
@@ -134,7 +157,13 @@ for(const scenario of scenarios){
    assert.ok(take?.frames>0&&take.nonzero,'no real recorded audio');evidence.take=take;
   }
   assert.deepEqual(errors,[]);assert.deepEqual(after.audit.faults,[]);
-  if(scenario.delay){assert.ok(after.audit.idb.some(x=>x.delayed),'race injection not exercised');assert.equal(evidence.earlyInteractive,false,'transport exposed before project hydration');}
+  if(scenario.delay){
+   assert.ok(after.audit.idb.some(x=>x.delayed),'race injection not exercised');
+   const open=after.audit.taps.find(x=>x.id==='open-studio-btn');
+   assert.ok(open?.trusted&&!open.hydrated,'trusted open must occur while restore is pending');
+   evidence.earlyInteractive=after.audit.earlyInteractive;
+   assert.equal(evidence.earlyInteractive,false,'transport exposed before project hydration');
+  }
   evidence.passed=true;
  }catch(error){evidence.error=String(error);try{evidence.failure=await page?.evaluate(()=>({audit:window.restoreAudit,state:window.SY1_STUDIO?.engine.getTransportSnapshot(),status:document.querySelector('#st-status')?.textContent}));}catch{}}
  finally{results.push(evidence);console.log('MOWJ_RESTORE_EVIDENCE',JSON.stringify(evidence));await context.close();}

@@ -211,6 +211,8 @@ function beginProjectTransition(label:string):boolean{
 function endProjectTransition(){
   projectTransition=null;suppressNextAutosave=false;suppressDirtyTracking=false;
   renderStudioPanel();
+  // Refresh the standalone transport strip even when Studio is closed.
+  document.dispatchEvent(new Event("sy1-view-change"));
 }
 export function isStudioProjectTransitionPending():boolean{return projectTransition!==null||studioEngine.isProjectMutationPending();}
 let onCloseStudio: (() => void) | null = null;
@@ -400,7 +402,7 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     dockPinnedOpen = false;
     dockExpanded = false;
     const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
-    if(!saved.ok)throw Error(saved.message);
+    if(saved.ok===false)throw Error(saved.message);
     preserveFailedRecovery=false;
     markProjectSaved();
     openDrawerVisible = false;
@@ -453,7 +455,7 @@ export function hydrateStudioFromStorage():Promise<boolean>{
     if(!beginProjectTransition("Restoring saved project…"))return false;
     try{
       const res=await studioStorage.loadAutosave();
-      if(!res.ok){preserveFailedRecovery=true;setStatus(res.message+" · Autosave protected until explicit Save or Open.","error");return false;}
+      if(res.ok===false){preserveFailedRecovery=true;setStatus(res.message+" · Autosave protected until explicit Save or Open.","error");return false;}
       if(!res.data){setStatus("New project","info");return false;}
       await studioEngine.loadProject(res.data.project);
       markProjectSaved();
@@ -1239,6 +1241,12 @@ let deferredButtonRender=false;
 export function renderStudioPanel(): void {
   const container = document.getElementById("sy1-studio");
   if(!container||!studioEngine.isActive())return;
+  const transition=isStudioProjectTransitionPending();
+  // Region editors and their delegated gestures use separate listeners;
+  // inert protects the whole surface, not only its button handlers.
+  container.inert=transition;
+  const host=document.getElementById("sy1-panel");
+  if(host?.dataset.studioInstrument)host.inert=transition;
   if(studioButtonPress){deferredButtonRender=true;return;}
   if(isPianoRollNoteGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
@@ -1390,7 +1398,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     setStatus(String((event as CustomEvent).detail), "error");
     if (studioEngine.isActive()) renderStudioPanel();
   });
-  const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&target instanceof Element&&
+  const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&!isStudioProjectTransitionPending()&&target instanceof Element&&
     (instrumentFocusMode?!!target.closest("#sy1-panel[data-studio-instrument]"):container.contains(target));
   let releaseButtonTimer:ReturnType<typeof setTimeout>|null=null;
   const releaseButton=()=>{
@@ -1449,7 +1457,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   }:null);
 
   document.getElementById("kb-arp")?.addEventListener("click", () => {
-    if (!studioEngine.isActive() || !instrumentFocusMode) return;
+    if (!studioEngine.isActive() || !instrumentFocusMode || isStudioProjectTransitionPending()) return;
     const ft = studioEngine.getFocusedTrack();
     if (ft.isDrumTrack()) return;
     closeStudioOriental();
@@ -1457,7 +1465,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     renderStudioPanel();
   });
   document.getElementById("kb-oriental")?.addEventListener("click", () => {
-    if (!studioEngine.isActive() || !instrumentFocusMode) return;
+    if (!studioEngine.isActive() || !instrumentFocusMode || isStudioProjectTransitionPending()) return;
     const ft = studioEngine.getFocusedTrack();
     if (ft.isDrumTrack()) return;
     arpTrackKey = null;
@@ -1498,6 +1506,10 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     "keydown",
     (e) => {
       if (!studioEngine.isActive()) return;
+      if(isStudioProjectTransitionPending()){
+        if(e.key!=="Tab"){e.preventDefault();e.stopImmediatePropagation();}
+        return;
+      }
       if (!hasActiveModal()) {
         if ((e.code === "Space" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing && !exportMenuOpen && !openDrawerVisible && !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],.lib-pop,.mb-pop,.conn-pop,.daw-sheet,.st-region-menu,summary, .sk, [role=slider]"))) {
           e.preventDefault();e.stopImmediatePropagation();
@@ -2385,7 +2397,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
                 dockPinnedOpen = false;
                 dockExpanded = false;
                 const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
-                if(!saved.ok)throw Error(saved.message);
+                if(saved.ok===false)throw Error(saved.message);
                 preserveFailedRecovery=false;
                 syncCleanContentBaseline();
                 openDrawerVisible = false;
@@ -2513,7 +2525,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               dockPinnedOpen = false;
               dockExpanded = false;
               const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
-              if(!saved.ok)throw Error(saved.message);
+              if(saved.ok===false)throw Error(saved.message);
               preserveFailedRecovery=false;
               syncCleanContentBaseline();
               openDrawerVisible = false;
@@ -3325,6 +3337,8 @@ export function showStudioPanel(): void {
 }
 
 export function hideStudioPanel(): void {
+  const studio=document.getElementById("sy1-studio"),synth=document.getElementById("sy1-panel");
+  if(studio)studio.inert=false;if(synth)synth.inert=false;
   studioButtonPress=null;deferredButtonRender=false;
   restoreStandaloneInstrumentHost();
   stopPlayheadLoop();

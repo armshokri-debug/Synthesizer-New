@@ -212,10 +212,11 @@ export class SY1StudioEngine {
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private projectMutation=false;
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
+  private openingNeedsGesture=false;
   getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
     if(this.projectMutation)return "loading";
     if(this.openingPreparation==="preparing"&&!this.playing&&!this.recording&&!this.sharedPreparing){
-      return getAudioCtxIfAny()?.state==="running"?"preparing":"activation";
+      return !this.openingNeedsGesture&&getAudioCtxIfAny()?.state==="running"?"preparing":"activation";
     }
     return this.openingPreparation;
   }
@@ -233,6 +234,7 @@ export class SY1StudioEngine {
     if(this.active&&this.sharedTransportActive()){
       this.openingPreparation="preparing";
       this.prepareInitialSharedContext();
+      this.openingNeedsGesture=getAudioCtxIfAny()?.state!=="running";
       this.scheduleSharedStandby(0);
     }
     this.notifyTransportState();
@@ -240,6 +242,7 @@ export class SY1StudioEngine {
   private completeOpeningPreparation(ok:boolean){
     if(this.openingPreparation!=="preparing")return;
     this.openingPreparation=ok?"prepared":"retry";
+    this.openingNeedsGesture=false;
     this.notifyTransportState();
   }
   private sharedWorkerWarmup:AbortController|null=null;
@@ -330,7 +333,13 @@ export class SY1StudioEngine {
           // After the playback renderer is ready, warm the recorder without
           // putting its module registration on the ordinary Play path.
           if(!this.sharedPreparing&&!this.preparingRecord)void ensureRecorderWorklet(ctx);
-          this.completeOpeningPreparation(true);
+          // An edit may have happened while the worker was preparing. The
+          // readiness label must not certify a stale arrangement.
+          if(this.openingPreparation==="preparing"){
+            const latest=this.exportSharedPlayback();
+            const latestTick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
+            if(transport.matchesPrepared(latest,latestTick))this.completeOpeningPreparation(true);
+          }
           this.scheduleSharedStandby();
         }
       }).catch(()=>{if(this.sharedStandby===entry){this.clearSharedStandby();this.completeOpeningPreparation(false);}});
@@ -802,6 +811,7 @@ export class SY1StudioEngine {
         this.openingPreparation="preparing";
         this.prewarmSharedResources();
         this.prepareInitialSharedContext();
+        this.openingNeedsGesture=getAudioCtxIfAny()?.state!=="running";
       }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
       if (this.hasRestoredBpmPending && !this.isolatedTempo) {
@@ -2484,6 +2494,7 @@ export class SY1StudioEngine {
   }
 
   liveNoteOn(midi: number, velocity = 0.85, midiChannel = 0): void {
+    if(this.projectMutation)return;
     if(this.nativeSession){try{this.nativeSession.noteOn(midi,velocity);}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
     if (!this.sharedTransport && !this.clockNowOverride) this.prepareAudioSync();
     const m = Math.max(0, Math.min(127, Math.round(midi)));
@@ -3107,13 +3118,13 @@ export class SY1StudioEngine {
     for(const track of rebuilt)track.onChange(()=>this.notify());
 
     this.tracks = rebuilt;
+    this.focusedTrackId = rebuilt.some((t) => t.id === proj.focusedTrackId)
+      ? proj.focusedTrackId
+      : rebuilt[0].id;
     this.regions.reset();
     this.setRecordingSettings(
       proj.recordingSettings || { metronome: false, countIn: false, clickVolume: 0.25, mode: "overdub" }
     );
-    this.focusedTrackId = rebuilt.some((t) => t.id === proj.focusedTrackId)
-      ? proj.focusedTrackId
-      : rebuilt[0].id;
     this.recomputeAudibility();
 
     // If audio is already live on a shared AudioContext, re-attach restored tracks immediately

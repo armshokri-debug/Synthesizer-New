@@ -78,6 +78,7 @@ import {
   importStudioProjectJson,
   initStudioPanel,
   isStudioInstrumentFocusOpen,
+  isStudioProjectTransitionPending,
   isStudioPlayheadLoopActive,
   renderStudioPanel,
   refreshCityInstrumentView,
@@ -280,11 +281,11 @@ function initApp(): void {
       studioEngine.setKeyHighlightListener(syncKeyboardHighlights);
       lastStudioKbSig = studioKeyboardSig();
       setKeyboardTarget({
-        noteOn: (m, v) => studioEngine.liveNoteOn(m, v),
+        noteOn: (m, v) => {if(!isStudioProjectTransitionPending())studioEngine.liveNoteOn(m,v);},
         noteOff: (m) => studioEngine.liveNoteOff(m),
         setPitchBend: (n) => studioEngine.livePitchBend(n),
         setModWheel: (n) => studioEngine.liveModWheel(n),
-        prepareAudio: () => { studioEngine.prepareAudioSync(); },
+        prepareAudio: () => { if(!isStudioProjectTransitionPending())studioEngine.prepareAudioSync(); },
         isNoteSounding: (m) => studioEngine.isFocusedNoteSounding(m),
         releasePhysical: (notes) => {
           if (!nativeSession) { studioEngine.releaseKeyboardNotes(notes); return; }
@@ -295,6 +296,7 @@ function initApp(): void {
         },
         getHold: () => studioEngine.getFocusedTrack().patch.hold === "on",
         toggleHold: () => {
+          if(isStudioProjectTransitionPending())return;
           const ft = studioEngine.getFocusedTrack();
           ft.setParam("hold", ft.patch.hold === "on" ? "off" : "on");
         },
@@ -311,6 +313,7 @@ function initApp(): void {
         }
       });
       setMidiInputInterceptor((cmd, d1, d2, ch) => {
+        if(isStudioProjectTransitionPending())return true;
         if (cmd === 0x90) {
           if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch);
           else studioEngine.liveNoteOff(d1, ch);
