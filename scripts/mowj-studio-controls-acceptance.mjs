@@ -18,6 +18,7 @@ for(const file of ['studio-panel.ts','studio-instrument.ts','instrument-controls
 }
 const browser=await type.launch({headless:true});
 const results=[],covered=new Set(),groups=[];
+const plannedGroups=['transport','settings','workspace','project','region-editing','instrument','drums','exports','project-lifecycle'];
 async function runGroup(group){
  const context=await browser.newContext({...devices['iPad Pro 11'],viewport:{width:1194,height:834},acceptDownloads:true});
  let page,lastAction=null,failure;
@@ -71,7 +72,7 @@ async function runGroup(group){
  });
  const wait=async(fn,arg)=>page.waitForFunction(fn,arg,{timeout:12000});
  const state=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine,s=e.getTransportSnapshot();return {tick:s.currentTick,playing:s.playing,recording:s.recording,pending:e.getTransportPending(),faults:[...controlFaults]};});
- const tap=async(selector,action,expectation,arg)=>{
+ const tap=async(selector,action,expectation,arg,postCheck)=>{
   lastAction={action,selector,arg,phase:'tap'};
   const button=page.locator(selector).filter({visible:true}).first();
   const old=await page.evaluate(()=>controlAudit.length);
@@ -84,6 +85,7 @@ async function runGroup(group){
   lastAction.phase='functional state';
   await wait(expectation,arg);
   const completed=await page.evaluate(()=>performance.now());
+  if(postCheck){lastAction.phase='output validation';await postCheck();}
   const s=await state();
   assert.deepEqual(s.faults,[],'runtime fault '+action);
   covered.add(action);results.push({group,action,selector,observedMs:Math.round(completed-clicks[0].at),state:s});
@@ -244,6 +246,188 @@ async function runGroup(group){
  await wait(()=>SY1_STUDIO.engine.getProjectName()==='Control imported');
  assert.notEqual(await page.evaluate(()=>SY1_STUDIO.engine.getProjectId()),projectId,'import collided with saved project');
  }
+
+ if(group==='region-editing'){
+  await page.evaluate(()=>{
+   const e=SY1_STUDIO.engine,t=e.getTrack('control-lead');
+   t.replaceNoteSpans([{midi:60,startTick:120,endTick:480,velocity:.75}]);
+   e.regions.select(e.regions.regions(t.id)[0].id);
+   e.setFocusedTrack(t.id);
+  });
+  const initial=await page.evaluate(()=>JSON.stringify(SY1_STUDIO.engine.regions.regions('control-lead')));
+  const originalCount=JSON.parse(initial).length;
+  assert.ok(originalCount>0);
+  const menuOpen=()=>document.querySelector('#st-export-menu-btn')?.getAttribute('aria-expanded')==='true';
+  await tap('#st-export-menu-btn','toggle-export-menu',menuOpen);
+  await tap('[data-st-action="copy-region"]','copy-region',()=>SY1_STUDIO.engine.regions.canPaste());
+  await page.evaluate(()=>SY1_STUDIO.engine.seekToTick(3840));
+  await tap('[data-st-action="paste-region"]','paste-region',n=>SY1_STUDIO.engine.regions.regions('control-lead').length===n+1,originalCount);
+  await tap('[data-st-action="paste-region-in-place"]','paste-region-in-place',n=>SY1_STUDIO.engine.regions.regions('control-lead').length===n+2,originalCount);
+  const pasted=await page.evaluate(()=>JSON.stringify(SY1_STUDIO.engine.regions.regions('control-lead')));
+  await tap('#st-export-menu-btn','toggle-export-menu',()=>document.querySelector('#st-export-menu-btn').getAttribute('aria-expanded')==='false');
+  await tap('#st-undo-btn','undo',n=>SY1_STUDIO.engine.regions.regions('control-lead').length===n+1,originalCount);
+  await tap('#st-redo-btn','redo',before=>JSON.stringify(SY1_STUDIO.engine.regions.regions('control-lead'))===before,pasted);
+  await tap('#st-export-menu-btn','toggle-export-menu',menuOpen);
+  await tap('[data-st-action="clear-track"]','clear-track',()=>!!document.querySelector('#st-clear-dialog'));
+  await tap('#st-clear-cancel-btn','cancel-clear-track',before=>!document.querySelector('#st-clear-dialog')&&JSON.stringify(SY1_STUDIO.engine.regions.regions('control-lead'))===before,pasted);
+  await tap('#st-export-menu-btn','toggle-export-menu',menuOpen);
+  await tap('[data-st-action="clear-track"]','clear-track',()=>!!document.querySelector('#st-clear-dialog'));
+  await tap('#st-clear-confirm-btn','confirm-clear-track',()=>SY1_STUDIO.engine.regions.regions('control-lead').length===0&&SY1_STUDIO.engine.getTrack('control-lead').events.length===0);
+  await tap('#st-undo-btn','undo',before=>JSON.stringify(SY1_STUDIO.engine.regions.regions('control-lead'))===before,pasted);
+  await tap('#st-tab-pianoroll','dock-tab',()=>document.querySelector('#st-tab-pianoroll').getAttribute('aria-selected')==='true');
+  await tap('#st-dock-expand','dock-expand',()=>document.querySelector('.st-daw').classList.contains('is-dock-expanded'));
+  await tap('#st-dock-expand','dock-expand',()=>!document.querySelector('.st-daw').classList.contains('is-dock-expanded'));
+  await tap('#st-dock-collapse','dock-collapse',()=>document.querySelector('.st-daw').classList.contains('is-dock-collapsed'));
+  await tap('#st-dock-collapse','dock-collapse',()=>!document.querySelector('.st-daw').classList.contains('is-dock-collapsed'));
+  await page.evaluate(()=>{const e=SY1_STUDIO.engine;e.setFocusedTrack('control-backing');e.setTrackArmed('control-backing',false);e.setTrackMidiChannel('control-backing',0);});
+  await tap('#st-export-menu-btn','toggle-export-menu',menuOpen);
+  await tap('[data-st-action="toggle-freeze"]','toggle-freeze',()=>SY1_STUDIO.engine.getTrackFrozen('control-backing'));
+  await tap('#st-export-menu-btn','toggle-export-menu',menuOpen);
+  await tap('[data-st-action="toggle-freeze"]','toggle-freeze',()=>!SY1_STUDIO.engine.getTrackFrozen('control-backing'));
+  await tap('#st-settings-btn','toggle-settings-menu',()=>document.querySelector('#st-settings-btn').getAttribute('aria-expanded')==='true');
+  const stable=await page.evaluate(()=>SY1_STUDIO.engine.isFiniteScoreExperimentEnabled());
+  await tap('#st-stable-audio-toggle','toggle-stable-audio',before=>SY1_STUDIO.engine.isFiniteScoreExperimentEnabled()!==before,stable);
+  await tap('#st-stable-audio-toggle','toggle-stable-audio',before=>SY1_STUDIO.engine.isFiniteScoreExperimentEnabled()===before,stable);
+ }
+ if(group==='instrument'){
+  await page.evaluate(()=>{const e=SY1_STUDIO.engine;e.setTrackMachine('control-lead','nishapur');e.setFocusedTrack('control-lead');});
+  await tap('#st-tab-instrument','open-track-instrument',()=>document.querySelector('#sy1-panel').dataset.studioInstrument==='true');
+  const old=await page.evaluate(()=>SY1_STUDIO.engine.getFocusedTrack().presetId);
+  await tap('[data-st-action="inst-preset-next"]','inst-preset-next',old=>SY1_STUDIO.engine.getFocusedTrack().presetId!==old,old);
+  await tap('[data-st-action="inst-preset-prev"]','inst-preset-prev',old=>SY1_STUDIO.engine.getFocusedTrack().presetId===old,old);
+  const tab=page.locator('[data-st-action="inst-page"][data-st-page]:not(.active)').filter({visible:true}).first();
+  const pg=await tab.getAttribute('data-st-page');
+  await tap('[data-st-action="inst-page"][data-st-page="'+pg+'"]','inst-page',pg=>document.querySelector('#sy1-panel .synth-panel').dataset.page===pg,pg);
+  await tap('[data-st-action="inst-page"][data-st-page="all"]','inst-page',()=>document.querySelector('#sy1-panel .synth-panel').dataset.page==='all');
+  const choice=await page.evaluate(()=>{
+   const t=SY1_STUDIO.engine.getFocusedTrack();
+   return [...document.querySelectorAll('#sy1-panel [data-st-action="param-choice"]')].filter(el=>el.getBoundingClientRect().width>0&&String(t.patch[el.dataset.stParam])!==el.dataset.stValue).map(el=>({key:el.dataset.stParam,value:el.dataset.stValue}))[0];
+  });
+  assert.ok(choice,'no editable parameter choice');
+  await tap('[data-st-action="param-choice"][data-st-param="'+choice.key+'"][data-st-value="'+choice.value+'"]','param-choice',({key,value})=>String(SY1_STUDIO.engine.getFocusedTrack().patch[key])===value,choice);
+  const toggle=await page.evaluate(()=>{
+   const el=[...document.querySelectorAll('#sy1-panel [data-st-action="param-toggle"]')].find(el=>el.getBoundingClientRect().width>0);
+   return el&&{key:el.dataset.stParam,before:String(SY1_STUDIO.engine.getFocusedTrack().patch[el.dataset.stParam])};
+  });
+  assert.ok(toggle,'no editable parameter switch');
+  await tap('[data-st-action="param-toggle"][data-st-param="'+toggle.key+'"]','param-toggle',({key,before})=>String(SY1_STUDIO.engine.getFocusedTrack().patch[key])!==before,toggle);
+  await tap('#st-inst-back-btn','close-track-instrument',()=>!document.querySelector('#sy1-studio').hidden);
+ }
+ if(group==='drums'){
+  await page.evaluate(()=>{const e=SY1_STUDIO.engine;e.setTrackMachine('control-lead','kerman');e.setFocusedTrack('control-lead');});
+  await tap('#st-tab-instrument','open-track-instrument',()=>document.querySelector('#sy1-panel .synth-panel')?.dataset.machine==='kerman');
+  await tap('[data-st-action="inst-page"][data-st-page="steps"]','inst-page',()=>document.querySelector('#sy1-panel .synth-panel').dataset.page==='steps');
+  const bpm=await page.evaluate(()=>SY1_STUDIO.engine.getBpm());
+  await tap('[data-st-action="bpm-up"]','bpm-up',bpm=>SY1_STUDIO.engine.getBpm()===bpm+1,bpm);
+  await tap('[data-st-action="bpm-down"]','bpm-down',bpm=>SY1_STUDIO.engine.getBpm()===bpm,bpm);
+  // A pair of real taps must alter the tempo; infer the expected BPM from
+  // actual dispatched timestamps, including the engine's documented clamp.
+  const taps=await page.evaluate(()=>controlAudit.length);
+  const tempo=page.locator('[data-st-action="bpm-tap"]').filter({visible:true}).first();
+  await tempo.tap();await page.waitForTimeout(330);await tempo.tap();
+  await wait(old=>controlAudit.length===old+2,taps);
+  const tempoEvidence=await page.evaluate(old=>{
+   const a=controlAudit.slice(old);return {a,bpm:SY1_STUDIO.engine.getBpm()};
+  },taps);
+  assert.ok(tempoEvidence.a.every(a=>a.trusted&&a.action==='bpm-tap'));
+  const expected=Math.max(40,Math.min(240,60000/(tempoEvidence.a[1].at-tempoEvidence.a[0].at)));
+  assert.ok(Math.abs(tempoEvidence.bpm-expected)<3,'tap tempo '+JSON.stringify(tempoEvidence));
+  covered.add('bpm-tap');results.push({group,action:'bpm-tap',bpm:tempoEvidence.bpm,expected});
+  await tap('[data-st-action="track-drum-pattern"][data-index="1"]','track-drum-pattern',()=>SY1_STUDIO.engine.getFocusedTrack().getTrackDrumBank().selected===1);
+  await tap('[data-st-action="track-seq-options"]','track-seq-options',()=>document.querySelector('.st-seq-settings')?.hidden===false);
+  await tap('[data-st-action="track-drum-len"][data-len="12"]','track-drum-len',()=>{const b=SY1_STUDIO.engine.getFocusedTrack().getTrackDrumBank();return b.patterns[b.selected].len===12;});
+  await tap('[data-st-action="track-drum-clear"]','track-drum-clear',()=>{const b=SY1_STUDIO.engine.getFocusedTrack().getTrackDrumBank();return Object.values(b.patterns[b.selected].steps).every(row=>row.every(v=>!v));});
+  await tap('[data-st-action="track-seq-toggle"]','track-seq-toggle',()=>document.querySelector('.st-seq-grid')?.hidden===true);
+  await tap('[data-st-action="track-seq-toggle"]','track-seq-toggle',()=>document.querySelector('.st-seq-grid')?.hidden===false);
+  await tap('[data-st-action="drum-select-voice"][data-st-drum-voice="kick"]','drum-select-voice',()=>document.querySelector('[data-st-action="drum-select-voice"][data-st-drum-voice="kick"].active')!==null);
+  await tap('[data-st-action="track-drum-step"][data-index="0"]','track-drum-step',()=>{const b=SY1_STUDIO.engine.getFocusedTrack().getTrackDrumBank();return !!b.patterns[b.selected].steps.kick[0];});
+  const edit=await page.locator('[data-st-action="track-drum-edit"]').filter({visible:true}).first().textContent();
+  await tap('[data-st-action="track-drum-edit"]','track-drum-edit',old=>document.querySelector('[data-st-action="track-drum-edit"]').textContent!==old,edit);
+  await tap('[data-st-action="track-drum-preview"]','track-drum-preview',()=>{const e=SY1_STUDIO.engine,p=e.sharedDrumPreview;return e.isDrumPreviewEnabled('control-lead')&&p?.transport?.startDiagnostics?.firstPcmMs!=null;});
+  await tap('[data-st-action="track-drum-preview"]','track-drum-preview',()=>!SY1_STUDIO.engine.isDrumPreviewEnabled('control-lead'));
+  const file=page.waitForEvent('download',{timeout:15000});
+  await tap('[data-st-action="track-drum-download"]','track-drum-download',()=>true,undefined,async()=>{
+   const b=await readFile(await (await file).path());assert.equal(b.subarray(0,4).toString(),'MThd');assert.ok(b.length>22);
+  });
+  const count=await page.evaluate(()=>SY1_STUDIO.engine.regions.regions('control-lead').length);
+  await tap('[data-st-action="track-drum-insert"]','track-drum-insert',count=>!document.querySelector('#sy1-studio').hidden&&SY1_STUDIO.engine.regions.regions('control-lead').length===count+1,count);
+  assert.ok(await page.evaluate(()=>SY1_STUDIO.engine.getTrack('control-lead').events.some(e=>e.type==='noteOn')));
+ }
+ if(group==='exports'){
+  await page.evaluate(()=>{
+   const e=SY1_STUDIO.engine;e.setBars(1);e.setBpm(150);
+   e.getTrack('control-lead').replaceNoteSpans([{midi:60,startTick:0,endTick:960,velocity:.75}]);
+   e.getTrack('control-backing').replaceNoteSpans([{midi:67,startTick:0,endTick:960,velocity:.7}]);
+  });
+  const files=[];
+  const download=async(selector,action,kind,count,expectation)=>{
+   await tap('#st-export-menu-btn','toggle-export-menu',()=>document.querySelector('#st-export-menu-btn').getAttribute('aria-expanded')==='true');
+   const received=[],collect=d=>received.push(d);page.on('download',collect);
+   try{
+    await tap(selector,action,expectation,undefined,async()=>{
+     const deadline=Date.now()+15000;
+     while(received.length<count&&Date.now()<deadline)await page.waitForTimeout(25);
+     assert.equal(received.length,count,'download count '+action);
+     for(const file of received){
+      const b=await readFile(await file.path());
+      if(kind==='midi'){assert.equal(b.subarray(0,4).toString(),'MThd');assert.ok(b.length>22);}
+      else{
+       assert.equal(b.subarray(0,4).toString(),'RIFF');assert.equal(b.subarray(8,12).toString(),'WAVE');
+       assert.equal(b.readUInt16LE(34),24,'expected 24-bit PCM');assert.equal(b.readUInt32LE(40),b.length-44);
+       assert.ok(b.subarray(44).some(v=>v!==0),'silent export '+action);
+      }
+      files.push({action,filename:file.suggestedFilename(),bytes:b.length});
+     }
+    });
+   }finally{page.off('download',collect);}
+  };
+  await download('#st-export-midi','export-midi','midi',1,()=>document.querySelector('#st-status')?.textContent?.startsWith('Exported SMF'));
+  await download('[data-st-action="export-shared-wav"]','export-shared-wav','wav',1,()=>document.querySelector('#st-status')?.textContent?.startsWith('Mix WAV'));
+  await download('#st-export-wav','export-wav','wav',1,()=>document.querySelector('#st-status')?.textContent?.startsWith('Mix WAV'));
+  await download('#st-export-stems','export-stems','wav',2,()=>document.querySelector('#st-status')?.textContent?.startsWith('Exported 2 stems'));
+  await tap('#st-rec-btn','record',recordingReady);
+  await note('a');await tap('#st-stop-btn','stop',stopped);
+  await verifyTake(0);
+  await download('#st-export-live','export-live','wav',1,()=>document.querySelector('#st-status')?.textContent?.startsWith('Live WAV'));
+  console.log('MOWJ_EXPORT_EVIDENCE',JSON.stringify({browser:browserName,files}));
+ }
+ if(group==='project-lifecycle'){
+  await tap('#st-save-btn','save-project',()=>document.querySelector('#st-save-state')?.textContent?.trim()==='Saved');
+  const original=await page.evaluate(()=>SY1_STUDIO.engine.getProjectId());
+  const open=()=>!!document.querySelector('#st-open-drawer');
+  const nameDialog=()=>!!document.querySelector('#st-project-name-dialog');
+  const confirmName=async(name)=>{await page.locator('#st-project-name-modal-input').fill(name);await tap('#st-project-name-confirm-btn','confirm-project-name-modal',()=>!document.querySelector('#st-project-name-dialog'));};
+  const item=(action,id)=>'[data-st-action="'+action+'"][data-project-id="'+id+'"]';
+  await tap('#st-open-btn','toggle-open-drawer',open);
+  await tap(item('duplicate-saved-project',original),'duplicate-saved-project',nameDialog);
+  await confirmName('Disposable saved copy');
+  await wait(()=>[...document.querySelectorAll('.st-drawer-item-title')].some(x=>x.textContent.includes('Disposable saved copy')));
+  const copy=await page.evaluate(()=>[...document.querySelectorAll('.st-drawer-item[data-project-id]')].find(x=>x.textContent.includes('Disposable saved copy')).dataset.projectId);
+  assert.notEqual(copy,original);
+  await tap(item('rename-saved-project',copy),'rename-saved-project',nameDialog);
+  await confirmName('Renamed disposable copy');
+  await wait(id=>document.querySelector('.st-drawer-item[data-project-id="'+id+'"]')?.textContent.includes('Renamed disposable copy'),copy);
+  await tap(item('delete-saved-project',copy),'delete-saved-project',()=>!!document.querySelector('#st-delete-project-dialog'));
+  await tap('#st-delete-project-confirm-btn','confirm-delete-project',id=>!document.querySelector('.st-drawer-item[data-project-id="'+id+'"]'),copy);
+  assert.ok(await page.evaluate(async({original,copy})=>{const [a,b]=await Promise.all([SY1_STUDIO.storage.loadProject(original),SY1_STUDIO.storage.loadProject(copy)]);return a.ok&&a.data?.id===original&&b.ok&&!b.data;},{original,copy}));
+  await page.evaluate(()=>SY1_STUDIO.engine.setBpm(133));
+  await wait(()=>document.querySelector('#st-save-state')?.textContent?.trim()==='Unsaved');
+  await tap('#st-new-project-btn','new-project',()=>!!document.querySelector('#st-unsaved-dialog'));
+  await tap('#st-unsaved-cancel-btn','cancel-unsaved-action',id=>!document.querySelector('#st-unsaved-dialog')&&SY1_STUDIO.engine.getProjectId()===id,original);
+  await tap('#st-new-project-btn','new-project',()=>!!document.querySelector('#st-unsaved-dialog'));
+  await tap('#st-unsaved-save-btn','save-and-continue-action',nameDialog);
+  assert.ok(await page.evaluate(async id=>(await SY1_STUDIO.storage.loadProject(id)).data?.bpm===133,original));
+  await page.locator('#st-project-name-modal-input').fill('New disposable session');
+  await tap('#st-project-name-confirm-btn','confirm-project-name-modal',id=>SY1_STUDIO.engine.getProjectId()!==id&&SY1_STUDIO.engine.getProjectName()==='New disposable session'&&!document.querySelector('#st-open-drawer'),original);
+  await tap('#st-open-btn','toggle-open-drawer',open);
+  await page.evaluate(()=>SY1_STUDIO.engine.setBpm(147));
+  await wait(()=>document.querySelector('#st-save-state')?.textContent?.trim()==='Unsaved');
+  await tap(item('open-saved-project',original),'open-saved-project',()=>!!document.querySelector('#st-unsaved-dialog'));
+  await tap('#st-unsaved-discard-btn','discard-unsaved-action',id=>SY1_STUDIO.engine.getProjectId()===id&&SY1_STUDIO.engine.getBpm()===133,original);
+  await tap('#st-open-btn','toggle-open-drawer',open);
+  await tap('[data-st-action="restore-autosave"]','restore-autosave',()=>document.querySelector('#st-status')?.textContent?.startsWith('Recovered '));
+ }
+
  assert.deepEqual(errors,[]);
  }catch(error){
    failure=error;
@@ -264,9 +448,9 @@ async function runGroup(group){
  }
 }
 try{
- for(const group of ['transport','settings','workspace','project'])await runGroup(group);
+ for(const group of plannedGroups)await runGroup(group);
 }finally{
- console.log('MOWJ_CONTROL_ACCEPTANCE',JSON.stringify({browser:browserName,complete:groups.length===4&&groups.every(g=>g.passed),handlers:inventory.length,groups,verifiedTrustedActions:[...covered].sort(),notVerifiedByThisSuite:inventory.filter(a=>!covered.has(a)),results}));
+ console.log('MOWJ_CONTROL_ACCEPTANCE',JSON.stringify({browser:browserName,complete:groups.length===plannedGroups.length&&groups.every(g=>g.passed),handlers:inventory.length,groups,verifiedTrustedActions:[...covered].sort(),notVerifiedByThisSuite:inventory.filter(a=>!covered.has(a)),results}));
  await browser.close();
 }
-assert.ok(groups.length===4&&groups.every(g=>g.passed),'One or more independent Studio control groups failed');
+assert.ok(groups.length===plannedGroups.length&&groups.every(g=>g.passed),'One or more independent Studio control groups failed');
