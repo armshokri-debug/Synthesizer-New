@@ -195,6 +195,8 @@ let savedProjectsCache: StudioSavedProjectMeta[] = [];
 let autosaveMetaCache: { id: string; name: string; updatedAt: number; trackCount: number; bpm: number; bars: number } | null = null;
 let corruptAutosave = false;
 let inFlightAutosave: Promise<void> | null = null;
+let manualSave: { current: () => boolean; operation: Promise<boolean> } | null = null;
+let drawerRequest = 0;
 let refreshCleanBaseline = () => {};
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAutosave = false;
@@ -357,7 +359,22 @@ function finishSupersededSave(generation: number): false {
   return false;
 }
 
-export async function saveStudioProjectNow(): Promise<boolean> {
+export function saveStudioProjectNow(): Promise<boolean> {
+  if(isStudioProjectTransitionPending())return Promise.resolve(false);
+  if(manualSave) return manualSave.current() ? manualSave.operation : Promise.resolve(false);
+  const current = studioEngine.projectSession.capture();
+  const entry = { current, operation: Promise.resolve(false) };
+  manualSave = entry;
+  entry.operation = performStudioSave().then(ok => ok && current()).finally(() => {
+    if(manualSave === entry) {
+      manualSave = null;
+      if(projectDirty) scheduleAutosave();
+    }
+  });
+  return entry.operation;
+}
+
+async function performStudioSave(): Promise<boolean> {
   if(isStudioProjectTransitionPending())return false;
   if(studioEngine.isNativeSession()){
     try{studioEngine.saveNativeProject();setStatus("Studio state submitted to host; save your DAW project. Native save acknowledgement pending.","info");renderStudioPanel();return false;}
@@ -376,9 +393,13 @@ export async function saveStudioProjectNow(): Promise<boolean> {
     renderStudioPanel();
     return false;
   }
-  const autoRes = preserveFailedRecovery
-    ? { ok: true as const }
-    : await studioStorage.saveAutosave(proj, isCurrent);
+  if (preserveFailedRecovery) {
+    markProjectSaved();
+    setStatus(`Saved "${proj.name}" locally · Recovery data remains protected.`, "info");
+    renderStudioPanel();
+    return true;
+  }
+  const autoRes = await studioStorage.saveAutosave(proj, isCurrent);
   if (!isCurrent()) return finishSupersededSave(generation);
   if (!autoRes.ok) {
     if (autoRes.kind === "conflict" || autoRes.kind === "corrupt") preserveFailedRecovery = true;
@@ -391,6 +412,7 @@ export async function saveStudioProjectNow(): Promise<boolean> {
   markProjectSaved();
   setStatus(`Saved "${proj.name}" locally`, "ok");
   if (openDrawerVisible) await refreshOpenDrawerData();
+  if (!isCurrent()) return false;
   renderStudioPanel();
   return true;
 }
@@ -445,10 +467,13 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
 }
 
 async function refreshOpenDrawerData(): Promise<void> {
+  const request = ++drawerRequest;
+  const generation = studioEngine.projectSession.getGeneration();
   const [listRes, autoRes] = await Promise.all([
     studioStorage.listProjects(),
     studioStorage.loadAutosave()
   ]);
+  if (request !== drawerRequest || generation !== studioEngine.projectSession.getGeneration()) return;
   if (listRes.ok === true) {
     savedProjectsCache = listRes.data;
   } else {
@@ -506,6 +531,7 @@ export function scheduleAutosave(): void {
 
 function flushAutosave(): Promise<void> | undefined {
   if (inFlightAutosave) return inFlightAutosave;
+  if (manualSave) return;
   if (!projectDirty || suppressNextAutosave || isStudioProjectTransitionPending() ||
       preserveFailedRecovery || !studioStorage.isAvailable() ||
       studioEngine.getTransportSnapshot().recording) return;
@@ -2330,9 +2356,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           break;
         }
         case "save-project": {
-          void saveStudioProjectNow().then((ok) => {
-            if (ok) syncCleanContentBaseline();
-          });
+          void saveStudioProjectNow();
           break;
         }
         case "toggle-open-drawer": {
@@ -2482,8 +2506,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
                 suppressDirtyTracking = true;
                 studioEngine.duplicateCurrentProject(nextName);
                 const saved = await saveStudioProjectNow();
-                if (saved) {
-                  syncCleanContentBaseline();
+                if (saved && !projectDirty) {
                   setStatus(`Saved independent copy "${nextName}"`, "ok");
                 }
               } catch (err) {
@@ -2554,9 +2577,9 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         case "save-and-continue-action": {
           const next = pendingUnsavedAction;
           pendingUnsavedAction = null;
+          const current = studioEngine.projectSession.capture();
           void saveStudioProjectNow().then(async (ok) => {
-            if (!ok) return;
-            syncCleanContentBaseline();
+            if (!ok || !current() || projectDirty || isStudioProjectTransitionPending()) return;
             if (next) await next.run();
           });
           break;

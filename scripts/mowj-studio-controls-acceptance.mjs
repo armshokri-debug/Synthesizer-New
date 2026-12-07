@@ -462,6 +462,28 @@ async function runGroup(group){
  }
 
  if(group==='recovery-integrity'){
+  // Hold a real named save at its persistence boundary and exercise concurrent callers.
+  const coordinated=await page.evaluate(async()=>{
+   const {engine,storage,saveProject}=SY1_STUDIO;
+   const original=storage.saveProject.bind(storage);
+   let release,entered,attempts=0;
+   const gate=new Promise(r=>release=r), started=new Promise(r=>entered=r);
+   storage.saveProject=async(...args)=>{attempts++;entered();await gate;return original(...args);};
+   try{
+    const first=saveProject();await started;
+    const second=saveProject();
+    engine.setBpm(137);
+    release();
+    const outcomes=await Promise.all([first,second]);
+    return {outcomes,attempts,bpm:engine.getBpm()};
+   }finally{release();storage.saveProject=original;}
+  });
+  assert.deepEqual(coordinated,{outcomes:[false,false],attempts:1,bpm:137});
+  await wait(()=>document.querySelector('#st-save-state')?.textContent?.trim()==='Unsaved');
+  await tap('#st-save-btn','save-project',()=>document.querySelector('#st-save-state')?.textContent?.trim()==='Saved');
+  assert.equal(await page.evaluate(async()=>{
+   const {engine,storage}=SY1_STUDIO;return (await storage.loadProject(engine.getProjectId())).data?.bpm;
+  }),137);
   // Two real database connections observe the same initial recovery generation.
   const second=await context.newPage();
   await second.goto(base);

@@ -226,7 +226,7 @@ export function createStudioStorage(opts: {
             return;
           }
           const corrupted = !!raw && !raw.discarded && (observedCorruption || !raw.project ||
-            ((discardCorrupted || !raw.revision) && !validateStudioProject(raw.project).ok));
+            !validateStudioProject(raw.project).ok);
           if (Boolean(corrupted) !== discardCorrupted) {
             outcome = { ok: false, kind: "corrupt", message: discardCorrupted ?
               "The autosave is no longer corrupted." : "Corrupted recovery is protected. Export or explicitly discard it in My Projects." };
@@ -253,6 +253,7 @@ export function createStudioStorage(opts: {
 
     saveProject(project: StudioProjectData, isCurrent = () => true): Promise<StorageResult<StudioSavedProjectMeta>> {
       return enqueueWrite(async () => {
+        if (!isCurrent()) return { ok: false, kind: "stale", message: "Save superseded by a newer project." };
         const check = validateStudioProject(project);
         if (check.ok === false) {
           return { ok: false, kind: "corrupt", message: check.error };
