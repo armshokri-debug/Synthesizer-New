@@ -1,7 +1,7 @@
 name: Gemini shared audio engine parity (no deployment)
 on:
   push:
-    branches: [dev/gemini-engine-parity, dev/mowj-architecture]
+    branches: [dev/gemini-engine-parity, dev/mowj-architecture, dev/validate-audio-capacity]
   workflow_dispatch:
 permissions:
   contents: read
