@@ -1,6 +1,6 @@
 959a68a527c6467c88fd243d32f51f95485abc4f686b3b34d58a52e378079024  public/shared-studio/studio-freeze-plan.mjs
 c75f08a053457dcd5f3d74c071daca1fb84d01e7e36d89b22afdafc090d5b05d  public/shared-studio/studio-freeze-worker.mjs
-f157b9657037741207624f17dcbec36973dbb8706b7c00253daa9eee82a2b803  public/shared-studio/studio-node.mjs
+dc0a682b07a2ffd0f41df07051064524cc083f1baedfef2d4e3679b37b5148b9  public/shared-studio/studio-node.mjs
 f3dd9bc27de15f1179f3a3a7605efb7e69f48fb8084af49170f21f7158ef613c  public/shared-studio/studio-offline.mjs
 a7af455fe1ca570cd12107d12f69dcc79f50781238f575473fad198abde90e46  public/shared-studio/studio-output.mjs
 9d3c2bb0ed77ba7224aec4e17cb19cb304829fdca89f07cfea81db527a598488  public/shared-studio/studio-pager.mjs
