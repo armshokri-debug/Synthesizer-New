@@ -149,6 +149,34 @@ describe("Editing integration and note-span cache", () => {
     engine.dispose();
   });
 
+  test("trimmed and looped regions keep source offsets through resize, split and duplicate", () => {
+    const engine = createStudioEngine({ isolatedTempo: true });
+    const track = engine.getFocusedTrack();
+    engine.regions.create(track.id, 0);
+    engine.regions.editNotes(track.id, [span(60, 0, 240), span(64, 240, 480)]);
+    const original = engine.regions.current(track.id)!;
+    engine.regions.resize(original.id, "left", 240);
+    const trimmed = engine.regions.current(track.id)!;
+    expect(trimmed.startTick).toBe(240);
+    expect(trimmed.offset).toBe(240);
+    expect(regionEditorNotes(trimmed).map((n) => n.midi)).toEqual([64]);
+    engine.regions.resize(trimmed.id, "loop", STUDIO_TICKS_PER_BAR * 3);
+    const looped = engine.regions.current(track.id)!;
+    expect(looped.loop).toBe(true);
+    expect(looped.length).toBe(STUDIO_TICKS_PER_BAR * 3 - 240);
+    const loopedNotes = regionEditorNotes(looped);
+    expect(loopedNotes.map((n) => n.midi)).toEqual([64]);
+    expect(flattenRegions([looped]).filter((event) => event.type === "noteOn" && event.midi === 64).length).toBeGreaterThan(1);
+    engine.regions.duplicate();
+    expect(engine.regions.regions(track.id).length).toBe(2);
+    engine.undoEdit();
+    expect(engine.regions.regions(track.id).length).toBe(1);
+    engine.undoEdit();
+    expect(engine.regions.current(track.id)!.loop).toBe(false);
+    expect(engine.regions.current(track.id)!.offset).toBe(240);
+    engine.dispose();
+  });
+
   test("region split, trim and loop preserve source notes and undo atomically", () => {
     const engine = createStudioEngine({ isolatedTempo: true });
     const track = engine.getFocusedTrack();
