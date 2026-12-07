@@ -417,7 +417,7 @@ export function renderPianoRollHtml(): string {
             </select>
             <button type="button" class="st-btn st-pr-btn" id="st-pr-quantize" data-pr-action="quantize"${spans.length === 0 ? " disabled" : ""} title="Quantize selected notes (or all notes when none selected) to the Quantize subdivision at the chosen strength">Quantize</button>
             </div>
-          <div class="st-pr-groove-grp" role="group" aria-label="Groove">
+          <div class="st-pr-quantize-grp" role="group" aria-label="Groove">
             <select class="st-select st-pr-select" id="st-pr-swing" aria-label="Swing amount" title="Delay off-beat subdivisions to add swing; note lengths are kept">
               ${[0, 8, 16, 25, 33, 50, 66].map((v) => `<option value="${v}"${state.swingPercent === v ? " selected" : ""}>Swing ${v}%</option>`).join("")}
             </select>
