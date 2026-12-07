@@ -22,6 +22,7 @@ jobs:
       release: ${{ steps.release.outputs.publish }}
       index_hash: ${{ steps.release.outputs.index_hash }}
       wasm_hash: ${{ steps.release.outputs.wasm_hash }}
+      recorder_hash: ${{ steps.release.outputs.recorder_hash }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,19 +30,19 @@ jobs:
           persist-credentials: false
       - id: release
         name: Stage explicitly authorized, previously verified iPad candidate
-        if: github.event_name == 'push' && github.event.before == 'a57cbd52e2c7dce3cea63f4ed1b13eb9317658c4'
+        if: github.event_name == 'push' && github.event.before == '0dcf6da1ea12a1f2935259fa6e8fe664dab4776f'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          candidate='0301222b3b21c46a05037947031f07bf531bc47a'
+          candidate='4c622a52c80c5bfebcc65c8f5b333eb25f599acd'
           test "$(git rev-parse HEAD^)" = "$candidate"
           test "$(git diff --name-only "$candidate" HEAD)" = '.github/workflows/deploy.yml'
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47657134503" --jq .head_sha)" = "$candidate"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47657134503" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47662584206" --jq .head_sha)" = "$candidate"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47662584206" --jq .conclusion)" = success
           gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/stable"
-          gh run download 47657134503 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/candidate"
+          gh run download 47662584206 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/candidate"
           test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = "$candidate"
           test -s "$RUNNER_TEMP/candidate/index.html"
           test -s "$RUNNER_TEMP/candidate/shared-studio/studio.wasm"
@@ -49,7 +50,7 @@ jobs:
           cmp "$RUNNER_TEMP/stable/index.html" "$RUNNER_TEMP/root-live.html"
           code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/previous-ipad.txt" -w '%{http_code}' 'https://armshokri-debug.github.io/Synthesizer-New/ipad/source-commit.txt?release-check=1')
           case "$code" in
-            200) test "$(cat "$RUNNER_TEMP/previous-ipad.txt")" = '76d0e717fa97084ce38dd88c26dc5e09ac365b04' ;;
+            200) test "$(cat "$RUNNER_TEMP/previous-ipad.txt")" = '0301222b3b21c46a05037947031f07bf531bc47a' ;;
             404) echo 'Previous iPad revision missing; refusing deployment'; exit 1 ;;
             *) echo "Refusing unexpected iPad response $code"; exit 1 ;;
           esac
@@ -67,6 +68,8 @@ jobs:
           mv "$RUNNER_TEMP/candidate" dist/ipad
           echo "index_hash=$(sha256sum dist/ipad/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "wasm_hash=$(sha256sum dist/ipad/shared-studio/studio.wasm | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          test -s dist/ipad/sy1-recorder-worklet.js
+          echo "recorder_hash=$(sha256sum dist/ipad/sy1-recorder-worklet.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         if: steps.release.outputs.publish != 'true'
@@ -100,6 +103,7 @@ jobs:
     env:
       INDEX_HASH: ${{ needs.build.outputs.index_hash }}
       WASM_HASH: ${{ needs.build.outputs.wasm_hash }}
+      RECORDER_HASH: ${{ needs.build.outputs.recorder_hash }}
     steps:
       - name: Confirm live HTTPS revision and exact verified bytes
         shell: bash
@@ -107,14 +111,16 @@ jobs:
           set -euo pipefail
           url='https://armshokri-debug.github.io/Synthesizer-New/ipad/'
           for i in $(seq 1 12); do
-            if curl -fsSL "${url}source-commit.txt?rev=$GITHUB_SHA" -o revision && test "$(cat revision)" = '0301222b3b21c46a05037947031f07bf531bc47a'; then
+            if curl -fsSL "${url}source-commit.txt?rev=$GITHUB_SHA" -o revision && test "$(cat revision)" = '4c622a52c80c5bfebcc65c8f5b333eb25f599acd'; then
               break
             fi
             sleep 5
           done
-          test "$(cat revision)" = '0301222b3b21c46a05037947031f07bf531bc47a'
+          test "$(cat revision)" = '4c622a52c80c5bfebcc65c8f5b333eb25f599acd'
           curl -fsSL "${url}?rev=$GITHUB_SHA" -o index.html
           curl -fsSL "${url}shared-studio/studio.wasm?rev=$GITHUB_SHA" -o studio.wasm
           echo "$INDEX_HASH  index.html" | sha256sum -c -
           echo "$WASM_HASH  studio.wasm" | sha256sum -c -
+          curl -fsSL "${url}sy1-recorder-worklet.js?rev=$GITHUB_SHA" -o recorder.js
+          echo "$RECORDER_HASH  recorder.js" | sha256sum -c -
           echo "Verified: $url"
