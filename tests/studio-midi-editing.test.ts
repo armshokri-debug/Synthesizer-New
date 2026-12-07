@@ -38,7 +38,10 @@ describe("MIDI note clipboard", () => {
 
   test("paste rejects a destination that would exceed the editor instead of truncating", () => {
     const copied = noteSelectionCopy([span(60, 0, 900)], new Set([0]))!;
-    expect(() => noteClipboardPaste([], copied, 1_200, 2_000, 120)).toThrow(/Extend/);
+    let rejection = "";
+    try { noteClipboardPaste([], copied, 1_200, 2_000, 120); }
+    catch (error) { rejection = String(error); }
+    expect(rejection).toContain("Extend");
   });
 
   test("cut returns the clipboard and the remaining notes atomically", () => {
@@ -70,6 +73,12 @@ describe("Groove editing", () => {
     expect(result.spans.map((n) => n.startTick)).toEqual([150, 240, 390]);
     expect(result.spans.map((n) => n.endTick - n.startTick)).toEqual([120, 120, 120]);
     expect(swingNoteSpans(spans, null, 120, 0, STUDIO_TICKS_PER_BAR).changed).toBe(0);
+  });
+
+  test("zero-range and timing-only humanization preserve exact velocity", () => {
+    const spans = [span(60, 120, 240, 0.612345)];
+    expect(humanizeNoteSpans(spans, null, 0, 0, 7, STUDIO_TICKS_PER_BAR)).toEqual({ spans, changed: 0 });
+    expect(humanizeNoteSpans(spans, null, 8, 0, 7, STUDIO_TICKS_PER_BAR).spans[0].velocity).toBe(spans[0].velocity);
   });
 
   test("humanize is deterministic, bounded and keeps timing inside the editor", () => {
@@ -104,7 +113,7 @@ describe("Editing integration and note-span cache", () => {
     const engine = createStudioEngine({ isolatedTempo: true });
     const track = engine.getFocusedTrack();
     engine.replaceTrackNotes(track.id, [span(60, 0, 240), span(64, 240, 480)]);
-    const region = engine.regions.current(track.id)!;
+    const region = engine.regions.regions(track.id)[0];
     const first = regionEditorNotes(region);
     first.pop();
     if (first[0]) first[0].midi = 127;
@@ -124,15 +133,15 @@ describe("Editing integration and note-span cache", () => {
     engine.replaceTrackNotes(track.id, cut.remaining);
     expect(track.getNoteSpans(engine.getTotalTicks()).length).toBe(1);
     expect(track.events.some((event) => event.type === "cc" && event.cc === 64)).toBe(true);
-    engine.undoEdit();
+    engine.regions.undo();
     expect(track.getNoteSpans(engine.getTotalTicks()).length).toBe(2);
-    engine.redoEdit();
+    engine.regions.redo();
     expect(track.getNoteSpans(engine.getTotalTicks()).length).toBe(1);
     const spans = track.getNoteSpans(engine.getTotalTicks());
     const pasted = noteClipboardPaste(spans, clipboard, 960, engine.getTotalTicks(), 120);
     engine.replaceTrackNotes(track.id, pasted.spans);
     expect(track.getNoteSpans(engine.getTotalTicks()).length).toBe(2);
-    engine.undoEdit();
+    engine.regions.undo();
     expect(track.getNoteSpans(engine.getTotalTicks()).length).toBe(1);
     engine.dispose();
   });
@@ -169,9 +178,9 @@ describe("Editing integration and note-span cache", () => {
     expect(flattenRegions([looped]).filter((event) => event.type === "noteOn" && event.midi === 64).length).toBeGreaterThan(1);
     engine.regions.duplicate();
     expect(engine.regions.regions(track.id).length).toBe(2);
-    engine.undoEdit();
+    engine.regions.undo();
     expect(engine.regions.regions(track.id).length).toBe(1);
-    engine.undoEdit();
+    engine.regions.undo();
     expect(engine.regions.current(track.id)!.loop).toBe(false);
     expect(engine.regions.current(track.id)!.offset).toBe(240);
     engine.dispose();
@@ -190,7 +199,7 @@ describe("Editing integration and note-span cache", () => {
     expect(right.offset).toBe(240);
     expect(regionEditorNotes(right).map((n) => n.midi)).toEqual([64]);
     expect(regionEditorNotes(engine.regions.regions(track.id)[0]).map((n) => n.midi)).toEqual([60]);
-    engine.undoEdit();
+    engine.regions.undo();
     expect(engine.regions.regions(track.id).length).toBe(1);
     expect(regionEditorNotes(engine.regions.current(track.id)!).map((n) => n.midi)).toEqual([60, 64]);
     engine.dispose();
