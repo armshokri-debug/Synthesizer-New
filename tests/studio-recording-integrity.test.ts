@@ -1,0 +1,49 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { trimCaptureWindow, validateCaptureChunk } from "../src/studio/recording-window";
+
+test("capture protocol accepts only contiguous bounded stereo chunks", () => {
+  const l = new Float32Array([1, 2, 3, 4]), r = new Float32Array([5, 6, 7, 8]);
+  const chunk = { l, r, frame: 100, count: 3 };
+  expect(validateCaptureChunk(chunk, 100)?.count).toBe(3);
+  expect(validateCaptureChunk(chunk, 103)).toBeNull();
+  expect(validateCaptureChunk(chunk, null)).toBeNull();
+  expect(validateCaptureChunk({ ...chunk, count: 5 }, 100)).toBeNull();
+  expect(validateCaptureChunk({ ...chunk, count: 1.5 }, 100)).toBeNull();
+  expect(validateCaptureChunk({ ...chunk, r: new Float32Array(2) }, 100)).toBeNull();
+  const valid = validateCaptureChunk(chunk, 100)!;
+  const trimmed = trimCaptureWindow([[valid.left], [valid.right]], 100, 101, 105);
+  expect(trimmed.frames).toBe(2);
+  expect(trimmed.missingFrames).toBe(2);
+  expect(Array.from(trimmed.chunks[0][0])).toEqual([2, 3]);
+});
+
+for (const pooled of [false, true]) {
+  test("real recorder emits exact frames and stops on discontinuity: pooled=" + pooled, () => {
+    const messages: any[] = [];
+    let Processor: any;
+    const context = {
+      Float32Array, currentFrame: 1000, currentTime: 1000 / 48000, sampleRate: 48000,
+      AudioWorkletProcessor: class { port = { postMessage: (data: any) => messages.push(data), onmessage: (_e: any) => {} }; },
+      registerProcessor: (_name: string, ctor: any) => { Processor = ctor; }
+    };
+    runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js", import.meta.url), "utf8"), context);
+    const recorder = new Processor({ processorOptions: { pooled } });
+    const input = [[new Float32Array(128).fill(.25), new Float32Array(128).fill(-.5)]];
+    for (let i = 0; i < 64; i++) {
+      context.currentFrame = 1000 + i * 128; context.currentTime = context.currentFrame / 48000;
+      expect(recorder.process(input)).toBe(true);
+    }
+    const chunks = messages.filter(m => m.l);
+    expect(messages[0].frame).toBe(1000);
+    expect(chunks[0].frame).toBe(1000);
+    expect(validateCaptureChunk(chunks[0], 1000)?.count).toBe(8064);
+    context.currentFrame += 256; context.currentTime = context.currentFrame / 48000;
+    expect(recorder.process(input)).toBe(false);
+    const tail = messages.filter(m => m.l)[1];
+    expect(tail.frame).toBe(9064);
+    expect(validateCaptureChunk(tail, 9064)?.count).toBe(128);
+    expect(messages.at(-1).error).toContain("discontinuity");
+  });
+}

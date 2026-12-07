@@ -14,3 +14,14 @@ export function trimCaptureWindow(chunks: Float32Array[][], firstFrame:number, s
   }
   return {chunks:output,frames,missingFrames:Math.max(0,endFrame-startFrame-frames)};
 }
+
+/** Only append a valid, contiguous stereo message. A gap must not silently
+ * shorten the time axis or turn a partial capture into an apparently valid take. */
+export function validateCaptureChunk(raw: unknown, expectedFrame: number | null): { left: Float32Array; right: Float32Array; count: number } | null {
+  if (!raw || typeof raw !== "object" || expectedFrame === null) return null;
+  const { l, r, count, frame } = raw as { l?: unknown; r?: unknown; count?: unknown; frame?: unknown };
+  if (!(l instanceof Float32Array) || !(r instanceof Float32Array) || l.length !== r.length || frame !== expectedFrame) return null;
+  const n = count === undefined ? l.length : count;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0 || n > l.length || n > 8192) return null;
+  return { left: l.subarray(0, n), right: r.subarray(0, n), count: n };
+}

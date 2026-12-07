@@ -22,7 +22,7 @@ import {
   unlockAudio
 } from "../engine/bus";
 import { encodeWav, ensureRecorderWorklet, RECORDER_MAX_SECONDS } from "../engine/daw";
-import { trimCaptureWindow } from "./recording-window";
+import { trimCaptureWindow, validateCaptureChunk } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-transport";
@@ -108,6 +108,7 @@ interface LiveRecorderSession {
   frames: number;
   bpm: number;
   firstFrame: number | null;
+  captureFault?: string;
   startAt: number | null;
   cancelReady?: () => void;
 }
@@ -1677,7 +1678,7 @@ export class SY1StudioEngine {
       if (!this.clockNowOverride && !options.midiOnly && (!shared || this.sharedTransport)) {
         const source = this.sharedTransport?.output;
         const ready=await this.startLiveMixRecorder(source?.context as AudioContext | undefined, source);
-        if(epoch!==this.transportEpoch){await this.stopLiveMixRecorder();return;}
+        if(epoch!==this.transportEpoch)return;
         if(shared&&!ready)throw Error("Shared Studio WAV capture unavailable; recording did not start.");
       }
       // Ensure at least one track is armed; if none armed, arm the focused track
@@ -2691,6 +2692,7 @@ export class SY1StudioEngine {
     rec.cancelReady=()=>settleReady?.(false);
     const fault=(reason:string)=>{
       settleReady?.(false);
+      rec.captureFault ??= reason;
       if(this.recorder!==rec)return;
       this.liveRecWarning=reason;
       if(!shared||rec.startAt!==null){
@@ -2702,17 +2704,23 @@ export class SY1StudioEngine {
     node.port.onmessage = (e) => {
       const d = e.data;
       if(d && Number.isFinite(d.start)){
-        rec.firstFrame=Math.round(d.start*ctx.sampleRate);
+        if(rec.firstFrame!==null || !Number.isSafeInteger(d.frame) || d.frame<0){
+          fault("Invalid WAV capture start frame");return;
+        }
+        rec.firstFrame=d.frame;
         settleReady?.(true);
       }
-      if (d?.error && this.recorder === rec) {
+      if (d?.error) {
         fault(String(d.error));
         return;
       }
       if (d && d.l) {
-        const count = d.count ?? d.l.length;
-        rec.chunks[0].push(d.l.subarray(0, count));
-        rec.chunks[1].push(d.r.subarray(0, count));
+        if(rec.captureFault)return;
+        const chunk=validateCaptureChunk(d,rec.firstFrame===null?null:rec.firstFrame+rec.frames);
+        if(!chunk){fault("Invalid or discontinuous WAV capture chunk");return;}
+        const {count,left,right}=chunk;
+        rec.chunks[0].push(left);
+        rec.chunks[1].push(right);
         rec.frames += count;
         // Replacement buffers are allocated on the main thread, never in the
         // rendering callback. The transferred capture stays owned by the take.
@@ -2774,7 +2782,7 @@ export class SY1StudioEngine {
 
     return new Promise((resolve) => {
       let finished = false;
-      const finish = () => {
+      const finish = (acknowledged = false) => {
         if (finished) return;
         finished = true;
         try { rec.node.port.onmessage = null; } catch (e) {}
@@ -2784,6 +2792,8 @@ export class SY1StudioEngine {
         const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
           ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),Math.round(endAt*rate))
           : {chunks:[[],[]],frames:0,missingFrames:0};
+        if(rec.captureFault)this.liveRecWarning=rec.captureFault;
+        if(!acknowledged&&!rec.captureFault&&rec.startAt!==null)this.liveRecWarning="WAV recorder stop acknowledgement missing; partial capture retained";
         if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
         if (trimmed.frames > 0) {
           const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
@@ -2808,7 +2818,7 @@ export class SY1StudioEngine {
         if (prev) (prev as any).call(rec.node.port, e);
         if (e.data && e.data.done) {
           clearTimeout(timer);
-          finish();
+          finish(true);
         }
       };
       try{rec.node.port.postMessage("stop");}

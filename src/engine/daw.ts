@@ -363,6 +363,7 @@ class SY1Recorder extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.on = true; this.n = 0; this.first = true;
+    this.nextFrame = null; this.chunkFrame = 0;
     this.pooled = options?.processorOptions?.pooled === true;
     this.pool = this.pooled ? Array.from({length: 8}, () => [new Float32Array(8192), new Float32Array(8192)]) : [];
     this.l = new Float32Array(8192); this.r = new Float32Array(8192);
@@ -378,7 +379,7 @@ class SY1Recorder extends AudioWorkletProcessor {
     if(this.pooled){
       const l=this.l, r=this.r, count=this.n;
       this.n=0;
-      this.port.postMessage({l,r,count,pooled:true},[l.buffer,r.buffer]);
+      this.port.postMessage({l,r,count,frame:this.chunkFrame,pooled:true},[l.buffer,r.buffer]);
       if(final)return;
       const next=this.pool.pop();
       if(!next){
@@ -389,7 +390,7 @@ class SY1Recorder extends AudioWorkletProcessor {
       this.l=next[0];this.r=next[1];
     }else{
       const l = this.l.slice(0, this.n), r = this.r.slice(0, this.n);
-      this.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+      this.port.postMessage({ l, r, frame:this.chunkFrame }, [l.buffer, r.buffer]);
       this.n = 0;
     }
   }
@@ -398,8 +399,19 @@ class SY1Recorder extends AudioWorkletProcessor {
     const inp = inputs[0];
     const L = inp && inp[0], R = inp && (inp[1] || inp[0]);
     const len = L ? L.length : 128;
-    if (this.first) { this.first = false; this.port.postMessage({ start: currentTime }); }
-    for (let i = 0; i < len; i++) { this.l[this.n] = L ? L[i] : 0; this.r[this.n] = R ? R[i] : 0; this.n++; }
+    const frame = typeof currentFrame === "number" ? currentFrame : Math.round(currentTime * sampleRate);
+    if (this.nextFrame !== null && frame !== this.nextFrame) {
+      this.flush(true); this.on = false;
+      this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely"});
+      return false;
+    }
+    this.nextFrame = frame + len;
+    if (this.first) { this.first = false; this.port.postMessage({ start: currentTime, frame }); }
+    for (let i = 0; i < len; i++) {
+      if (!this.n) this.chunkFrame = frame + i;
+      this.l[this.n] = L ? L[i] : 0; this.r[this.n] = R ? R[i] : 0; this.n++;
+      if (this.n === this.l.length) { this.flush(); if (!this.on) return false; }
+    }
     if (this.n >= 8064) this.flush();
     return this.on;
   }
