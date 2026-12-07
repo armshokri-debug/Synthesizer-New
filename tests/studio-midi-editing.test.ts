@@ -145,7 +145,7 @@ describe("Editing integration and note-span cache", () => {
     const region = engine.regions.current(track.id)!;
     const playback = flattenRegions([region]);
     expect(playback.filter((event) => event.type === "noteOn" && event.midi === 60).length).toBe(2);
-    expect(playback.filter((event) => event.type === "noteOff" && event.midi === 60).length).toBe(1);
+    expect(playback.filter((event) => event.type === "noteOff" && event.midi === 60 && event.tick === 120).length).toBe(1);
     engine.dispose();
   });
 

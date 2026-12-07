@@ -2057,10 +2057,12 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       requestRender();
       return;
     }
+    if(mod&&key==="v"&&state.clipboard&&active?.closest("#st-piano-roll")){
+      e.preventDefault();e.stopPropagation();pasteSelectedNotes();return;
+    }
     if (state.selectedIndices.size === 0 || !active?.closest("#st-piano-roll")) return;
     if(mod&&key==="c"){e.preventDefault();e.stopPropagation();copySelectedNotes();return;}
     if(mod&&key==="x"){e.preventDefault();e.stopPropagation();cutSelectedNotes();return;}
-    if(mod&&key==="v"){e.preventDefault();e.stopPropagation();pasteSelectedNotes();return;}
     if(!mod&&!e.altKey&&!e.shiftKey){
       if(e.key==="ArrowLeft"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(-1,0);return;}
       if(e.key==="ArrowRight"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(1,0);return;}
