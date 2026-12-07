@@ -23,7 +23,7 @@ function clampNote(start: number, end: number, limit: number): { startTick: numb
   return { startTick: nextStart, endTick: nextEnd };
 }
 
-/** Partial quantization: 1 = fully snapped, 100 = strongest (same), 0 = untouched. */
+/** Partial quantization: 100 percent fully snapped, 0 percent untouched. */
 export function quantizeNoteSpans(
   spans: readonly StudioNoteSpan[],
   selected: ReadonlySet<number> | null,
@@ -114,8 +114,8 @@ export function humanizeNoteSpans(
     const velocity = symmetric(random, Math.max(0, Math.abs(velocityMidi)));
     const bounded = clampNote(span.startTick + timing, span.endTick + timing, limit);
     if (!bounded) return { ...span };
-    const midiVelocity = Math.max(1, Math.min(127, Math.round(span.velocity * 127) + velocity));
-    const nextVelocity = midiVelocity / 127;
+    // A timing-only edit must preserve the exact stored velocity, not round it to MIDI steps.
+    const nextVelocity = velocity === 0 ? span.velocity : Math.max(1, Math.min(127, Math.round(span.velocity * 127) + velocity)) / 127;
     if (bounded.startTick !== span.startTick || bounded.endTick !== span.endTick ||
         Math.abs(nextVelocity - span.velocity) > 1e-9) changed++;
     return { ...span, startTick: bounded.startTick, endTick: bounded.endTick, velocity: nextVelocity };
