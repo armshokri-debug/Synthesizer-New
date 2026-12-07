@@ -459,9 +459,19 @@ async function runGroup(group){
  if(group==='bushehr-pads'){
   await page.evaluate(()=>{
    const e=SY1_STUDIO.engine;e.setTrackMachine('control-lead','bushehr');e.setFocusedTrack('control-lead');e.setTrackMute('control-backing',true);
+   // An empty *track* intentionally auto-records the selected drum pattern.
+   // An existing silent MIDI region requests manual overdub instead.
+   // Retain the factory pattern, and never disable renderer MIDI capture.
+   e.setBars(16);
+   e.regions.create('control-lead',0);
+   if(e.getTrack('control-lead').events.length!==0||e.regions.regions('control-lead').length!==1)
+    throw Error('Manual pad fixture must contain one silent MIDI region');
   });
   const expected={kick:36,rim:37,snare:38,clap:39,ch:42,tom:45,oh:46,bell:56};
   await tap('#st-rec-btn','record',recordingReady);
+  assert.deepEqual(await page.evaluate(()=>{
+   const e=SY1_STUDIO.engine;return {pattern:e.isLiveDrumEnabled('control-lead'),events:e.getTrack('control-lead').events.length};
+  }),{pattern:false,events:0},'Manual pad take unexpectedly started automatic pattern recording');
   await tap('#st-tab-instrument','open-track-instrument',()=>document.querySelector('#sy1-panel .synth-panel')?.dataset.machine==='bushehr');
   await tap('[data-st-action="inst-page"][data-st-page="sound"]','inst-page',()=>document.querySelector('#sy1-panel .synth-panel').dataset.page==='sound');
   for(const [voice,midi] of Object.entries(expected)){
@@ -469,7 +479,8 @@ async function runGroup(group){
    await tap(selector,'drum-audition',({voice,midi})=>{
     const e=SY1_STUDIO.engine,t=e.getTrack('control-lead');
     return document.querySelector('[data-st-action="drum-audition"][data-st-drum-voice="'+voice+'"]')?.getAttribute('aria-pressed')==='true'&&
-      t.events.filter(x=>x.type==='noteOn'&&x.midi===midi).length===1;
+      t.events.filter(x=>x.type==='noteOn'&&x.midi===midi).length===1&&
+      t.events.filter(x=>x.type==='noteOff'&&x.midi===midi).length===1;
    },{voice,midi});
   }
   await tap('#st-inst-back-btn','close-track-instrument',()=>!document.querySelector('#sy1-studio').hidden);
@@ -477,9 +488,10 @@ async function runGroup(group){
   const evidence=await page.evaluate(async()=>{
     const e=SY1_STUDIO.engine,t=e.getLastLiveTake(),events=e.getTrack('control-lead').events;
     const bytes=new Uint8Array(await t.wav.arrayBuffer());
-    return {hits:events.filter(x=>x.type==='noteOn').map(x=>x.midi),frames:t.frames,bytes:bytes.length,nonzero:bytes.subarray(44).some(b=>b!==0),warning:e.getTransportSnapshot().liveRecWarning};
+    return {hits:events.filter(x=>x.type==='noteOn').map(x=>x.midi),releases:events.filter(x=>x.type==='noteOff').map(x=>x.midi),frames:t.frames,bytes:bytes.length,nonzero:bytes.subarray(44).some(b=>b!==0),warning:e.getTransportSnapshot().liveRecWarning};
   });
   assert.deepEqual(evidence.hits.sort((a,b)=>a-b),Object.values(expected).sort((a,b)=>a-b),'wrong or duplicate drum MIDI');
+  assert.deepEqual(evidence.releases.sort((a,b)=>a-b),Object.values(expected).sort((a,b)=>a-b),'missing or duplicate drum note releases');
   assert.ok(evidence.nonzero&&evidence.frames>0&&evidence.bytes>44);assert.equal(evidence.warning,'');
   console.log('MOWJ_BUSHEHR_PAD_EVIDENCE',JSON.stringify({browser:browserName,...evidence}));
  }
@@ -511,6 +523,9 @@ async function runGroup(group){
      settings:SY1_STUDIO?.engine.getRecordingSettings(),
      clicks:controlAudit.slice(-5),faults:controlFaults,
      status:document.querySelector('#st-status')?.textContent,
+     focusedEvents:SY1_STUDIO?.engine.getFocusedTrack().events.slice(0,128),
+     livePattern:SY1_STUDIO?.engine.isLiveDrumEnabled(SY1_STUDIO.engine.getFocusedTrack().id),
+     pads:[...document.querySelectorAll('[data-st-action="drum-audition"]')].map(e=>({voice:e.dataset.stDrumVoice,pressed:e.getAttribute('aria-pressed')})),
      active:document.activeElement?.outerHTML?.slice(0,300),
      menus:[...document.querySelectorAll('#st-export-menu [data-st-action]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>({action:e.dataset.stAction,mode:e.dataset.recMode,checked:e.getAttribute('aria-checked')}))
    }));}catch{}
