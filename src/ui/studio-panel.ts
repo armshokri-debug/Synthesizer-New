@@ -696,7 +696,10 @@ export function renderStudioHtml(): string {
   const transportPending=studioEngine.getTransportPending();
   const projectPreparation=studioEngine.getProjectPreparationState();
   const loadingProject=isStudioProjectTransitionPending();
-  const preparationBlocked=loadingProject||(!tr.playing&&!tr.recording&&!transportPending&&projectPreparation==="preparing");
+  // Only a project replacement is an exclusive barrier. Once the correct
+  // project is present, accept a single Play/Record intent immediately;
+  // the existing transport owns the in-flight qualified renderer promise.
+  const preparationBlocked=loadingProject;
   const preparationLabel=loadingProject?(projectTransition??"Loading project…"):projectPreparation==="preparing"&&!tr.playing&&!tr.recording&&!transportPending?"Preparing audio engine…":projectPreparation==="activation"?"Audio will activate on Play or Record":projectPreparation==="retry"&&!tr.playing&&!transportPending?"Audio preparation deferred · Play or Record to retry":"";
   const tracks = studioEngine.getTracks();
   const focused = studioEngine.getFocusedTrack();
@@ -970,7 +973,7 @@ export function renderStudioHtml(): string {
         tr.liveRecWarning || statusMessage || transportPending || preparationLabel
           ? `<div class="st-status-strip">
               ${preparationLabel?`<span class="st-export-status" id="st-project-preparation" role="status">${escapeHtml(preparationLabel)}</span>`:""}
-              ${transportPending ? `<span class="st-export-status" role="status">${transportPending==="record"?"Preparing recording…":transportPending==="play"?"Preparing playback…":"Finishing transport…"}</span>` : ""}
+              ${transportPending ? `<span class="st-export-status" id="st-transport-preparation" role="status">${transportPending==="record"?"Preparing recording…":transportPending==="play"?"Preparing playback…":"Finishing transport…"}</span>` : ""}
               ${tr.liveRecWarning ? `<span class="st-export-status is-error" id="st-rec-warn">${escapeHtml(tr.liveRecWarning)}</span>` : ""}
               ${statusMessage ? `<span class="st-export-status${statusTone === "error" ? " is-error" : statusTone === "ok" ? " is-ok" : ""}" id="st-status">${escapeHtml(statusMessage)}</span>` : ""}
             </div>`
@@ -1242,6 +1245,49 @@ let studioRenderRevision = 0;
 // must not replace the target between finger-down and finger-up on Safari.
 let studioButtonPress:{id:number;x:number;y:number}|null=null;
 let deferredButtonRender=false;
+// A renderer/status transition does not modify the arrangement. Updating
+// these small nodes in place avoids replacing thousands of note DOM nodes
+// while the transport is waiting for its exact graph and PCM receipt.
+function updateTransportStatusDOM(container:HTMLElement):boolean{
+  const header=container.querySelector<HTMLElement>(".st-topbar");
+  const play=container.querySelector<HTMLButtonElement>("#st-play-btn");
+  const record=container.querySelector<HTMLButtonElement>("#st-rec-btn");
+  if(!header||!play||!record||container.hidden||container.inert!==isStudioProjectTransitionPending())return false;
+  const tr=studioEngine.getTransportSnapshot(),pending=studioEngine.getTransportPending();
+  const state=studioEngine.getProjectPreparationState(),loading=isStudioProjectTransitionPending();
+  const preparation=loading?(projectTransition??"Loading project…"):!tr.playing&&!tr.recording&&!pending?
+    state==="preparing"?"Preparing audio engine…":state==="activation"?"Audio will activate on Play or Record":state==="retry"?"Audio preparation deferred · Play or Record to retry":"":"";
+  const progress=pending==="record"?"Preparing recording…":pending==="play"?"Preparing playback…":pending==="stop"?"Finishing transport…":"";
+  play.disabled=loading;record.disabled=loading;
+  play.setAttribute("aria-busy",String(pending==="play"));
+  record.setAttribute("aria-busy",String(pending==="record"));
+  container.querySelector("#st-stop-btn")?.setAttribute("aria-busy",String(pending==="stop"));
+  if(play.getAttribute("aria-pressed")!==String(tr.playing)){
+    play.setAttribute("aria-pressed",String(tr.playing));play.setAttribute("aria-label",tr.playing?"Pause":"Play");
+    play.classList.toggle("is-active",tr.playing);play.innerHTML=stIcon(tr.playing?"pause":"play");
+  }
+  const recording=tr.recording&&pending!=="record";
+  record.setAttribute("aria-pressed",String(recording));record.classList.toggle("is-active",recording);
+  let strip=container.querySelector<HTMLElement>(".st-status-strip");
+  if(!strip&&(preparation||progress||tr.liveRecWarning||statusMessage)){
+    strip=document.createElement("div");strip.className="st-status-strip";header.after(strip);
+  }
+  if(strip){
+    const sync=(id:string,message:string,role:boolean,css="st-export-status")=>{
+      let el=strip!.querySelector<HTMLElement>("#"+id);
+      if(!message){el?.remove();return;}
+      if(!el){el=document.createElement("span");el.id=id;strip!.append(el);}
+      el.className=css;if(role)el.setAttribute("role","status");
+      if(el.textContent!==message)el.textContent=message;
+    };
+    sync("st-project-preparation",preparation,true);
+    sync("st-transport-preparation",progress,true);
+    sync("st-rec-warn",tr.liveRecWarning,false,"st-export-status is-error");
+    sync("st-status",statusMessage,false,"st-export-status"+(statusTone==="error"?" is-error":statusTone==="ok"?" is-ok":""));
+    if(!strip.childElementCount)strip.remove();
+  }
+  return true;
+}
 export function renderStudioPanel(): void {
   const container = document.getElementById("sy1-studio");
   if(!container||!studioEngine.isActive())return;
@@ -1715,7 +1761,13 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     // Avoid scanning all MIDI events and scheduling a storage write.
     // Recording start/end still follows the existing take lifecycle.
     if(kind==="transport"&&isRec===wasRecordingUi){
-      if(studioEngine.isActive())requestRender();
+      if(studioEngine.isActive()){
+        if(instrumentFocusMode){
+          // The separate performance strip listens to the same event.
+          // Only a project transition requires rebuilding its instrument.
+          if(isStudioProjectTransitionPending()||document.getElementById("sy1-panel")?.inert)requestRender();
+        }else if(!updateTransportStatusDOM(container))requestRender();
+      }
       return;
     }
     // While live recording is already active, avoid full innerHTML rebuilds and IndexedDB churn on every incoming MIDI event

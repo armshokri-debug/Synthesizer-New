@@ -51,8 +51,8 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     $("sr-play").setAttribute("aria-pressed", String(state.playing));
     $("sr-click").setAttribute("aria-pressed", String(settings.metronome));
     $("sr-count-in").setAttribute("aria-pressed", String(settings.countIn));
-    ($("sr-record") as HTMLButtonElement).disabled = busy||loading||preparing;
-    ($("sr-play") as HTMLButtonElement).disabled = loading||preparing;
+    ($("sr-record") as HTMLButtonElement).disabled = busy||loading;
+    ($("sr-play") as HTMLButtonElement).disabled = loading;
     for(const id of ["sr-stop","sr-click","sr-count-in"])($<HTMLButtonElement>(id)).disabled=loading;
     for(const id of ["sr-bpm","sr-click-volume"])($<HTMLInputElement>(id)).disabled=loading;
     if (document.activeElement !== $("sr-bpm")) $("sr-bpm").setAttribute("value", String(state.bpm));

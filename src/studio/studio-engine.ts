@@ -211,6 +211,7 @@ export class SY1StudioEngine {
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private projectMutation=false;
+  private projectNotificationRevision=0;
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
   private openingNeedsGesture=false;
   getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
@@ -300,6 +301,7 @@ export class SY1StudioEngine {
       const previous=this.sharedStandby;
       if(previous&&!previous.ready)return;
       let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
+      const preparationRevision=this.projectNotificationRevision;
       try{project=this.exportSharedPlayback();}catch{this.completeOpeningPreparation(false);return;}
       const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
       if(previous?.context===ctx){
@@ -336,9 +338,12 @@ export class SY1StudioEngine {
           // An edit may have happened while the worker was preparing. The
           // readiness label must not certify a stale arrangement.
           if(this.openingPreparation==="preparing"){
-            const latest=this.exportSharedPlayback();
-            const latestTick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
-            if(transport.matchesPrepared(latest,latestTick))this.completeOpeningPreparation(true);
+            // Reuse the just-exported immutable snapshot if no project
+            // notifications occurred. Play still checks the exact current
+            // workload independently; this only avoids a duplicate export
+            // in the completion notification.
+            if(preparationRevision===this.projectNotificationRevision&&transport.matchesPrepared(project,tick))
+              this.completeOpeningPreparation(true);
           }
           this.scheduleSharedStandby();
         }
@@ -786,6 +791,7 @@ export class SY1StudioEngine {
 
   private notify(): void {
     if (this.sharedDrumBatch) return;
+    this.projectNotificationRevision++;
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
     this.scheduleSharedStandby();
     this.stateListeners.forEach((cb) => cb());

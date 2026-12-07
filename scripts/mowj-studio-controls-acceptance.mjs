@@ -47,23 +47,37 @@ async function runGroup(group){
  page.on('pageerror',error=>errors.push(String(error)));
  await page.addInitScript(()=>{
   window.controlAudit=[];window.controlFaults=[];window.recorderAttempts=0;
-  // Fail exactly the first recorder registration, not a PWA precache fetch.
-  // Subsequent calls go through the real browser implementation.
+  window.recorderRegistrationAudit=[];window.workletAudit=[];
+  // Instrument the actual Worklet method owner, not one JS wrapper returned
+  // by an audioWorklet getter. WebKit may expose different wrappers.
+  // Exactly one injected rejection; all later calls remain real registrations.
+  const patched=new WeakSet();
+  const instrument=object=>{
+   if(!object)return;
+   let owner=object;
+   while(owner&&!Object.prototype.hasOwnProperty.call(owner,'addModule'))owner=Object.getPrototypeOf(owner);
+   if(!owner||patched.has(owner))return;
+   const descriptor=Object.getOwnPropertyDescriptor(owner,'addModule');
+   if(typeof descriptor?.value!=='function')return;
+   const add=descriptor.value;
+   Object.defineProperty(owner,'addModule',{...descriptor,value:function(url,...options){
+    const path=new URL(String(url),location.href).pathname;
+    const entry={path,at:performance.now(),outcome:'pending'};
+    workletAudit.push(entry);
+    if(path.endsWith('/sy1-recorder-worklet.js')){
+     window.recorderAttempts++;
+     recorderRegistrationAudit.push(entry);
+     if(window.recorderAttempts===1){entry.outcome='injected-rejection';return Promise.reject(Error('injected recorder registration failure'));}
+    }
+    return Reflect.apply(add,this,[url,...options]).then(v=>{entry.outcome='registered';return v;},e=>{entry.outcome='error';entry.error=String(e);throw e;});
+   }});
+   patched.add(owner);
+  };
+  instrument(window.Worklet?.prototype);instrument(window.AudioWorklet?.prototype);
   const AC=window.AudioContext||window.webkitAudioContext;
   if(AC){
    const observed=new Proxy(AC,{construct(target,args,newTarget){
-    const c=Reflect.construct(target,args,newTarget),w=c.audioWorklet;
-    if(w){
-     const add=w.addModule;
-     Object.defineProperty(w,'addModule',{configurable:true,value:function(url,...options){
-      if(new URL(String(url),location.href).pathname.endsWith('/sy1-recorder-worklet.js')){
-       window.recorderAttempts++;
-       if(window.recorderAttempts===1)return Promise.reject(Error('injected recorder registration failure'));
-      }
-      return Reflect.apply(add,this,[url,...options]);
-     }});
-    }
-    return c;
+    const c=Reflect.construct(target,args,newTarget);instrument(c.audioWorklet);return c;
    }});
    if(window.AudioContext)window.AudioContext=observed;else window.webkitAudioContext=observed;
   }
@@ -134,8 +148,9 @@ async function runGroup(group){
  await wait(()=>SY1_STUDIO.engine.getTrack('control-lead').events.some(x=>x.type==='noteOff'));
  await tap('#st-rec-btn','record',stopped);
  const first=await verifyTake(0);
- const recorderRequests=await page.evaluate(()=>recorderAttempts);
- assert.ok(recorderRequests>=2,'transient module failure did not retry');
+ const registration=await page.evaluate(()=>({attempts:recorderAttempts,entries:recorderRegistrationAudit,modules:workletAudit}));
+ const recorderRequests=registration.attempts;
+ assert.ok(recorderRequests>=2&&registration.entries[0]?.outcome==='injected-rejection'&&registration.entries.slice(1).some(x=>x.outcome==='registered'),'transient module failure did not retry: '+JSON.stringify(registration));
  // Rewind, Play, then record in the already running renderer.
  await tap('#st-rewind-btn','rewind',()=>SY1_STUDIO.engine.getTransportSnapshot().currentTick===0);
  await tap('#st-play-btn','play',playing);
@@ -523,6 +538,7 @@ async function runGroup(group){
      settings:SY1_STUDIO?.engine.getRecordingSettings(),
      clicks:controlAudit.slice(-5),faults:controlFaults,
      status:document.querySelector('#st-status')?.textContent,
+     recorderRegistrationAudit:window.recorderRegistrationAudit,workletAudit:window.workletAudit,
      focusedEvents:SY1_STUDIO?.engine.getFocusedTrack().events.slice(0,128),
      livePattern:SY1_STUDIO?.engine.isLiveDrumEnabled(SY1_STUDIO.engine.getFocusedTrack().id),
      pads:[...document.querySelectorAll('[data-st-action="drum-audition"]')].map(e=>({voice:e.dataset.stDrumVoice,pressed:e.getAttribute('aria-pressed')})),
