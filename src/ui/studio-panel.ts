@@ -196,12 +196,14 @@ let autosaveMetaCache: { id: string; name: string; updatedAt: number; trackCount
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAutosave = false;
 let projectTransition:string|null=null;
+let transitionPreviousAutosave:{id:string;pending:boolean}|null=null;
 let preserveFailedRecovery=false;
 // Serialize storage read, project replacement, and post-load persistence.
 // Cancel stale scheduled autosaves before starting a replacement.
 function beginProjectTransition(label:string):boolean{
   if(projectTransition||studioEngine.isProjectMutationPending())return false;
   projectTransition=label;
+  transitionPreviousAutosave={id:studioEngine.getProjectId(),pending:autosaveTimer!==null};
   suppressNextAutosave=true;suppressDirtyTracking=true;
   if(autosaveTimer!==null){clearTimeout(autosaveTimer);autosaveTimer=null;}
   setStatus(label,"info");
@@ -209,7 +211,9 @@ function beginProjectTransition(label:string):boolean{
   return true;
 }
 function endProjectTransition(){
+  const previous=transitionPreviousAutosave;transitionPreviousAutosave=null;
   projectTransition=null;suppressNextAutosave=false;suppressDirtyTracking=false;
+  if(previous?.pending&&previous.id===studioEngine.getProjectId()&&projectDirty)scheduleAutosave();
   renderStudioPanel();
   // Refresh the standalone transport strip even when Studio is closed.
   document.dispatchEvent(new Event("sy1-view-change"));
@@ -1246,7 +1250,7 @@ export function renderStudioPanel(): void {
   // inert protects the whole surface, not only its button handlers.
   container.inert=transition;
   const host=document.getElementById("sy1-panel");
-  if(host?.dataset.studioInstrument)host.inert=transition;
+  if(host)host.inert=transition&&!!host.dataset.studioInstrument;
   if(studioButtonPress){deferredButtonRender=true;return;}
   if(isPianoRollNoteGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
