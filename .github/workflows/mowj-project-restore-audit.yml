@@ -1,0 +1,54 @@
+name: Saved project restore baseline (published artifact, no deployment)
+on:
+  push:
+    branches: [audit/mowj-project-readiness]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch exact published web candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/site/ipad"
+          gh run download 47662584206 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/site/ipad"
+          test "$(cat "$RUNNER_TEMP/site/ipad/source-commit.txt")" = 4c622a52c80c5bfebcc65c8f5b333eb25f599acd
+      - name: Install pinned browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps ${{ matrix.browser }}
+      - name: Measure saved project restore and real first transport command
+        env:
+          PW_ROOT: ${{ runner.temp }}/browser/node_modules/playwright
+          BROWSER: ${{ matrix.browser }}
+          MOWJ_EXPECT_REVISION: 4c622a52c80c5bfebcc65c8f5b333eb25f599acd
+          REPORT_PATH: ${{ runner.temp }}/project-restore.json
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/ipad/ >/dev/null && break; sleep 1; done
+          node scripts/mowj-project-restore-audit.mjs http://127.0.0.1:4178/ipad/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project-restore-baseline-${{ matrix.browser }}
+          path: ${{ runner.temp }}/project-restore.json
+          if-no-files-found: error
