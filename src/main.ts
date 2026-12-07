@@ -248,6 +248,8 @@ function initApp(): void {
   if (!plugin||nativeCandidate) {
     let synthRecording: ReturnType<typeof initSynthRecording>|null=null;
     let nativeRestoreDone=!nativeCandidate;
+    let webRestorePending=!nativeCandidate;
+    let queuedStudioOpen=false;
     const instrumentPageTitle = document.title;
     let lastStudioKbSig = "";
     const studioKeyboardSig = () => {
@@ -257,6 +259,14 @@ function initApp(): void {
 
     const enterStudioMode = () => {
       if(!nativeRestoreDone)return;
+      if(webRestorePending){
+        // The global gesture capture already unlocks the existing context.
+        // Never expose or prepare the default project while storage is pending.
+        queuedStudioOpen=true;
+        const button=document.getElementById("open-studio-btn");
+        if(button){button.textContent="Loading project…";button.setAttribute("aria-busy","true");}
+        return;
+      }
       // Standalone drum playback must not continue alongside the project.
       if(!nativeSession?.isCapturing()){
         stopDrums();
@@ -325,6 +335,7 @@ function initApp(): void {
     };
 
     const exitStudioMode = () => {
+      queuedStudioOpen=false;
       studioEngine.setActive(false);
       if(studioEngine.isActive())return;
       if (!plugin) document.title = instrumentPageTitle;
@@ -342,7 +353,12 @@ function initApp(): void {
     initStudioPanel({onClose:exitStudioMode,instrumentHeader:()=>({output:projectMasterKnob(),connections:""}),closeInstrumentMenus:()=>{closeProjectLibrary(false);closeProjectMachineBrowser(false);},exportInstrumentPattern:()=>exportProjectDrumMidi(false)});
     setStudioOpenHandler(enterStudioMode);
     if(!plugin&&import.meta.env.VITE_MOWJ_IPAD_PREVIEW==="1")studioEngine.prewarmSharedResources();
-    const readyHydrate = nativeCandidate ? (restoreNativeProject?.()??Promise.resolve()).then(()=>{nativeRestoreDone=true;return true;}).catch(error=>{window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));return false;}) : hydrateStudioFromStorage();
+    const readyHydrate = nativeCandidate ? (restoreNativeProject?.()??Promise.resolve()).then(()=>{nativeRestoreDone=true;return true;}).catch(error=>{window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));return false;}) : hydrateStudioFromStorage().finally(()=>{
+      webRestorePending=false;
+      const button=document.getElementById("open-studio-btn");
+      if(button){button.textContent="Studio";button.removeAttribute("aria-busy");}
+      if(queuedStudioOpen){queuedStudioOpen=false;enterStudioMode();}
+    });
     if(!nativeCandidate)synthRecording = initSynthRecording(studioEngine, { ready: readyHydrate, openStudio: enterStudioMode, autosave: scheduleAutosave, save: saveStudioProjectNow });
     setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording?.captureController(cmd,d1,d2,ch)??false);
     studioEngine.onChange(() => {

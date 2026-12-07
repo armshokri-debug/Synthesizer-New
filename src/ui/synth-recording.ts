@@ -1,4 +1,4 @@
-import { isStudioInstrumentFocusOpen } from "./studio-panel";
+import { isStudioInstrumentFocusOpen, isStudioProjectTransitionPending } from "./studio-panel";
 import { allNotesOff, getMachine, getSynthPatch, getSynthPresetId, getPitchBend, getModWheel, getSustainPedal, onMachineChange, onParamChange, onPresetChange } from "../engine/synth";
 import { getMidiChannel } from "../engine/cc-map";
 import { onPerformanceMidi } from "../engine/daw";
@@ -72,6 +72,12 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
   root.addEventListener("click", async e => {
     const id = (e.target as HTMLElement).closest("button")?.id;
     if (!id) return;
+    // The standalone strip must not mutate or save the temporary project
+    // while IndexedDB restoration or a project replacement is in flight.
+    if(isStudioProjectTransitionPending()){
+      if(id==="sr-play"||id==="sr-record"){await options.ready;}
+      if(isStudioProjectTransitionPending()||id==="sr-stop")return;
+    }
     error = "";
     try {
       if (id === "sr-record" || id === "sr-play") engine.prepareAudioSync();
@@ -132,6 +138,7 @@ export function initSynthRecording(engine: SY1StudioEngine, options: { ready: Pr
     } catch (err) { releasePatternClock(); busy = false; captureTrackId = null; unsubscribePerformance?.(); unsubscribePerformance = null; error = err instanceof Error ? err.message : "Recording could not start."; refresh(); }
   });
   root.addEventListener("change",e=>{
+    if(isStudioProjectTransitionPending())return;
     const el=e.target as HTMLInputElement;
     if(el.id==="sr-bpm")engine.setBpm(Number(el.value));
     if(el.id==="sr-click-volume")engine.setRecordingSettings({clickVolume:Number(el.value)});

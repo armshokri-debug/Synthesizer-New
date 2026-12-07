@@ -210,6 +210,38 @@ export class SY1StudioEngine {
   private sharedTransport: SharedStudioTransport | null = null;
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
+  private projectMutation=false;
+  private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
+  getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
+    if(this.projectMutation)return "loading";
+    if(this.openingPreparation==="preparing"&&!this.playing&&!this.recording&&!this.sharedPreparing){
+      return getAudioCtxIfAny()?.state==="running"?"preparing":"activation";
+    }
+    return this.openingPreparation;
+  }
+  isProjectMutationPending():boolean{return this.projectMutation;}
+  private beginProjectMutation(){
+    if(this.projectMutation)throw Error("A project is already loading.");
+    if(this.recording||this.preparingRecord||this.finalizingRecord)throw Error("Stop recording before switching projects.");
+    this.projectMutation=true;
+    this.openingPreparation="idle";
+    this.clearSharedStandby();
+    this.notifyTransportState();
+  }
+  private finishProjectMutation(){
+    this.projectMutation=false;
+    if(this.active&&this.sharedTransportActive()){
+      this.openingPreparation="preparing";
+      this.prepareInitialSharedContext();
+      this.scheduleSharedStandby(0);
+    }
+    this.notifyTransportState();
+  }
+  private completeOpeningPreparation(ok:boolean){
+    if(this.openingPreparation!=="preparing")return;
+    this.openingPreparation=ok?"prepared":"retry";
+    this.notifyTransportState();
+  }
   private sharedWorkerWarmup:AbortController|null=null;
   // Only a new, never-activated context may prepare while suspended.
   // OS interruption of an already used context follows the normal cleanup.
@@ -248,25 +280,31 @@ export class SY1StudioEngine {
     const old=this.sharedStandby;this.sharedStandby=null;old?.transport.dispose();
   }
   private scheduleSharedStandby(delay=80){
-    if(!this.sharedTransportActive()||!this.active||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
+    if(!this.sharedTransportActive()||!this.active||this.projectMutation||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
     if(this.sharedStandbyTimer!==null)clearTimeout(this.sharedStandbyTimer);
     this.sharedStandbyTimer=setTimeout(()=>{
       this.sharedStandbyTimer=null;
       const ctx=getAudioCtxIfAny();
       if(!ctx||(ctx.state!=="running"&&!(ctx.state==="suspended"&&ctx===this.initialSharedContext))||
-         document.hidden||!this.active||this.playing||this.recording||this.preparingRecord||
+         document.hidden||!this.active||this.projectMutation||this.playing||this.recording||this.preparingRecord||
          this.sharedTransport||this.sharedPreparing||this.sharedStopping||this.sharedDrumPreview||
-         this.liveHeldTracksByMidi.size)return;
-      let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
-      try{project=this.exportSharedPlayback();}catch{return;}
-      const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
+         this.liveHeldTracksByMidi.size){
+        // A live audition or interruption must not trap the UI in an
+        // unfinishable loading state. The next trusted transport gesture
+        // still uses the normal, qualified on-demand start path.
+        this.completeOpeningPreparation(false);return;
+      }
       const previous=this.sharedStandby;
       if(previous&&!previous.ready)return;
+      let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
+      try{project=this.exportSharedPlayback();}catch{this.completeOpeningPreparation(false);return;}
+      const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
       if(previous?.context===ctx){
         const same=previous.transport.matchesPrepared(project,tick);
         const renewal=previous.transport.initialRenewalDelay();
         if(same&&(renewal===null||renewal>0)){
           if(renewal!==null)this.scheduleSharedStandby(Math.max(80,renewal));
+          this.completeOpeningPreparation(true);
           return;
         }
         previous.ready=false;
@@ -275,10 +313,10 @@ export class SY1StudioEngine {
             const valid=same?await previous.transport.renewInitialStandby(project,tick):
               await previous.transport.refreshStandby(project,tick);
             if(valid&&this.sharedStandby===previous){
-              previous.ready=true;this.scheduleSharedStandby();return;
+              previous.ready=true;this.completeOpeningPreparation(true);this.scheduleSharedStandby();return;
             }
           }catch{}
-          if(this.sharedStandby===previous){this.clearSharedStandby();this.scheduleSharedStandby();}
+          if(this.sharedStandby===previous){this.clearSharedStandby();this.completeOpeningPreparation(false);this.scheduleSharedStandby();}
         })();
         return;
       }
@@ -292,9 +330,10 @@ export class SY1StudioEngine {
           // After the playback renderer is ready, warm the recorder without
           // putting its module registration on the ordinary Play path.
           if(!this.sharedPreparing&&!this.preparingRecord)void ensureRecorderWorklet(ctx);
+          this.completeOpeningPreparation(true);
           this.scheduleSharedStandby();
         }
-      }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
+      }).catch(()=>{if(this.sharedStandby===entry){this.clearSharedStandby();this.completeOpeningPreparation(false);}});
     },delay);
   }
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
@@ -308,7 +347,7 @@ export class SY1StudioEngine {
     if(this.sharedPreparing)return "play";
     return null;
   }
-  private notifyTransportState():void{this.stateListeners.forEach(cb=>cb());}
+  private notifyTransportState():void{this.stateListeners.forEach(cb=>cb("transport"));}
   private sharedRecordingCycle = 0;
   private sharedArpOpen=new Map<string,Set<number>>();
   private sharedDrumRecordOrigin: number | null = null;
@@ -491,7 +530,10 @@ export class SY1StudioEngine {
     } catch (reason) {
       if (this.sharedTransport === transport) this.sharedError(reason);
     } finally {
-      if (epoch === this.transportEpoch) this.sharedPreparing = false;
+      if (epoch === this.transportEpoch) {
+        this.sharedPreparing = false;
+        this.completeOpeningPreparation(this.playing);
+      }
       this.notify();
     }
   }
@@ -653,7 +695,7 @@ export class SY1StudioEngine {
   private clockNowOverride: (() => number) | null;
   private isolatedTempo: boolean;
   private masterMeterBuf: Float32Array | null = null;
-  private stateListeners = new Set<() => void>();
+  private stateListeners = new Set<(kind?:"transport") => void>();
   private keyHighlightListener: (() => void) | null = null;
   private dispatchObserver: ((rec: ScheduledDispatchRecord) => void) | null = null;
 
@@ -703,7 +745,7 @@ export class SY1StudioEngine {
   }
 
   // -------------------------------------------------------------- listeners ----
-  onChange(cb: () => void): () => void {
+  onChange(cb: (kind?:"transport") => void): () => void {
     this.stateListeners.add(cb);
     return () => this.stateListeners.delete(cb);
   }
@@ -748,7 +790,7 @@ export class SY1StudioEngine {
   setActive(on: boolean): void {
     if (this.active === on) return;
     this.active = on;
-    if(!on){this.initialSharedContext=null;this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
+    if(!on){this.openingPreparation="idle";this.initialSharedContext=null;this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
     if (this.nativeSession) {
       try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
       this.playing=false;this.recording=false;this.notify();return;
@@ -757,6 +799,7 @@ export class SY1StudioEngine {
       if (this.sharedTransportActive()) {
         // Prepare the renderer and its one context while the project opens.
         // Do not call resume or schedule transport before a trusted gesture.
+        this.openingPreparation="preparing";
         this.prewarmSharedResources();
         this.prepareInitialSharedContext();
       }
@@ -770,6 +813,7 @@ export class SY1StudioEngine {
       this.allNotesOff();
     }
     this.notify();
+    if(on&&this.sharedTransportActive())this.scheduleSharedStandby(0);
   }
 
   isActive(): boolean {
@@ -1443,6 +1487,7 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if (this.sharedTransportActive()) {
       if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
       const operation=this.playShared(countInSeconds);
@@ -1516,6 +1561,7 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
       if(this.recording||this.preparingRecord)return;
@@ -1678,12 +1724,14 @@ export class SY1StudioEngine {
   }
 
   async togglePlayback(): Promise<void> {
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.sharedPreparing&&!this.sharedStopping){await this.pause();return;}
     if (this.sharedStopping || !this.getTransportSnapshot().playing) await this.play();
     else await this.pause();
   }
 
   async toggleRecording(options: { midiOnly?: boolean; patternTrackId?:string } = {}):Promise<void>{
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.recording||this.preparingRecord){await this.pause();return;}
     if(this.sharedTransportActive()){
       unlockAudio();
@@ -2907,9 +2955,8 @@ export class SY1StudioEngine {
     machineId?: string;
     presetId?: string;
   } = {}): Promise<StudioProjectData> {
-    if (this.recording || this.preparingRecord) {
-      throw new Error("Stop recording before creating a new project.");
-    }
+    this.beginProjectMutation();
+    try{
     await this.stop();
     this.clearSharedStandby();
     this.liveDrums.clear();
@@ -2968,6 +3015,7 @@ export class SY1StudioEngine {
     this.notify();
     this.notifyKeys();
     return this.exportProject();
+    }finally{this.finishProjectMutation();}
   }
 
   /**
@@ -2976,6 +3024,7 @@ export class SY1StudioEngine {
    * Never alters or overwrites the original project ID in storage.
    */
   duplicateCurrentProject(newName?: string): StudioProjectData {
+    if(this.projectMutation)throw Error("A project is already loading.");
     if (this.recording || this.preparingRecord) {
       throw new Error("Stop recording before duplicating the project.");
     }
@@ -3000,8 +3049,25 @@ export class SY1StudioEngine {
       throw new Error(check.error);
     }
     const proj = check.project;
-
-    await this.stop();
+    this.beginProjectMutation();
+    try{
+    // Construct the entire validated replacement before releasing the old
+    // tracks. No half-rebuilt project may be visible to the transport.
+    const rebuilt: SY1TrackEngine[] = [];
+    try{
+      for (const td of proj.tracks) {
+        const track = new SY1TrackEngine({
+          id: td.id,name: td.name,machineId: td.machineId || "sy1",
+          presetId: td.presetId,volume: td.volume,pan: td.pan,midiChannel: td.midiChannel
+        });
+        rebuilt.push(track);
+        track.loadPatchSnapshot({ ...td.patch }, td.presetId, td.presetName, td.machineId || "sy1");
+        track.mute=td.mute;track.solo=td.solo;track.armed=td.armed;track.freezeMode=td.freezeMode;
+        if(td.regions)track.setRegions(td.regions,td.events);else track.setEvents(td.events);
+        track.syncTempo(proj.bpm);
+      }
+      await this.stop();
+    }catch(error){for(const track of rebuilt)track.dispose();throw error;}
     this.clearSharedStandby();
     this.liveDrums.clear();
     for (const old of this.tracks) {
@@ -3038,28 +3104,7 @@ export class SY1StudioEngine {
       }
     }
 
-    const rebuilt: SY1TrackEngine[] = [];
-    for (const td of proj.tracks) {
-      const track = new SY1TrackEngine({
-        id: td.id,
-        name: td.name,
-        machineId: td.machineId || "sy1",
-        presetId: td.presetId,
-        volume: td.volume,
-        pan: td.pan,
-        midiChannel: td.midiChannel
-      });
-      track.loadPatchSnapshot({ ...td.patch }, td.presetId, td.presetName, td.machineId || "sy1");
-      track.mute = td.mute;
-      track.solo = td.solo;
-      track.armed = td.armed;
-      track.freezeMode = td.freezeMode;
-      if (td.regions) track.setRegions(td.regions, td.events);
-      else track.setEvents(td.events);
-      track.syncTempo(proj.bpm);
-      track.onChange(() => this.notify());
-      rebuilt.push(track);
-    }
+    for(const track of rebuilt)track.onChange(()=>this.notify());
 
     this.tracks = rebuilt;
     this.regions.reset();
@@ -3080,6 +3125,7 @@ export class SY1StudioEngine {
     this.notify();
     this.notifyKeys();
     return proj;
+    }finally{this.finishProjectMutation();}
   }
 
   // --------------------------------------------------- MIDI & WAV exports -----

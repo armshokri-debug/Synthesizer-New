@@ -195,6 +195,24 @@ let savedProjectsCache: StudioSavedProjectMeta[] = [];
 let autosaveMetaCache: { id: string; name: string; updatedAt: number; trackCount: number; bpm: number; bars: number } | null = null;
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAutosave = false;
+let projectTransition:string|null=null;
+let preserveFailedRecovery=false;
+// Serialize storage read, project replacement, and post-load persistence.
+// Cancel stale scheduled autosaves before starting a replacement.
+function beginProjectTransition(label:string):boolean{
+  if(projectTransition||studioEngine.isProjectMutationPending())return false;
+  projectTransition=label;
+  suppressNextAutosave=true;suppressDirtyTracking=true;
+  if(autosaveTimer!==null){clearTimeout(autosaveTimer);autosaveTimer=null;}
+  setStatus(label,"info");
+  renderStudioPanel();
+  return true;
+}
+function endProjectTransition(){
+  projectTransition=null;suppressNextAutosave=false;suppressDirtyTracking=false;
+  renderStudioPanel();
+}
+export function isStudioProjectTransitionPending():boolean{return projectTransition!==null||studioEngine.isProjectMutationPending();}
 let onCloseStudio: (() => void) | null = null;
 
 let cachedPlayheadEls: HTMLElement[] = [];
@@ -321,6 +339,7 @@ function markProjectSaved(): void {
 }
 
 export async function saveStudioProjectNow(): Promise<boolean> {
+  if(isStudioProjectTransitionPending())return false;
   if(studioEngine.isNativeSession()){
     try{studioEngine.saveNativeProject();setStatus("Studio state submitted to host; save your DAW project. Native save acknowledgement pending.","info");renderStudioPanel();return false;}
     catch(error){setStatus(String(error),"error");renderStudioPanel();return false;}
@@ -342,6 +361,7 @@ export async function saveStudioProjectNow(): Promise<boolean> {
     renderStudioPanel();
     return false;
   }
+  preserveFailedRecovery=false;
   markProjectSaved();
   setStatus(`Saved "${proj.name}" locally`, "ok");
   if (openDrawerVisible) await refreshOpenDrawerData();
@@ -362,6 +382,7 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     renderStudioPanel();
     return { ok: false, error: parsed.error };
   }
+  if(!beginProjectTransition("Importing project…"))return {ok:false,error:"Another project is loading."};
   try {
     // Prevent an imported .sy1studio file from colliding with & overwriting an existing saved project ID
     const candidate = { ...parsed.project };
@@ -378,7 +399,9 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     dockCollapsed = true;
     dockPinnedOpen = false;
     dockExpanded = false;
-    await studioStorage.saveAutosave(studioEngine.exportProject());
+    const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
+    if(!saved.ok)throw Error(saved.message);
+    preserveFailedRecovery=false;
     markProjectSaved();
     openDrawerVisible = false;
     exportMenuOpen = false;
@@ -391,8 +414,7 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     renderStudioPanel();
     return { ok: false, error: msg };
   } finally {
-    suppressNextAutosave = false;
-    suppressDirtyTracking = false;
+    endProjectTransition();
   }
 }
 
@@ -423,32 +445,31 @@ async function refreshOpenDrawerData(): Promise<void> {
   }
 }
 
-export async function hydrateStudioFromStorage(): Promise<boolean> {
-  if (!studioStorage.isAvailable()) return false;
-  const res = await studioStorage.loadAutosave();
-  if (res.ok === false) {
-    setStatus(res.message, "error");
-    return false;
-  }
-  if (!res.data) return false;
-  try {
-    suppressNextAutosave = true;
-    suppressDirtyTracking = true;
-    await studioEngine.loadProject(res.data.project);
-    markProjectSaved();
-    setStatus(`Restored "${res.data.project.name}"`, "ok");
-    return true;
-  } catch (err) {
-    setStatus("Autosave recovery skipped: invalid data", "error");
-    return false;
-  } finally {
-    suppressNextAutosave = false;
-    suppressDirtyTracking = false;
-  }
+let hydrationOperation:Promise<boolean>|null=null;
+export function hydrateStudioFromStorage():Promise<boolean>{
+  if(hydrationOperation)return hydrationOperation;
+  hydrationOperation=(async()=>{
+    if(!studioStorage.isAvailable()){preserveFailedRecovery=true;return false;}
+    if(!beginProjectTransition("Restoring saved project…"))return false;
+    try{
+      const res=await studioStorage.loadAutosave();
+      if(!res.ok){preserveFailedRecovery=true;setStatus(res.message+" · Autosave protected until explicit Save or Open.","error");return false;}
+      if(!res.data){setStatus("New project","info");return false;}
+      await studioEngine.loadProject(res.data.project);
+      markProjectSaved();
+      setStatus(`Restored "${res.data.project.name}"`,"ok");
+      return true;
+    }catch(error){
+      preserveFailedRecovery=true;
+      setStatus("Autosave recovery failed · Original recovery data protected. "+(error instanceof Error?error.message:String(error)),"error");
+      return false;
+    }finally{endProjectTransition();}
+  })();
+  return hydrationOperation;
 }
 
 export function scheduleAutosave(): void {
-  if (studioEngine.isNativeSession()||suppressNextAutosave || !studioStorage.isAvailable()) return;
+  if (studioEngine.isNativeSession()||suppressNextAutosave||isStudioProjectTransitionPending()||preserveFailedRecovery||!studioStorage.isAvailable()) return;
   if (autosaveTimer !== null) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     autosaveTimer = null;
@@ -457,7 +478,7 @@ export function scheduleAutosave(): void {
 }
 
 async function flushAutosave(): Promise<void> {
-  if (!studioStorage.isAvailable()) return;
+  if (suppressNextAutosave||isStudioProjectTransitionPending()||preserveFailedRecovery||!studioStorage.isAvailable()) return;
   const res = await studioStorage.saveAutosave(studioEngine.exportProject());
   if (res.ok === false) {
     if (res.kind === "quota") {
@@ -667,6 +688,10 @@ export function renderStudioHtml(): string {
   const mowjWeb = typeof document !== "undefined" && !!document.documentElement?.classList && !document.documentElement.classList.contains("is-plugin");
   const tr = studioEngine.getTransportSnapshot();
   const transportPending=studioEngine.getTransportPending();
+  const projectPreparation=studioEngine.getProjectPreparationState();
+  const loadingProject=isStudioProjectTransitionPending();
+  const preparationBlocked=loadingProject||(!tr.playing&&!tr.recording&&!transportPending&&projectPreparation==="preparing");
+  const preparationLabel=loadingProject?(projectTransition??"Loading project…"):projectPreparation==="preparing"&&!tr.playing&&!tr.recording&&!transportPending?"Preparing audio engine…":projectPreparation==="activation"?"Audio will activate on Play or Record":projectPreparation==="retry"&&!tr.playing&&!transportPending?"Audio preparation deferred · Play or Record to retry":"";
   const tracks = studioEngine.getTracks();
   const focused = studioEngine.getFocusedTrack();
   const focusedMachine = getStudioMachineDef(focused.machineId);
@@ -849,8 +874,8 @@ export function renderStudioHtml(): string {
           <div class="st-seg st-transport-seg">
             <button type="button" class="st-btn st-tool" id="st-rewind-btn" data-st-action="rewind"${tr.recording ? " disabled" : ""} title="Go to beginning" aria-label="Go to beginning">${stIcon("rewind")}</button>
             <button type="button" class="st-btn st-tool" id="st-stop-btn" data-st-action="stop" aria-busy="${transportPending==="stop"}" title="Stop" aria-label="Stop">${stIcon("stop")}</button>
-            <button type="button" class="st-btn st-tool is-play${tr.playing ? " is-active" : ""}" id="st-play-btn" data-st-action="play" aria-busy="${transportPending==="play"}" aria-pressed="${tr.playing}" title="Play / Pause" aria-label="${tr.playing ? "Pause" : "Play"}">${stIcon(tr.playing ? "pause" : "play")}</button>
-            <button type="button" class="st-btn st-tool is-rec${tr.recording && transportPending!=="record" ? " is-active" : ""}" id="st-rec-btn" data-st-action="record" aria-busy="${transportPending==="record"}" aria-pressed="${tr.recording && transportPending!=="record"}" title="Record" aria-label="Record">${stIcon("record")}</button>
+            <button type="button" class="st-btn st-tool is-play${tr.playing ? " is-active" : ""}" id="st-play-btn" data-st-action="play"${preparationBlocked?" disabled":""} aria-busy="${transportPending==="play"}" aria-pressed="${tr.playing}" title="Play / Pause" aria-label="${tr.playing ? "Pause" : "Play"}">${stIcon(tr.playing ? "pause" : "play")}</button>
+            <button type="button" class="st-btn st-tool is-rec${tr.recording && transportPending!=="record" ? " is-active" : ""}" id="st-rec-btn" data-st-action="record"${preparationBlocked?" disabled":""} aria-busy="${transportPending==="record"}" aria-pressed="${tr.recording && transportPending!=="record"}" title="Record" aria-label="Record">${stIcon("record")}</button>
           </div>
           <div class="st-lcd" aria-label="Position and tempo">
             <div class="st-clock${countInBeat ? " is-countin" : ""}" id="st-clock" aria-label="Transport position">${clockLabel}</div>
@@ -936,8 +961,9 @@ export function renderStudioHtml(): string {
       </header>
 
       ${
-        tr.liveRecWarning || statusMessage || transportPending
+        tr.liveRecWarning || statusMessage || transportPending || preparationLabel
           ? `<div class="st-status-strip">
+              ${preparationLabel?`<span class="st-export-status" id="st-project-preparation" role="status">${escapeHtml(preparationLabel)}</span>`:""}
               ${transportPending ? `<span class="st-export-status" role="status">${transportPending==="record"?"Preparing recording…":transportPending==="play"?"Preparing playback…":"Finishing transport…"}</span>` : ""}
               ${tr.liveRecWarning ? `<span class="st-export-status is-error" id="st-rec-warn">${escapeHtml(tr.liveRecWarning)}</span>` : ""}
               ${statusMessage ? `<span class="st-export-status${statusTone === "error" ? " is-error" : statusTone === "ok" ? " is-ok" : ""}" id="st-status">${escapeHtml(statusMessage)}</span>` : ""}
@@ -1661,7 +1687,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     }
   };
 
-  studioEngine.onChange(() => {
+  studioEngine.onChange(kind => {
     const isRec = studioEngine.getTransportSnapshot().recording;
 
     if (studioEngine.isActive()) {
@@ -1669,6 +1695,13 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       else stopPlayheadLoop();
     }
 
+    // A transport-only notification does not change the stored project.
+    // Avoid scanning all MIDI events and scheduling a storage write.
+    // Recording start/end still follows the existing take lifecycle.
+    if(kind==="transport"&&isRec===wasRecordingUi){
+      if(studioEngine.isActive())requestRender();
+      return;
+    }
     // While live recording is already active, avoid full innerHTML rebuilds and IndexedDB churn on every incoming MIDI event
     if (isRec && wasRecordingUi) {
       markProjectDirty();
@@ -1768,6 +1801,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   // ---- Click actions ----
   eventRoot.addEventListener("click", (e) => {
     if(!projectTarget(e.target))return;
+    if(isStudioProjectTransitionPending())return;
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
@@ -2341,9 +2375,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           pendingProjectNameModal = null;
           if (modal.kind === "new") {
             void (async () => {
+              if(!beginProjectTransition("Creating project…"))return;
               try {
-                suppressNextAutosave = true;
-                suppressDirtyTracking = true;
                 await studioEngine.createNewProject({ name: nextName });
                 instrumentFocusMode = false;
                 preInstFocusState = null;
@@ -2351,15 +2384,16 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
                 dockCollapsed = true;
                 dockPinnedOpen = false;
                 dockExpanded = false;
-                await studioStorage.saveAutosave(studioEngine.exportProject());
+                const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
+                if(!saved.ok)throw Error(saved.message);
+                preserveFailedRecovery=false;
                 syncCleanContentBaseline();
                 openDrawerVisible = false;
                 setStatus(`Created "${nextName}"`, "ok");
               } catch (err) {
                 setStatus(err instanceof Error ? err.message : "Failed to create project.", "error");
               } finally {
-                suppressNextAutosave = false;
-                suppressDirtyTracking = false;
+                endProjectTransition();
                 await refreshOpenDrawerData();
                 renderStudioPanel();
               }
@@ -2458,6 +2492,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           const pid = btn.getAttribute("data-project-id") || "";
           if (!pid) break;
           const performOpen = async () => {
+            if(!beginProjectTransition("Opening saved project…"))return;
+            try{
             const res = await studioStorage.loadProject(pid);
             if (res.ok === false) {
               setStatus(res.message, "error");
@@ -2469,9 +2505,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               renderStudioPanel();
               return;
             }
-            try {
-              suppressNextAutosave = true;
-              suppressDirtyTracking = true;
               await studioEngine.loadProject(res.data);
               instrumentFocusMode = false;
               preInstFocusState = null;
@@ -2479,17 +2512,15 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               dockCollapsed = true;
               dockPinnedOpen = false;
               dockExpanded = false;
-              await studioStorage.saveAutosave(studioEngine.exportProject());
+              const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
+              if(!saved.ok)throw Error(saved.message);
+              preserveFailedRecovery=false;
               syncCleanContentBaseline();
               openDrawerVisible = false;
               setStatus(`Opened "${res.data.name}"`, "ok");
             } catch (err) {
               setStatus(err instanceof Error ? err.message : "Failed to open project", "error");
-            } finally {
-              suppressNextAutosave = false;
-              suppressDirtyTracking = false;
-              renderStudioPanel();
-            }
+            } finally {endProjectTransition();}
           };
           if (projectDirty) {
             pendingUnsavedAction = { label: "opening another project", run: performOpen };
@@ -2543,15 +2574,14 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
             break;
           }
           const performRestore = async () => {
+            if(!beginProjectTransition("Recovering saved project…"))return;
+            try{
             const res = await studioStorage.loadAutosave();
             if (res.ok === false || !res.data) {
               setStatus(res.ok === true ? "No autosave available" : res.message, "error");
               renderStudioPanel();
               return;
             }
-            try {
-              suppressNextAutosave = true;
-              suppressDirtyTracking = true;
               await studioEngine.loadProject(res.data.project);
               instrumentFocusMode = false;
               preInstFocusState = null;
@@ -2561,14 +2591,11 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               dockExpanded = false;
               syncCleanContentBaseline();
               openDrawerVisible = false;
+              preserveFailedRecovery=false;
               setStatus(`Recovered "${res.data.project.name}"`, "ok");
             } catch (err) {
               setStatus(err instanceof Error ? err.message : "Recovery failed", "error");
-            } finally {
-              suppressNextAutosave = false;
-              suppressDirtyTracking = false;
-              renderStudioPanel();
-            }
+            } finally {endProjectTransition();}
           };
           if (projectDirty) {
             pendingUnsavedAction = { label: "recovering autosave", run: performRestore };
