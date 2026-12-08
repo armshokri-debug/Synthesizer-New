@@ -51,7 +51,7 @@ npm run build
 VITE_SY1_NATIVE_STUDIO_CANDIDATE=1 bash plugin/prepare.sh
 export SY1_STUDIO_PROJECT_FIXTURE="$SY1_BUILD_DIR/studio-project.json"
 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-payload-fixture.ts "$SY1_STUDIO_PROJECT_FIXTURE"
-node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-session-fixture.ts
+VITE_SY1_NATIVE_STUDIO_CANDIDATE=1 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-session-fixture.ts
 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-take-fixture.ts
 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-host-cc-fixture.ts
 bun test --preload ./tests/vite-url-preload.ts
