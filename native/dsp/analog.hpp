@@ -285,7 +285,8 @@ class AnalogEngine {
     const bool endTick = !continuous || phase + n == ControlClock::framesPerTick;
     const double fsOs = sr * 2;
     if (tick) {
-      const double blockA = 1 - std::exp(-(continuous ? ControlClock::framesPerTick : n) / (0.01 * sr));
+      const double blockA = smoothCache_.get(double(continuous ? ControlClock::framesPerTick : n),
+        [this](double frames){ return 1 - std::exp(-frames / (0.01 * sr)); });
       for (Smooth* s : smooths()) s->step(blockA);
     }
     bool anyActive = false;
@@ -341,6 +342,28 @@ class AnalogEngine {
       double dt1 = 0, dt2 = 0, dt3 = 0, dtSub = 0;
       double previousCutoff=continuous&&v.resonanceKey==r?v.cutoffKey:NAN;
       double previousFilterOctaves = NAN, filterFrequencyRatio = 1;
+      // Without glide or pitch modulation, both pitch and oscillator
+      // increments are invariant across the entire span. Keep the exact
+      // expression order, including the zero-LFO addition in pitch mode.
+      const bool stablePitch = v.lf == v.lfTarget && (lfoTarget != 0 || depth == 0);
+      const auto updateIncrements = [&](double f0) {
+        dt1 = std::min(0.49, f0 * ratio1 * dr1 * invSr);
+        dt2 = std::min(0.49, f0 * ratio2 * dr2 * invSr);
+        dt3 = std::min(0.49, f0 * ratio3 * dr3 * invSr);
+        dtSub = f0 * ratioSub * dr1 * invSr;
+        incrementPitch = f0;
+      };
+      double stableLp = 0;
+      if (stablePitch && v.delay < n) {
+        double cents = bendC;
+        if (lfoTarget == 0) cents += 0.0 * depth * 60;
+        stableLp = v.lf + cents / 1200;
+        if (stableLp != previousPitch) {
+          previousFrequency = std::pow(2, stableLp);
+          previousPitch = stableLp;
+        }
+        updateIncrements(previousFrequency);
+      }
       for (int i = 0; i < n; i++) {
         if (v.delay > 0) { v.delay--; continue; }
         if (v.relDelay == 0) { release(v, v.relFast); v.relDelay = -1; }
@@ -351,26 +374,22 @@ class AnalogEngine {
         v.lfoPh += lfoInc;
         if (v.lfoPh >= 1) { v.lfoPh -= 1; v.lfoHold = random(); }
 
-        if (v.lf != v.lfTarget) {
-          v.lf += (v.lfTarget - v.lf) * v.glideC;
-          if (std::fabs(v.lfTarget - v.lf) < 1e-6) v.lf = v.lfTarget;
+        double lp = stableLp;
+        if (!stablePitch) {
+          if (v.lf != v.lfTarget) {
+            v.lf += (v.lfTarget - v.lf) * v.glideC;
+            if (std::fabs(v.lfTarget - v.lf) < 1e-6) v.lf = v.lfTarget;
+          }
+          double cents = bendC;
+          if (lfoTarget == 0) cents += lfo * depth * 60;
+          lp = v.lf + cents / 1200;
+          if (lp != previousPitch) { previousFrequency = std::pow(2, lp); previousPitch = lp; }
+          if (previousFrequency != incrementPitch) updateIncrements(previousFrequency);
         }
-        double cents = bendC;
-        if (lfoTarget == 0) cents += lfo * depth * 60;
-        const double lp = v.lf + cents / 1200;
-        if (lp != previousPitch) { previousFrequency = std::pow(2, lp); previousPitch = lp; }
-        const double f0 = previousFrequency;
 
         const double mixV = mix.prev + (mix.cur - mix.prev) * fr;
         const double l3 = lvl3.prev + (lvl3.cur - lvl3.prev) * fr;
         double x = 0;
-        if (f0 != incrementPitch) {
-          dt1 = std::min(0.49, f0 * ratio1 * dr1 * invSr);
-          dt2 = std::min(0.49, f0 * ratio2 * dr2 * invSr);
-          dt3 = std::min(0.49, f0 * ratio3 * dr3 * invSr);
-          dtSub = f0 * ratioSub * dr1 * invSr;
-          incrementPitch = f0;
-        }
         double dt = dt1;
         x += oscSample(w1, v.ph[0], dt) * (1 - mixV);
         v.ph[0] += dt; if (v.ph[0] >= 1) v.ph[0] -= 1;
@@ -443,7 +462,7 @@ class AnalogEngine {
       return params;
     }
   };
-  ScalarCache resonanceCache_, ratioCache_[4];
+  ScalarCache resonanceCache_, ratioCache_[4], smoothCache_;
   EnvelopeCache ampCache_, filterCache_;
   ControlClock controlClock_;
   double sr;
