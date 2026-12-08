@@ -21,10 +21,11 @@ try{
     let off=12;let data=null,depth=24;
     while(off+8<=view.byteLength){const id=String.fromCharCode(view.getUint8(off),view.getUint8(off+1),view.getUint8(off+2),view.getUint8(off+3));
       const size=view.getUint32(off+4,true);
-      if(id==='fmt '){depth=view.getUint16(off+14,true);}
+      if(id==='fmt '){depth=view.getUint16(off+24,true);}
       if(id==='data'){data={start:off+8,size};break;}
       off+=8+size+(size%2);}
     if(!data)throw Error('no data chunk');
+    if(depth!==16&&depth!==24)throw Error('unexpected bit depth '+depth);
     const bytesPer=depth/8;const total=(data.size/bytesPer)|0;
     const a=Math.max(0,(total*from)|0),b=Math.min(total,(total*to)|0);
     let sum=0;for(let i=a;i<b;i++){let v=0;
