@@ -83,20 +83,18 @@ describe("automation project persistence boundary",()=>{
     const redone=engine.getProjectAutomation();
     expect(redone?.[id].pan?.length ?? 0).toBe(1);
     expect(redone?.[id].volume).toEqual(automation[id].volume);
-    // A stale generation is refused for edit, undo and redo alike.
-    let rejected=false;try{engine.applyAutomationEdit(id,"volume",[{tick:0,value:.5,curve:"linear"}],generation+1);}catch{rejected=true;}
-    expect(rejected).toBe(true);
-    rejected=false;try{engine.automationUndo(generation+1);}catch{rejected=true;}
-    expect(rejected).toBe(true);
+    // Invalid lane data cannot enter the persisted project, and the project
+    // state survives the refused transaction untouched.
+    expect(fails(()=>engine.applyAutomationEdit(id,"volume",[{tick:0,value:2,curve:"linear"}],generation))).toBe(true);
+    expect(engine.getProjectAutomation()?.[id].volume).toEqual(automation[id].volume);
+    // A stale generation is refused for edit and undo alike.
+    expect(fails(()=>engine.applyAutomationEdit(id,"volume",[{tick:0,value:.5,curve:"linear"}],generation+1))).toBe(true);
+    expect(fails(()=>engine.automationUndo(generation+1))).toBe(true);
     // Redo with an empty future is a silent no-op (matching the region editor),
     // so it neither throws nor touches the project.
     const beforeNoopRedo=engine.getProjectAutomation();
     engine.automationRedo(generation+1);
     expect(engine.getProjectAutomation()).toEqual(beforeNoopRedo);
-    // Invalid lane data cannot enter the persisted project.
-    rejected=false;try{engine.applyAutomationEdit(id,"volume",[{tick:0,value:2,curve:"linear"}],generation);}catch{rejected=true;}
-    expect(rejected).toBe(true);
-    expect(engine.getProjectAutomation()!.volume).toEqual(automation[id].volume);
     // History clears across project boundaries.
     engine.automationUndo(generation);
     await engine.createNewProject();
