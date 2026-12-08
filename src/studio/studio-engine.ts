@@ -383,6 +383,9 @@ export class SY1StudioEngine {
     this.automationCaptureActive = false;
     const recorder = this.automationRecorder;
     if (!recorder) return;
+    // Latch carries live in the held gesture until stop: release flushes it
+    // into the completed queue so the stop boundary commits everything.
+    recorder.release();
     const spans = recorder.drainCompleted();
     if (!spans.length) return;
     const before = this.projectAutomation;
@@ -416,7 +419,9 @@ export class SY1StudioEngine {
       const first = span.points[0].tick;
       const last = span.points[span.points.length - 1].tick;
       const outside = existing.filter(point => point.tick < first || point.tick > last);
-      trackLanes[span.paramId] = [...outside, ...span.points.map(point => ({ ...point }))];
+      // The persisted contract requires strictly increasing ticks.
+      trackLanes[span.paramId] = [...outside, ...span.points.map(point => ({ ...point }))]
+        .sort((a, b) => a.tick - b.tick);
     }
     return lanes;
   }
