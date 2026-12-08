@@ -920,6 +920,7 @@ export class SY1StudioEngine {
   private anchorBpm: number;
 
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  private audioInterrupted = false;
   private drumPreview: {
     track: SY1TrackEngine;
     voice: SY1TrackEngine;
@@ -1202,6 +1203,7 @@ export class SY1StudioEngine {
    */
   handleAudioContextStateChange(state: string, nowAudioTime = this.nowAudioTime()): void {
     if (state === "interrupted" || state === "suspended") {
+      this.audioInterrupted = true;
       if(this.sharedTransport){
         // The AudioContext clock itself stops during an OS interruption.
         // The native timeline resumes from its existing sample position.
@@ -1226,9 +1228,21 @@ export class SY1StudioEngine {
       }
       return;
     }
-    if (state === "running" && this.playing && !this.sharedTransport) {
-      if (this.getCountInBeat()) { this.stepScheduler(nowAudioTime); return; }
+    if (state !== "running") return;
+    const wasInterrupted = this.audioInterrupted;
+    this.audioInterrupted = false;
+    if (wasInterrupted && this.playing && !this.sharedTransport && !this.nativeSession) {
+      if (this.getCountInBeat()) {
+        // Rebuild only the cancelled lookahead, anchored at count-in end.
+        for (const sequence of this.liveDrums.values()) sequence.reset();
+        this.cursorAudioTime = this.anchorAudioTime;
+        this.cursorTick = this.anchorTick;
+        this.stepScheduler(nowAudioTime);
+        return;
+      }
       const resyncTick = this.getCurrentTick(nowAudioTime);
+      this.finishRecordingLoopBoundary(nowAudioTime);
+      this.pendingLoopWrap = null;
       for (const sequence of this.liveDrums.values()) sequence.reset();
       this.anchorAudioTime = nowAudioTime;
       this.anchorTick = resyncTick;
@@ -2298,7 +2312,7 @@ export class SY1StudioEngine {
    * Public so deterministic tests can step exact clock timelines without timers.
    */
   stepScheduler(nowAudioTime: number): void {
-    if(this.nativeSession || this.sharedTransport)return;
+    if(this.audioInterrupted || this.nativeSession || this.sharedTransport)return;
     if (!this.playing) { this.stepDrumPreview(nowAudioTime); return; }
     // A direct patch change, panic or engine swap may invalidate the opt-in path.
     const invalid=[...this.finiteScoreTracks].filter(id=>{const t=this.getTrack(id);return !t?.isFiniteScoreArmed()||!t.canUseFiniteScore()||(this.recording&&t.armed);});
@@ -2858,7 +2872,7 @@ export class SY1StudioEngine {
   /** Independent live ARP clock also works while transport is stopped.
    * Recorded regions contain the generated sounding notes; region playback is unchanged. */
   stepLiveArpeggiators(now = this.nowAudioTime()): void {
-    if (!Number.isFinite(now)) return;
+    if (this.audioInterrupted || !Number.isFinite(now)) return;
     let running = false;
     for (const track of this.tracks) {
       for (const pulse of track.liveArpeggiator.drain(track.patch, this.bpm, now)) {
