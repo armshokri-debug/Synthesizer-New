@@ -1,7 +1,7 @@
 name: Shared automation recording qualification (no deployment)
 on:
   push:
-    branches: [dev/automation-shared-recording]
+    branches: [dev/automation-shared-recording, integration/mowj-studio-rc1]
   workflow_dispatch:
 permissions:
   contents: read

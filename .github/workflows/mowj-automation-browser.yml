@@ -1,7 +1,7 @@
 name: MOWJ automation browser qualification
 on:
   push:
-    branches: [dev/validate-automation-pcm-fixture]
+    branches: [dev/validate-automation-pcm-fixture, integration/mowj-studio-rc1]
     paths:
       - 'src/studio/automation/**'
       - 'src/studio/automation-project.ts'
@@ -12,6 +12,7 @@ on:
       - 'scripts/mowj-automation-*'
       - 'tests/studio-automation*'
       - '.github/workflows/mowj-automation-browser.yml'
+      - 'docs/MOWJ-RC1-INTEGRATION.md'
   workflow_dispatch:
 permissions:
   contents: read

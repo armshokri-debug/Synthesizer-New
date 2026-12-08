@@ -1,7 +1,7 @@
 name: Native VST3 automation qualification (no deployment)
 on:
   push:
-    branches: [dev/automation-native-vst3]
+    branches: [dev/automation-native-vst3, integration/mowj-studio-rc1]
   workflow_dispatch:
 permissions:
   contents: read

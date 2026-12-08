@@ -1,0 +1,22 @@
+# MOWJ Studio RC1 — isolated integrated qualification
+
+Candidate source: `b9b01eb8bbc32dc69ba0b4762081851be8b1bb11` (PR #13 head inspected on 2026-12-08).
+Published Main at inspection: `830cffdd692c0a77539442d26df34ec3f39af836`.
+
+## Composition
+- GitHub ancestry verifies architecture `06266556247eb3f91062adbdf27e437230c69321`, MIDI #8 `f8dc489742b001c630e9d9e46563d9ff83973749`, mixer #9 `1a3156468b138480931be6df50ed74999691441f`, and arrangement #10 `db4a09a62252c56d806430ddc7d4cc4f77102fa9` are already ancestors of this source. Do not reapply them.
+- #11 diverges by two commits but its eleven automation package files were compared directly. Seven are byte-identical: integration doc, lane editor, recorder, lane interactions and three model/editor/recording tests. The other four retain subsequent candidate changes: dock CSS, lane path formatting, finite loop/grid guards, and corresponding UI fixture. Preserve the integrated versions; do not overwrite them with the older parallel branch.
+- PR #7 is a separate historical integration from an older baseline, not a verified ancestor. Its outstanding timing/recording acceptance requirements need review against the current implementation rather than wholesale merge.
+- No application source, lockfile, preset, renderer artifact, production deployment, plugin identity or original branch is changed by this qualification setup.
+
+## Required evidence on this exact candidate
+All enabled workflows must finish successfully on the same SHA. Existing suites are reused, not replaced by smoke tests.
+1. Legacy/pinned-resource regression: lint, unit tests, control inventory, PCM, Chromium/WebKit, production build, renderer parity and transport/recording.
+2. Stored-project restoration: both browsers, published/verified comparison, dense Play/Record timing.
+3. Shared automation: newly built pinned Emscripten WASM, PCM, live timing, Touch/Latch, restore and freeze checks.
+4. Native core: C++ playback/automation/capture and allocation tests.
+5. Native product: Intel and Apple Silicon, production identity, pluginval and Steinberg qualification via existing script.
+6. External audio input: Chromium/WebKit, byte-exact recovery and asset tests.
+7. Automation editor/legacy offline PCM and browser gestures.
+
+The candidate stays opt-in. Do not promote it based on an earlier branch's green result. No Pages publish, merge to Main, hardware claims or release authorization. Physical iPad/Ableton testing, sustained zero-dropout/deadline qualification and full preset parity remain separate. Review any failed or skipped gates before requesting release approval.

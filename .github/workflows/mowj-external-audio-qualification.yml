@@ -1,7 +1,7 @@
 name: External audio recording qualification
 on:
   push:
-    branches: [dev/validate-audio-track-assets]
+    branches: [dev/validate-audio-track-assets, integration/mowj-studio-rc1]
   workflow_dispatch:
 permissions:
   contents: read
