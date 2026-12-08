@@ -41,15 +41,20 @@ class SY1Recorder extends AudioWorkletProcessor {
       this.n = 0;
     }
   }
-  process(inputs) {
+  process(inputs, outputs) {
     if (!this.on) return false;
     const inp = inputs[0];
     const L = inp && inp[0], R = inp && (inp[1] || inp[0]);
-    const len = L ? L.length : 128;
+    const len = outputs?.[0]?.[0]?.length ?? L?.length ?? 128;
     const frame = typeof currentFrame === "number" ? currentFrame : Math.round(currentTime * sampleRate);
     if (this.nextFrame !== null && frame !== this.nextFrame) {
       this.flush(true); this.on = false;
-      this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely"});
+      this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely",expectedFrame:this.nextFrame,actualFrame:frame,quantum:len});
+      return false;
+    }
+    if ((L && L.length !== len) || (R && R.length !== len)) {
+      this.flush(true); this.on = false;
+      this.port.postMessage({error:"Live WAV capture quantum mismatch",quantum:len,left:L?.length,right:R?.length});
       return false;
     }
     const captureLen = this.stopFrame === null ? len : Math.max(0, Math.min(len, this.stopFrame - frame));

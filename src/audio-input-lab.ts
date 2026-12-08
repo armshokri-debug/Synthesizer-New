@@ -40,10 +40,7 @@ async function load() {
   record.disabled = true;
   try {
     const assets = await store.list(projectId);
-    for (const meta of assets) {
-      const asset = await store.get(projectId, meta.id);
-      if (asset) draw(asset, true);
-    }
+    for (const asset of assets) draw(asset, true);
     message("Ready — " + assets.length + " saved take(s)");
   } catch (e) { message("Recovery failed: " + String(e)); }
   finally { record.disabled = false; }

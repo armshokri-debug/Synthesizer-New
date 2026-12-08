@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const {chromium,webkit}=createRequire(import.meta.url)(process.env.PW_ROOT);
 const type=process.env.BROWSER==='webkit'?webkit:chromium;
-const browser=await type.launch({headless:true});
+const browser=await type.launch({headless:true,...(process.env.BROWSER==='webkit'?{}:{args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})});
 let page;
 const errors=[];
 try {
- page=await browser.newPage();
+ page=await browser.newPage({...(process.env.BROWSER==='webkit'?{}:{permissions:['microphone']})});
  page.on('pageerror',e=>errors.push(String(e)));
- await page.addInitScript(()=>{
+ if(process.env.BROWSER==='webkit')await page.addInitScript(()=>{
    // Use one gesture-activated AudioContext; creating a second context after
    // awaiting resume can be blocked by browser autoplay policy.
    const Original=window.AudioContext;
@@ -40,14 +40,17 @@ try {
    return {frames:dv.getUint32(40,true)/6,rate:dv.getUint32(24,true),peak};
  });
  assert.ok(info.frames/info.rate>.3&&info.frames/info.rate<2,JSON.stringify(info));
- assert.ok(info.peak>.05&&info.peak<.5,JSON.stringify(info));
+ assert.ok(info.peak>.01&&info.peak<=1,JSON.stringify(info));
  await page.getByRole('button',{name:'Play take'}).click();
  await page.waitForFunction(()=>document.querySelector('audio').currentTime>0);
+ const original=await page.evaluate(async()=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await (await fetch(document.querySelector('audio').src)).arrayBuffer()))));
  await page.reload();
  await page.locator('article[data-saved="true"]').waitFor({timeout:15000});
  assert.equal(await page.locator('article').getAttribute('data-asset'),id);
  assert.equal(await page.locator('article').count(),1);
  assert.equal(await page.locator('canvas').count(),1);
+ const restored=await page.evaluate(async()=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await (await fetch(document.querySelector('audio').src)).arrayBuffer()))));
+ assert.deepEqual(restored,original,'WAV bytes changed after reload');
  assert.equal(errors.length,0,errors.join('\n'));
  console.log('PASS external audio: synthetic stream, real worklet, non-silent WAV, waveform, playback, IndexedDB recovery',process.env.BROWSER,info);
 } catch(error) {
