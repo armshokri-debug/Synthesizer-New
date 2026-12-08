@@ -15,11 +15,11 @@ jobs:
             runner: macos-15-intel
           - arch: arm64
             runner: macos-15
-    runs-on: \${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     env:
-      SY1_ARCH: \${{ matrix.arch }}
-      SY1_BUILD_DIR: \${{ runner.temp }}/SY1-Product-Validation-\${{ matrix.arch }}
+      SY1_ARCH: ${{ matrix.arch }}
+      SY1_BUILD_DIR: ${{ runner.temp }}/SY1-Product-Validation-${{ matrix.arch }}
       SY1_REQUIRE_STEINBERG: '1'
       SY1_MACOS_PRODUCT: '1'
     steps:
@@ -57,6 +57,6 @@ jobs:
         run: bash plugin/build-golden-candidate-macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: SY1-Native-Automation-VST3-\${{ matrix.arch }}
-          path: \${{ runner.temp }}/SY1-Product-Validation-\${{ matrix.arch }}/SY-1-Product-Validation-\${{ matrix.arch }}.zip
+          name: SY1-Native-Automation-VST3-${{ matrix.arch }}
+          path: ${{ runner.temp }}/SY1-Product-Validation-${{ matrix.arch }}/SY-1-Product-Validation-${{ matrix.arch }}.zip
           if-no-files-found: error
