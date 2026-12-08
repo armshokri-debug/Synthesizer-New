@@ -1,0 +1,43 @@
+name: Native and WASM automation ABI qualification (no deployment)
+on:
+  push:
+    branches: [dev/automation-wasm-abi]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native shared ABI and automation regression
+        run: |
+          c++ -std=c++17 -O3 -ffp-contract=off native/web/studio_abi.cpp native/web/studio_abi_test.cpp -o "$RUNNER_TEMP/abi"
+          "$RUNNER_TEMP/abi"
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pinned Emscripten
+        run: |
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+      - name: Build isolated candidate and verify actual WASM PCM
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash native/web/build.sh "$RUNNER_TEMP/automation-candidate"
+          node native/web/automation-wasm-test.mjs "$RUNNER_TEMP/automation-candidate/studio.wasm"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: automation-wasm-candidate
+          path: ${{ runner.temp }}/automation-candidate

@@ -36,6 +36,8 @@ int sy1_web_page_missed(void);
 int sy1_web_select_page_bank(int bank);
 int sy1_web_parameter_id(int track, const char* key);
 int sy1_web_set_parameter(int track, int parameter, double value);
+// Setup only, after track commit and before ready. param: 0 volume, 1 pan.
+int sy1_web_automation_point(int track,int param,int tick,double value,int stepped);
 int sy1_web_ready(int focus, double trim_db);
 // A bounded, allocation-free, all-or-none score update on the renderer owner.
 void sy1_web_score_reset(void);

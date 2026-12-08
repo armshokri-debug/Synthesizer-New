@@ -224,6 +224,16 @@ class StudioPlayback {
   void replaceScore(size_t index,std::vector<StudioEvent>& score) noexcept {
     tracks_[index].events.swap(score);
   }
+  // Setup only: ABI callers populate committed tracks before publication.
+  // Never call from the renderer or modify a published lane.
+  bool appendAutomationPoint(size_t index,bool pan,StudioAutomationPoint point) {
+    if(index>=count_||playing_||automationPoints_>=studioAutomationProjectLimit)return false;
+    auto& lane=pan?tracks_[index].panAutomation:tracks_[index].volumeAutomation;
+    if(lane.size()>=studioAutomationLaneLimit||point.tick<0||point.tick>512*4*ppq||
+       (!lane.empty()&&point.tick<=lane.back().tick)||!std::isfinite(point.value)||
+       point.value<(pan?-1.:0.)||point.value>1.)return false;
+    lane.push_back(point);++automationPoints_;return true;
+  }
   size_t trackCount() const noexcept { return count_; }
   size_t liveTrackCount() const noexcept { return liveCount_; }
   size_t liveBudget() const noexcept { return liveBudget_; }
