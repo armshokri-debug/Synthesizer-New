@@ -61,6 +61,10 @@ try {
   writeFileSync(process.argv[2],JSON.stringify(payload));
   const sent:{name:string,args:any}[]=[];
   let connected=true;
+  // The Node fixture loader has no Vite import.meta.env; emulate the
+  // candidate bundle's explicit native-renderer capability for this bridge.
+  const exportNativePlayback=engine.exportNativePlayback.bind(engine);
+  engine.exportNativePlayback=()=>exportNativePlayback({automationRenderer:true});
   const control=createNativeStudioControl(engine,(name,args)=>{
     if(!connected)return false;
     sent.push({name,args:JSON.parse(JSON.stringify(args))});return true;
