@@ -146,10 +146,11 @@ describe("automation capture — Touch/Latch on mixer gestures", () => {
     engine.setAutomationRecordMode("touch");
     engine.acceptNativeTransport(0,true,true);
     expect(engine.isRecording()).toBe(true);
-    engine.getTrack(trackId).volume=.4;
+    const track=engine.getTrack(trackId)!;
+    track.volume=.4;
     engine.automationRecordGesture(trackId,"volume",.4);
     engine.acceptNativeTransport(240,true,true);
-    engine.getTrack(trackId).volume=.8;
+    track.volume=.8;
     engine.automationRecordGesture(trackId,"volume",.8);
     engine.automationRecordPointerUp();
     engine.acceptNativeTransport(480,false,false);
@@ -166,7 +167,8 @@ describe("automation capture — Touch/Latch on mixer gestures", () => {
     engine.setNativeSession({dispose(){}} as unknown as Parameters<typeof engine.setNativeSession>[0]);
     engine.setAutomationRecordMode("latch");
     engine.acceptNativeTransport(0,true,true);
-    engine.getTrack(trackId).volume=.35;
+    const track=engine.getTrack(trackId)!;
+    track.volume=.35;
     engine.automationRecordGesture(trackId,"volume",.35);
     engine.automationRecordPointerUp();
     engine.acceptNativeTransport(240,true,true);
