@@ -1,7 +1,7 @@
 name: Native automation core qualification (no deployment)
 on:
   push:
-    branches: [dev/automation-native-core, integration/mowj-studio-rc1]
+    branches: [dev/automation-native-core, integration/mowj-studio-rc1, integration/mowj-studio-rc2]
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 name: Native VST3 automation qualification (no deployment)
 on:
   push:
-    branches: [dev/automation-native-vst3, integration/mowj-studio-rc1]
+    branches: [dev/automation-native-vst3, integration/mowj-studio-rc1, integration/mowj-studio-rc2]
   workflow_dispatch:
 permissions:
   contents: read
@@ -66,4 +66,35 @@ jobs:
         with:
           name: SY1-Native-Automation-VST3-${{ matrix.arch }}
           path: ${{ env.SY1_BUILD_DIR }}/SY-1-Product-Validation-${{ matrix.arch }}.zip
+          if-no-files-found: error
+      - name: Package the exact validated VST3 for private Ableton qualification
+        if: github.ref == 'refs/heads/integration/mowj-studio-rc2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="MOWJ-RC2-Mac-Ableton-$SY1_ARCH"
+          mkdir -p "$name/VST3"
+          ditto "$SY1_BUILD_DIR/SY1_artefacts/Release/VST3/SY-1.vst3" "$name/VST3/SY-1.vst3"
+          cp plugin/qualification/* "$SY1_BUILD_DIR/validation.log" "$name/"
+          cp docs/MOWJ-RC2-ACCEPTANCE.md "$name/RC2-README-FA.md"
+          chmod +x "$name/Install.command" "$name/Start-MOWJ-Qualification.command"
+          (
+            cd "$name"
+            printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            printf '%s\n' "$SY1_ARCH" > architecture.txt
+            codesign --verify --deep --strict VST3/SY-1.vst3
+            shasum -a 256 VST3/SY-1.vst3/Contents/MacOS/SY-1 > SHA256.txt
+            shasum -a 256 -c SHA256.txt
+            cmp VST3/SY-1.vst3/Contents/MacOS/SY-1 "$SY1_BUILD_DIR/SY1_artefacts/Release/VST3/SY-1.vst3/Contents/MacOS/SY-1"
+            python3 qualification.py prepare --folder "$RUNNER_TEMP/qualification-fixture"
+          )
+          ditto -c -k --keepParent "$name" "$name.zip"
+          shasum -a 256 "$name.zip" > "$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/integration/mowj-studio-rc2'
+        with:
+          name: MOWJ-RC2-Mac-Ableton-${{ matrix.arch }}
+          path: |
+            MOWJ-RC2-Mac-Ableton-${{ matrix.arch }}.zip
+            MOWJ-RC2-Mac-Ableton-${{ matrix.arch }}.zip.sha256
           if-no-files-found: error

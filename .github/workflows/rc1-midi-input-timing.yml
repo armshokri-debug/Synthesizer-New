@@ -1,7 +1,7 @@
 name: RC1 legacy MIDI input timing (no deployment)
 on:
   push:
-    branches: [dev/rc1-midi-input-timing]
+    branches: [dev/rc1-midi-input-timing, integration/mowj-studio-rc2]
 permissions:
   contents: read
 jobs:
