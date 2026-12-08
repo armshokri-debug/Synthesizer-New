@@ -1,0 +1,28 @@
+name: Automation domain qualification (no deployment)
+on:
+  push:
+    branches: [dev/validate-automation-domain]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - run: npm ci
+      - run: npm run lint
+      - run: bun test tests/studio-automation-model.test.ts tests/studio-automation-editor.test.ts tests/studio-automation-recording.test.ts tests/studio-automation-ui.test.ts
+      - run: npm test
+      - run: npm run build:studio
+        env:
+          VITE_MOWJ_IPAD_PREVIEW: '1'
