@@ -66,7 +66,7 @@ export function hasProjectAutomation(value: ProjectAutomation | undefined): bool
 export function requireAutomationRenderer(value: ProjectAutomation | undefined, enabled=false): void {
   if (!hasProjectAutomation(value)) return;
   if (!enabled) throw Error("Automation renderer is not enabled in this validation candidate.");
-  for (const lanes of Object.values(value)) {
+  for (const lanes of Object.values(value ?? {})) {
     for (const param of Object.keys(lanes)) {
       if (param !== "volume" && param !== "pan")
         throw Error("This renderer supports only volume and pan automation.");

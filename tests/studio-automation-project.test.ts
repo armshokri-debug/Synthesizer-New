@@ -38,7 +38,7 @@ describe("automation project persistence boundary",()=>{
     const {engine,project,automation}=fixture();
     const snapshot=validateProjectAutomation(automation,project.tracks,project.bars*1920);
     expect(fails(()=>requireAutomationRenderer(snapshot))).toBe(true);
-    expect(()=>requireAutomationRenderer(snapshot,true)).not.toThrow();
+    expect(fails(()=>requireAutomationRenderer(snapshot,true))).toBe(false);
     const unsupported=validateProjectAutomation({[project.tracks[0].id]:{
       "instrument:cutoff":[{tick:0,value:100,curve:"linear" as const}]
     }},project.tracks,project.bars*1920);
