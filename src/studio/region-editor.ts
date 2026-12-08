@@ -67,6 +67,59 @@ export function previewResizeRegion(
   };
 }
 
+/**
+ * Pure ripple insert: shift every region starting at or after `tick` right by
+ * `amount` ticks. A region spanning the tick is split there; its right part
+ * moves with the shift and keeps playing the exact continuation of the source
+ * (offset continuity, loops included), so no MIDI is lost or duplicated.
+ * Regions that end exactly at the tick do not move.
+ */
+export function applyInsertTime(regions: readonly MidiRegion[], tick: number, amount: number): MidiRegion[] {
+  const at = Math.round(tick);
+  const shift = Math.round(amount);
+  if (!(shift > 0)) return regions.map(region => region);
+  return regions.flatMap(region => {
+    const end = region.startTick + region.length;
+    if (region.startTick >= at) return [{ ...region, startTick: region.startTick + shift }];
+    if (end <= at) return [region];
+    const leftLength = at - region.startTick;
+    const right = { ...cloneRegion(region), id: regionId(), startTick: at + shift,
+      offset: region.offset + leftLength, length: region.length - leftLength };
+    return [{ ...region, length: leftLength }, right];
+  });
+}
+
+/**
+ * Pure ripple delete: remove the half-open tick span [start, end) from every
+ * region. Regions fully inside the span vanish; spanning regions are cut at
+ * both edges and the surviving right part (with its source offset jumped over
+ * the deleted window) shifts left; later regions shift left by the span.
+ */
+export function applyDeleteTime(regions: readonly MidiRegion[], startTick: number, endTick: number): MidiRegion[] {
+  const start = Math.round(startTick);
+  const end = Math.round(endTick);
+  if (!(end > start)) return regions.map(region => region);
+  const span = end - start;
+  const out: MidiRegion[] = [];
+  for (const region of regions) {
+    const regionEnd = region.startTick + region.length;
+    if (regionEnd <= start) { out.push(region); continue; }
+    if (region.startTick >= end) { out.push({ ...region, startTick: region.startTick - span }); continue; }
+    const keepLeft = Math.max(0, start - region.startTick);
+    const keepRightLength = regionEnd - Math.max(region.startTick, end);
+    if (keepLeft > 0) out.push({ ...region, length: keepLeft });
+    if (keepRightLength <= 0) continue;
+    const rightOffset = region.offset + (Math.max(region.startTick, end) - region.startTick);
+    if (keepLeft > 0) {
+      out.push({ ...cloneRegion(region), id: regionId(), startTick: start, offset: rightOffset, length: keepRightLength });
+    } else {
+      // The left part vanished: keep the original id so selection survives.
+      out.push({ ...region, startTick: start, offset: rightOffset, length: keepRightLength });
+    }
+  }
+  return out;
+}
+
 export class RegionEditor {
   private selected = new Set<string>();
   private history: History[] = [];
@@ -214,6 +267,71 @@ export class RegionEditor {
   repeatToEnd(): void {
     this.change(this.selectedRegions().map(region => ({ ...region, loop: true, length: this.host.length() - region.startTick }))
       .filter(region => region.length > 0));
+  }
+
+  /** Half-open tick span covering the whole current selection (ripple helpers). */
+  selectionTimeSpan(): { start: number; end: number } | null {
+    const regions = this.selectedRegions();
+    if (!regions.length) return null;
+    return {
+      start: Math.min(...regions.map(region => region.startTick)),
+      end: Math.max(...regions.map(region => region.startTick + region.length))
+    };
+  }
+
+  private rippledTrackIds(after: Tracks): string[] {
+    return [...after.keys()];
+  }
+
+  private selectionIn(after: Tracks): string[] {
+    const present = new Set<string>();
+    for (const regions of after.values()) for (const region of regions) present.add(region.id);
+    return this.selection().filter(id => present.has(id));
+  }
+
+  /**
+   * Ripple insert: push `amount` ticks of empty time in at the snapped tick on
+   * every track at once. One atomic, undoable arrangement edit.
+   */
+  insertTime(tick: number, amount: number): void {
+    this.assertEditable();
+    const shift = Math.round(amount);
+    if (!Number.isFinite(shift) || shift <= 0) throw new Error("Choose the amount of time to insert.");
+    const at = Math.min(this.host.length() - 1, clampGridStart(tick, this.grid, this.host.length()));
+    const after: Tracks = new Map();
+    for (const track of this.host.tracks()) {
+      const regions = this.regions(track.id);
+      if (!regions.length) continue;
+      after.set(track.id, applyInsertTime(regions, at, shift));
+    }
+    if (!this.rippledTrackIds(after).length) return;
+    this.edit(after, this.selectionIn(after));
+  }
+
+  /**
+   * Ripple delete: remove the snapped tick span on every track at once,
+   * truncating and rejoining regions across the cut. One atomic, undoable edit.
+   */
+  deleteTime(startTick: number, endTick: number): void {
+    this.assertEditable();
+    const rawStart = Math.round(startTick);
+    const rawEnd = Math.round(endTick);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) {
+      throw new Error("Choose the time span to delete.");
+    }
+    const total = this.host.length();
+    const start = Math.min(total, clampGridStart(Math.max(0, rawStart), this.grid, total));
+    let end = Math.min(total, snapRegionTick(Math.max(0, rawEnd), this.grid));
+    if (end <= start) end = Math.min(total, start + Math.max(1, this.grid));
+    if (end <= start) throw new Error("Choose the time span to delete.");
+    const after: Tracks = new Map();
+    for (const track of this.host.tracks()) {
+      const regions = this.regions(track.id);
+      if (!regions.length) continue;
+      after.set(track.id, applyDeleteTime(regions, start, end));
+    }
+    if (!this.rippledTrackIds(after).length) return;
+    this.edit(after, this.selectionIn(after));
   }
 
   split(tick: number): void {

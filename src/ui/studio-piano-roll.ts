@@ -8,12 +8,16 @@
  * - Drum Machine tracks: authentic 8-lane Drum Grid mapped to GM DRUM_NOTES
  *   (KICK..BELL or machine/kit custom labels like DOHOL..SENJ)
  * - Note creation (click on grid), selection (click / Shift+click), drag-move
- *   (pitch/lane + snapped tick), drag-resize (right handle), delete
- *   (Delete/Backspace, right-click, double-click, or toolbar button)
+ *   (pitch/lane + snapped tick), drag-resize (right handle), explicit delete
+ *   (Delete/Backspace, toolbar, or long-press/right-click menu)
+ * - Copy, cut and paste of note groups with relative pitch, timing and velocity
+ * - Quantization with strength, snap grid, swing and deterministic humanization
  * - Logic Pro iPad-style Velocity Editing Mode (vertical drag directly on notes
  *   or touch-friendly Velocity Lane, full 1–127 MIDI range, precise numeric input,
  *   relative multi-note velocity preservation)
  * - Snap selector (Off, 1/4, 1/8, 1/16, 1/32), Quantize button, Horizontal zoom
+ * - A long stationary press on a note opens the note menu on touch, so a
+ *   single accidental tap can never delete or destroy a note.
  */
 
 import { DRUM_NOTES, DrumVoice, drumVoiceForNote } from "../engine/drums";
@@ -31,7 +35,10 @@ import {
 import { DEFAULT_MIDI_VELOCITY, MIN_MIDI_VELOCITY, MAX_MIDI_VELOCITY, clampMidiVelocity, velocityToMidi, midiToVelocity, applyRelativeVelocityDelta, applyNumericVelocity } from "./studio-note-velocity";
 export { MIN_MIDI_VELOCITY, MAX_MIDI_VELOCITY, clampMidiVelocity, velocityToMidi, midiToVelocity, applyRelativeVelocityDelta, applyNumericVelocity } from "./studio-note-velocity";
 
-import { boundedNoteMove, computeQuantizedSelectionRemap, findNotesInMarquee, midiNoteLabel, remapEditedSelection, snapTickValue, type MarqueeBox } from "./studio-note-edit";
+import { noteClipboardPaste, noteSelectionCopy, noteSelectionCut, type NoteClipboard } from "../studio/midi-note-clipboard";
+import { humanizeNoteSpans, quantizeNoteSpans, swingNoteSpans } from "../studio/midi-groove";
+
+import { boundedNoteMove, findNotesInMarquee, midiNoteLabel, remapEditedSelection, snapTickValue, type MarqueeBox } from "./studio-note-edit";
 export { boundedNoteMove, computeQuantizedSelectionRemap, findNotesInMarquee, midiNoteLabel, remapEditedSelection, snapTickValue, type MarqueeBox } from "./studio-note-edit";
 
 const BLACK_KEY_PC = new Set([1, 3, 6, 8, 10]);
@@ -94,6 +101,12 @@ function clientYToMidiVelocity(clientY: number, rect: DOMRect): number {
 export interface PianoRollState {
   snapTicks: number;
   quantizeTicks: number;
+  quantizeStrength: number;
+  swingPercent: number;
+  humanizeTiming: number;
+  humanizeVelocity: number;
+  humanizeSeed: number;
+  clipboard: NoteClipboard | null;
   zoom: number;
   selectedIndices: Set<number>;
   multiSelectMode: boolean;
@@ -108,6 +121,12 @@ export interface PianoRollState {
 const state: PianoRollState = {
   snapTicks: 120, // default 1/16
   quantizeTicks: 120, // default 1/16 (independent from snapTicks)
+  quantizeStrength: 100,
+  swingPercent: 0,
+  humanizeTiming: 0,
+  humanizeVelocity: 0,
+  humanizeSeed: 1,
+  clipboard: null,
   zoom: 1,
   selectedIndices: new Set<number>(),
   multiSelectMode: false,
@@ -390,12 +409,27 @@ export function renderPianoRollHtml(): string {
         </div>
         <div class="st-pr-tb-group">
           <div class="st-pr-quantize-grp" role="group" aria-label="Quantize settings">
-            <select class="st-select st-pr-select" id="st-pr-quantize-div" aria-label="Quantize settings" title="Quantize grid subdivision (independent from Snap)">
+            <select class="st-select st-pr-select" id="st-pr-quantize-div" aria-label="Quantize grid subdivision (independent from Snap)">
               ${quantizeOptionsHtml}
             </select>
-            <button type="button" class="st-btn st-pr-btn" id="st-pr-quantize" data-pr-action="quantize"${spans.length === 0 ? " disabled" : ""} title="Quantize selected notes (or all notes when none selected) to Quantize subdivision">Quantize</button>
+            <select class="st-select st-pr-select" id="st-pr-quantize-strength" aria-label="Quantize strength (partial quantization keeps some original feel)" title="Quantize strength: 100% snaps fully; lower values keep part of the original timing">
+              ${[100, 75, 50, 25].map((v) => `<option value="${v}"${state.quantizeStrength === v ? " selected" : ""}>${v}%</option>`).join("")}
+            </select>
+            <button type="button" class="st-btn st-pr-btn" id="st-pr-quantize" data-pr-action="quantize"${spans.length === 0 ? " disabled" : ""} title="Quantize selected notes (or all notes when none selected) to the Quantize subdivision at the chosen strength">Quantize</button>
             </div>
+          <div class="st-pr-quantize-grp" role="group" aria-label="Groove">
+            <select class="st-select st-pr-select" id="st-pr-swing" aria-label="Swing amount" title="Delay off-beat subdivisions to add swing; note lengths are kept">
+              ${[0, 8, 16, 25, 33, 50, 66].map((v) => `<option value="${v}"${state.swingPercent === v ? " selected" : ""}>Swing ${v}%</option>`).join("")}
+            </select>
+            <button type="button" class="st-btn st-pr-btn" data-pr-action="apply-swing"${spans.length === 0 ? " disabled" : ""} title="Apply the swing amount to selected notes (or all notes when none selected)">Swing</button>
+            <button type="button" class="st-btn st-pr-btn" data-pr-action="humanize"${spans.length === 0 ? " disabled" : ""} title="Humanize timing and velocity of selected notes (or all notes) deterministically">Humanize</button>
+          </div>
           <button type="button" class="st-btn st-pr-btn" id="st-pr-delete" data-pr-action="delete-selected"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Delete selected notes (Delete / Backspace)">Delete</button>
+        </div>
+        <div class="st-pr-tb-group">
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-copy-notes" data-pr-action="copy-notes"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Copy selected notes (Cmd/Ctrl+C)">Copy</button>
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-cut-notes" data-pr-action="cut-notes"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Cut selected notes in one undoable edit (Cmd/Ctrl+X)">Cut</button>
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-paste-notes" data-pr-action="paste-notes"${state.clipboard ? "" : " disabled"} title="Paste notes at the playhead on the snap grid (Cmd/Ctrl+V)">Paste</button>
         </div>
         <div class="st-pr-tb-group">
           <details class="st-pr-edit-options"${editOptionsOpen?" open":""}><summary>Settings</summary><div class="st-pr-option-body">
@@ -417,6 +451,18 @@ export function renderPianoRollHtml(): string {
             <span>Snap</span>
             <select class="st-select st-pr-select" id="st-pr-snap" aria-label="Piano roll snap grid">
               ${snapOptionsHtml}
+            </select>
+          </label>
+          <label class="st-pr-field" title="Humanize timing scatter in ticks">
+            <span>Humanize timing</span>
+            <select class="st-select st-pr-select" id="st-pr-humanize-timing" aria-label="Humanize timing range">
+              ${[0, 2, 4, 8].map((v) => `<option value="${v}"${state.humanizeTiming === v ? " selected" : ""}>±${v} ticks</option>`).join("")}
+            </select>
+          </label>
+          <label class="st-pr-field" title="Humanize velocity scatter in MIDI steps">
+            <span>Humanize velocity</span>
+            <select class="st-select st-pr-select" id="st-pr-humanize-velocity" aria-label="Humanize velocity range">
+              ${[0, 4, 8, 16].map((v) => `<option value="${v}"${state.humanizeVelocity === v ? " selected" : ""}>±${v}</option>`).join("")}
             </select>
           </label>
           <button type="button" class="st-btn st-pr-btn" id="st-pr-quantize-all" data-pr-action="quantize-all"${spans.length === 0 ? " disabled" : ""} title="Explicitly quantize all notes in the current editor">Q All</button>
@@ -584,6 +630,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     addMode: boolean;
     timer: number;
   } | null = null;
+  let noteMenuTimer: number | null = null;
   let marqueeDrag: {
     pointerId: number;
     gridEl: HTMLElement;
@@ -646,6 +693,121 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     state.selectedIndices=new Set(selected.map((_,i)=>spans.length+i));
     commitSpans([...spans,...selected.map(n=>({...n,startTick:n.startTick+shift,endTick:n.endTick+shift}))],true);
   };
+
+  const editorPlayheadTick = (trackId: string): number => {
+    const region = studioEngine.regions.current(trackId);
+    const tick = studioEngine.getCurrentTick() - (region?.startTick ?? 0);
+    return Math.max(0, Math.min(Math.max(0, editorLength(trackId) - 1), tick));
+  };
+
+  const copySelectedNotes = () => {
+    const track = studioEngine.getFocusedTrack();
+    const clipboard = noteSelectionCopy(editorNotes(track.id), state.selectedIndices);
+    if (!clipboard) return;
+    state.clipboard = clipboard;
+    requestRender();
+  };
+
+  const cutSelectedNotes = () => {
+    const track = studioEngine.getFocusedTrack();
+    const cut = noteSelectionCut(editorNotes(track.id), state.selectedIndices);
+    if (!cut) return;
+    state.clipboard = cut.clipboard;
+    state.selectedIndices.clear();
+    commitSpans(cut.remaining);
+    requestRender();
+  };
+
+  const pasteSelectedNotes = () => {
+    if (!state.clipboard) return;
+    const track = studioEngine.getFocusedTrack();
+    const spans = editorNotes(track.id);
+    try {
+      const pasted = noteClipboardPaste(
+        spans,
+        state.clipboard,
+        editorPlayheadTick(track.id),
+        editorLength(track.id),
+        state.snapTicks
+      );
+      state.selectedIndices = new Set(pasted.selected);
+      commitSpans(pasted.spans, true);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+      requestRender();
+    }
+  };
+
+  const applySwing = () => {
+    const track = studioEngine.getFocusedTrack();
+    const result = swingNoteSpans(
+      editorNotes(track.id),
+      state.selectedIndices.size > 0 ? state.selectedIndices : null,
+      state.quantizeTicks,
+      state.swingPercent,
+      editorLength(track.id)
+    );
+    if (result.changed > 0) commitSpans(result.spans, true);
+    requestRender();
+  };
+
+  const applyHumanize = () => {
+    const track = studioEngine.getFocusedTrack();
+    const result = humanizeNoteSpans(
+      editorNotes(track.id),
+      state.selectedIndices.size > 0 ? state.selectedIndices : null,
+      state.humanizeTiming,
+      state.humanizeVelocity,
+      state.humanizeSeed++,
+      editorLength(track.id)
+    );
+    if (result.changed > 0) commitSpans(result.spans, true);
+    requestRender();
+  };
+
+  /** Keyboard nudge: arrows move the whole selection by the snap grid or one row. */
+  const nudgeSelectedNotes = (tickDirection: number, rowDirection: number) => {
+    const track = studioEngine.getFocusedTrack();
+    const spans = editorNotes(track.id);
+    if (state.selectedIndices.size === 0) return;
+    const prRoot = container.querySelector<HTMLElement>("#st-piano-roll");
+    if (!prRoot) return;
+    const rowMidis = parseRowMidis(prRoot);
+    const selectedList = [...state.selectedIndices].filter((idx) => spans[idx]).sort((a, b) => a - b);
+    if (!selectedList.length) return;
+    const rowIndices = new Map<number, number>();
+    for (const idx of selectedList) {
+      const row = rowMidis.indexOf(spans[idx].midi);
+      if (row >= 0) rowIndices.set(idx, row);
+    }
+    const snap = Math.max(1, state.snapTicks || 1);
+    const { tickShift, rowShift } = boundedNoteMove(
+      spans,
+      selectedList,
+      selectedList[0],
+      rowIndices,
+      rowMidis.length,
+      tickDirection === 0 ? 0 : tickDirection * snap,
+      rowDirection,
+      snap,
+      editorLength(track.id)
+    );
+    if (tickShift === 0 && rowShift === 0) return;
+    const next = spans.map((span, idx) => {
+      if (!state.selectedIndices.has(idx)) return { ...span };
+      const row = rowIndices.get(idx);
+      const nextRow = row === undefined ? undefined : Math.max(0, Math.min(rowMidis.length - 1, row + rowShift));
+      return {
+        ...span,
+        startTick: span.startTick + tickShift,
+        endTick: span.endTick + tickShift,
+        midi: nextRow === undefined ? span.midi : rowMidis[nextRow]
+      };
+    });
+    commitSpans(next, true);
+    const moved = next[selectedList[0]];
+    if (moved) previewNote(moved.midi, moved.velocity, 120);
+  };
   const clearNoteGhosts=(d:NonNullable<typeof noteDrag>)=>{
     for(const g of d.ghosts.values())g.remove();
     d.ghosts.clear();
@@ -655,36 +817,21 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   };
 
   const runQuantize = (allNotes: boolean) => {
-    const grid = Math.max(1, state.quantizeTicks || 120);
     const track = studioEngine.getFocusedTrack();
-    const prevSpans = editorNotes(track.id);
-    if (prevSpans.length === 0) return;
-    const limit = editorLength(track.id);
-    const targetSelection = !allNotes && state.selectedIndices.size > 0
+    const spans = editorNotes(track.id);
+    if (spans.length === 0) return;
+    const selection = !allNotes && state.selectedIndices.size > 0
       ? new Set(state.selectedIndices)
-      : undefined;
-    try {
-      const changed = studioEngine.quantizeTrackNotes(
-        track.id,
-        grid,
-        targetSelection ? Array.from(targetSelection) : undefined,
-        trackWide(track.id)
-      );
-      if (changed > 0 && state.selectedIndices.size > 0) {
-        const nextSpans = editorNotes(track.id);
-        state.selectedIndices = computeQuantizedSelectionRemap(
-          prevSpans,
-          state.selectedIndices,
-          nextSpans,
-          grid,
-          limit
-        );
-        requestRender();
-      }
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-      requestRender();
-    }
+      : null;
+    const result = quantizeNoteSpans(
+      spans,
+      selection,
+      state.quantizeTicks,
+      state.quantizeStrength,
+      editorLength(track.id)
+    );
+    if (result.changed > 0) commitSpans(result.spans, true);
+    requestRender();
   };
 
   const deleteSelectedNotes = () => {
@@ -773,6 +920,12 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     }
     const delBtn = container.querySelector<HTMLButtonElement>("#st-pr-delete");
     if (delBtn) delBtn.disabled = state.selectedIndices.size === 0;
+    const copyBtn = container.querySelector<HTMLButtonElement>("#st-pr-copy-notes");
+    if (copyBtn) copyBtn.disabled = state.selectedIndices.size === 0;
+    const cutBtn = container.querySelector<HTMLButtonElement>("#st-pr-cut-notes");
+    if (cutBtn) cutBtn.disabled = state.selectedIndices.size === 0;
+    const pasteBtn = container.querySelector<HTMLButtonElement>("#st-pr-paste-notes");
+    if (pasteBtn) pasteBtn.disabled = !state.clipboard;
     const noneBtn = container.querySelector<HTMLButtonElement>("#st-pr-deselect-all");
     if (noneBtn) noneBtn.disabled = state.selectedIndices.size === 0;
     const sliderWrap = container.querySelector<HTMLElement>("#st-pr-vel-slider-wrap");
@@ -942,6 +1095,26 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       requestRender();
       return;
     }
+    if (el.id === "st-pr-quantize-strength") {
+      state.quantizeStrength = Math.max(0, Math.min(100, Math.round(Number(el.value))));
+      requestRender();
+      return;
+    }
+    if (el.id === "st-pr-swing") {
+      state.swingPercent = Math.max(0, Math.min(100, Math.round(Number(el.value))));
+      requestRender();
+      return;
+    }
+    if (el.id === "st-pr-humanize-timing") {
+      state.humanizeTiming = Math.max(0, Math.round(Number(el.value)));
+      requestRender();
+      return;
+    }
+    if (el.id === "st-pr-humanize-velocity") {
+      state.humanizeVelocity = Math.max(0, Math.round(Number(el.value)));
+      requestRender();
+      return;
+    }
     if (el.id === "st-pr-vel-slider") {
       const session = sliderDrag ?? beginSliderSession();
       sliderDrag = null;
@@ -1027,6 +1200,21 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         case "quantize-all":
           runQuantize(true);
           break;
+        case "copy-notes":
+          copySelectedNotes();
+          break;
+        case "cut-notes":
+          cutSelectedNotes();
+          break;
+        case "paste-notes":
+          pasteSelectedNotes();
+          break;
+        case "apply-swing":
+          applySwing();
+          break;
+        case "humanize":
+          applyHumanize();
+          break;
         case "delete-selected":
           deleteSelectedNotes();
           break;
@@ -1092,24 +1280,8 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     }
   });
 
-  // Double-click a note to delete it quickly (disabled in Velocity Mode so touch taps never delete notes)
-  container.addEventListener("dblclick", (e) => {
-    if (state.velMode || state.multiSelectMode) return;
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-    const noteEl = target.closest<HTMLElement>(".st-pr-note");
-    if (!noteEl) return;
-    const idx = Number(noteEl.getAttribute("data-pr-note-idx"));
-    if (!Number.isFinite(idx)) return;
-    const track = studioEngine.getFocusedTrack();
-    const spans = editorNotes(track.id);
-    if (idx < 0 || idx >= spans.length) return;
-    spans.splice(idx, 1);
-    state.selectedIndices.clear();
-    commitSpans(spans);
-  });
-
-  // Contextual editing is explicit: right click never destroys data.
+  // Notes are never deleted by an accidental double-tap. Deletion is explicit:
+  // Delete/Backspace, the toolbar button, or the contextual note menu.
   const noteMenu=document.createElement("div");
   noteMenu.className="st-region-menu st-note-context";noteMenu.hidden=true;document.body.append(noteMenu);
   const noteMenuPosition=studioMenuPositioner(noteMenu);
@@ -1117,6 +1289,26 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   document.addEventListener("pointerdown",e=>{if(!noteMenu.contains(e.target as Node))closeNoteMenu();});
   document.addEventListener("keydown",e=>{if(e.key==="Escape")closeNoteMenu();});
   document.addEventListener("sy1-view-change",closeNoteMenu);
+  const openNoteMenu=(clientX:number,clientY:number)=>{
+    noteMenu.replaceChildren();
+    const actions:[string,()=>void,boolean][]=[
+      ["Select All",()=>{selectAllPianoRollNotes();requestRender();},true],
+      ["Copy notes",copySelectedNotes,state.selectedIndices.size>0],
+      ["Cut notes",cutSelectedNotes,state.selectedIndices.size>0],
+      ["Paste at playhead",pasteSelectedNotes,!!state.clipboard],
+      ["Duplicate (⌘ D)",duplicateSelectedNotes,state.selectedIndices.size>0],
+      ["Quantize",()=>runQuantize(false),true],
+      ["Apply swing",applySwing,true],
+      ["Humanize",applyHumanize,true],
+      ["Deselect",()=>{state.selectedIndices.clear();requestRender();},state.selectedIndices.size>0],
+      ["Delete selected notes",deleteSelectedNotes,state.selectedIndices.size>0]
+    ];
+    for(const [label,action,enabled] of actions){
+      const button=document.createElement("button");button.type="button";button.textContent=label;button.disabled=!enabled;
+      button.addEventListener("click",()=>{closeNoteMenu();action();});noteMenu.append(button);
+    }
+    noteMenuPosition.open(clientX,clientY);
+  };
   container.addEventListener("contextmenu",e=>{
     const target=e.target as HTMLElement;
     if(!target.closest("#st-pr-grid"))return;
@@ -1127,19 +1319,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       if(!state.selectedIndices.has(idx)){state.selectedIndices.clear();state.selectedIndices.add(idx);}
       syncSelectionDOM(editorNotes(studioEngine.getFocusedTrack().id));
     }
-    noteMenu.replaceChildren();
-    const actions:[string,()=>void,boolean][]=[
-      ["Select All",()=>{selectAllPianoRollNotes();requestRender();},true],
-      ["Deselect",()=>{state.selectedIndices.clear();requestRender();},state.selectedIndices.size>0],
-      ["Duplicate (⌘ D)",duplicateSelectedNotes,state.selectedIndices.size>0],
-      ["Quantize",()=>runQuantize(false),true],
-      ["Delete selected notes",deleteSelectedNotes,state.selectedIndices.size>0]
-    ];
-    for(const [label,action,enabled] of actions){
-      const button=document.createElement("button");button.type="button";button.textContent=label;button.disabled=!enabled;
-      button.addEventListener("click",()=>{closeNoteMenu();action();});noteMenu.append(button);
-    }
-    noteMenuPosition.open(e.clientX,e.clientY);
+    openNoteMenu(e.clientX,e.clientY);
   });
 
   const activateMarquee = (
@@ -1398,6 +1578,23 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
         el: noteEl,
         ghosts:new Map(),validDrop:true
       };
+      // A stationary touch/pen press opens the explicit note menu; moving starts a drag.
+      if(!resizeEl&&!e.altKey&&!state.velMode){
+        if(noteMenuTimer!==null)clearTimeout(noteMenuTimer);
+        const menuX=e.clientX,menuY=e.clientY,menuIndex=idx;
+        noteMenuTimer=window.setTimeout(()=>{
+          noteMenuTimer=null;
+          if(!noteDrag||noteDrag.moved||noteDrag.index!==menuIndex)return;
+          const pending=noteDrag;
+          noteDrag=null;noteGestureActive=false;
+          pending.el.classList.remove("is-dragging");
+          clearNoteGhosts(pending);
+          if(!state.selectedIndices.has(menuIndex)){state.selectedIndices.clear();state.selectedIndices.add(menuIndex);}
+          syncSelectionDOM(editorNotes(studioEngine.getFocusedTrack().id));
+          suppressGridClickUntil=performance.now()+450;
+          openNoteMenu(menuX,menuY);
+        },550);
+      }
       noteGestureActive=true;
       noteEl.classList.add("is-dragging");
       syncSelectionDOM(origSpans);
@@ -1565,7 +1762,13 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
 
     const dx = e.clientX - noteDrag.startClientX;
     const dy = e.clientY - noteDrag.startClientY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) noteDrag.moved = true;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      noteDrag.moved = true;
+      if (noteMenuTimer !== null) {
+        clearTimeout(noteMenuTimer);
+        noteMenuTimer = null;
+      }
+    }
     if (!noteDrag.moved) return;
 
     if (noteDrag.mode === "velocity") {
@@ -1642,6 +1845,10 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   },{capture:true,passive:false});
 
   const endPointerOps = (e?: PointerEvent) => {
+    if (noteMenuTimer !== null) {
+      clearTimeout(noteMenuTimer);
+      noteMenuTimer = null;
+    }
     if (e && e.pointerType === "touch") {
       activeTouchPointers.delete(e.pointerId);
       if (activeTouchPointers.size < 2 && pinchZoom) {
@@ -1850,7 +2057,18 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       requestRender();
       return;
     }
+    if(mod&&key==="v"&&state.clipboard&&active?.closest("#st-piano-roll")){
+      e.preventDefault();e.stopPropagation();pasteSelectedNotes();return;
+    }
     if (state.selectedIndices.size === 0 || !active?.closest("#st-piano-roll")) return;
+    if(mod&&key==="c"){e.preventDefault();e.stopPropagation();copySelectedNotes();return;}
+    if(mod&&key==="x"){e.preventDefault();e.stopPropagation();cutSelectedNotes();return;}
+    if(!mod&&!e.altKey&&!e.shiftKey){
+      if(e.key==="ArrowLeft"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(-1,0);return;}
+      if(e.key==="ArrowRight"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(1,0);return;}
+      if(e.key==="ArrowUp"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(0,-1);return;}
+      if(e.key==="ArrowDown"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(0,1);return;}
+    }
     if(mod&&key==="d"){e.preventDefault();e.stopPropagation();duplicateSelectedNotes();return;}
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     e.preventDefault();

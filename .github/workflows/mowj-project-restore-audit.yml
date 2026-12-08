@@ -1,7 +1,7 @@
 name: Saved project restore baseline (published artifact, no deployment)
 on:
   push:
-    branches: [audit/mowj-project-readiness, dev/mowj-architecture]
+    branches: [audit/mowj-project-readiness, dev/mowj-architecture, dev/validate-integrated-studio]
   workflow_dispatch:
 permissions:
   contents: read
