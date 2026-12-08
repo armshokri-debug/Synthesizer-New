@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {CdpClient,sleep,waitForCdp} from './studio-cdp.mjs';
+const dir=await mkdtemp(join(tmpdir(),'mowj-auto-pcm-')),port=19331;
+const chrome=spawn(process.env.SY1_CHROME_BIN??'chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required','--user-data-dir='+dir,'--remote-debugging-port='+port,'about:blank'],{stdio:'ignore'});
+const exited=once(chrome,'exit');let cdp;
+try{
+ cdp=new CdpClient(await waitForCdp(port));await cdp.connect();await cdp.send('Page.enable');
+ await cdp.send('Page.navigate',{url:process.argv[2]??'http://127.0.0.1:4179/?studio=1'});
+ for(let i=0;i<200&&!await cdp.evaluate('!!window.SY1_STUDIO');i++)await sleep(50);
+ const result=await cdp.evaluate(`(async()=>{
+  await SY1_STUDIO.ready;const e=SY1_STUDIO.engine;
+  const faults=[];window.addEventListener('sy1-studio-take-error',ev=>faults.push(ev.detail));
+  const rms=(bytes,from,to)=>{
+    const view=new DataView(bytes);
+    let off=12;let data=null,depth=24;
+    while(off+8<=view.byteLength){const id=String.fromCharCode(view.getUint8(off),view.getUint8(off+1),view.getUint8(off+2),view.getUint8(off+3));
+      const size=view.getUint32(off+4,true);
+      if(id==='fmt '){depth=view.getUint16(off+14,true);}
+      if(id==='data'){data={start:off+8,size};break;}
+      off+=8+size+(size%2);}
+    if(!data)throw Error('no data chunk');
+    const bytesPer=depth/8;const total=(data.size/bytesPer)|0;
+    const a=Math.max(0,(total*from)|0),b=Math.min(total,(total*to)|0);
+    let sum=0;for(let i=a;i<b;i++){let v=0;
+      if(depth===24){v=(view.getUint8(data.start+i*3)|view.getUint8(data.start+i*3+1)<<8|view.getUint8(data.start+i*3+2)<<16)<<8;v=(v|0)/2147483648;}
+      else{v=view.getInt16(data.start+i*2,true)/32768;}
+      sum+=v*v;}
+    return Math.sqrt(sum/Math.max(1,b-a));};
+  const decode=async take=>{const raw=take.wav instanceof Blob?await take.wav.arrayBuffer():take.wav;
+    return raw instanceof ArrayBuffer?new Uint8Array(raw):raw;};
+  // One synth track with a simple phrase; automation ramps its fader.
+  const base=e.exportProject(),first=base.tracks[0];
+  const phrase=[{type:'noteOn',tick:0,midi:60,velocity:.8},{type:'noteOff',tick:1530,midi:60},
+    {type:'noteOn',tick:1920,midi:62,velocity:.8},{type:'noteOff',tick:3450,midi:62}];
+  await e.loadProject({...base,tracks:[{...first,armed:false,regions:[],events:phrase}],focusedTrackId:first.id});
+  e.setBars(8);e.setBpm(120);e.setLoopEnabled(false);e.setTrackVolume(first.id,1);
+  const id=e.getTracks()[0].id,total=e.getTotalTicks();
+  // 1) Linear ramp 0.05 -> 0.95: the rendered envelope must rise across quarters.
+  const generation=e.projectSession.getGeneration();
+  e.replaceProjectAutomation({[id]:{volume:[{tick:0,value:.05,curve:'linear'},{tick:total,value:.95,curve:'linear'}]}},generation);
+  const ramped=await e.bounceArrangementWav();
+  const rampedBytes=await decode(ramped);
+  const q1=rms(rampedBytes,0,.25),q4=rms(rampedBytes,.75,1);
+  if(!(q4>q1*3))throw Error('ramp envelope did not rise: q1='+q1.toFixed(5)+' q4='+q4.toFixed(5));
+  // 2) A constant automation lane renders exactly like the static fader value.
+  e.replaceProjectAutomation({[id]:{volume:[{tick:0,value:.5,curve:'stepped'}]}},e.projectSession.getGeneration());
+  const constant=await decode(await e.bounceArrangementWav());
+  e.replaceProjectAutomation({},e.projectSession.getGeneration());
+  e.setTrackVolume(id,.5);
+  const plain=await decode(await e.bounceArrangementWav());
+  const rc=rms(constant,0,1),rp=rms(plain,0,1);
+  if(!(Math.abs(rc/rp-1)<.02))throw Error('constant automation != static fader: '+rc.toFixed(5)+' vs '+rp.toFixed(5));
+  return {q1,q4,ratio:q4/q1,rc,rp,faults};
+ })()`);
+ assert.ok(result.ratio>3,'rising envelope ratio '+result.ratio);
+ assert.ok(Math.abs(result.rc/result.rp-1)<.02);
+ assert.deepEqual(result.faults,[]);
+ console.log('PASS browser automation PCM (offline bounce envelope + constant-lane equivalence)',JSON.stringify(result));
+}finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
