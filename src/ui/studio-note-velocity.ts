@@ -75,3 +75,32 @@ export function applyNumericVelocity(
   const delta = clampedTarget - anchor;
   return applyRelativeVelocityDelta(spans, selectedIndices, origMidis, delta);
 }
+
+/**
+ * Set a velocity ramp across the selection in time order (first note → last).
+ * One selected note receives the start velocity; pitch and timing are untouched.
+ */
+export function applyVelocityRamp(
+  spans: readonly StudioNoteSpan[],
+  selectedIndices: ReadonlySet<number>,
+  startMidi: number,
+  endMidi: number
+): StudioNoteSpan[] {
+  const order = [...selectedIndices]
+    .filter((idx) => spans[idx])
+    .sort((a, b) => spans[a].startTick - spans[b].startTick || spans[a].midi - spans[b].midi);
+  if (order.length === 0) return spans.map((span) => ({ ...span }));
+  const from = clampMidiVelocity(startMidi);
+  const to = clampMidiVelocity(endMidi);
+  const byIndex = new Map<number, number>();
+  order.forEach((idx, position) => {
+    const value = order.length === 1
+      ? from
+      : from + ((to - from) * position) / (order.length - 1);
+    byIndex.set(idx, Math.round(value));
+  });
+  return spans.map((span, idx) => {
+    const midiVelocity = byIndex.get(idx);
+    return midiVelocity === undefined ? { ...span } : { ...span, velocity: midiToVelocity(midiVelocity) };
+  });
+}
