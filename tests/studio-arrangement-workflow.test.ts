@@ -31,7 +31,7 @@ describe("ripple insert time (pure)", () => {
     const before = { ...regionOf("t1", phrase, "a"), startTick: bar };
     const early = { ...regionOf("t1", hit, "b"), startTick: 0, length: 480 };
     const out = applyInsertTime([early, before], bar, bar);
-    expect(out).toHaveLength(2);
+    expect(out.length).toBe(2);
     expect(out[0]).toEqual(early);
     expect(out[1].id).toBe("a");
     expect(out[1].startTick).toBe(bar * 2);
@@ -41,7 +41,7 @@ describe("ripple insert time (pure)", () => {
   test("splits a spanning region with offset continuity and a fresh id", () => {
     const region = regionOf("t1", phrase, "a");
     const out = applyInsertTime([region], 960, 480);
-    expect(out).toHaveLength(2);
+    expect(out.length).toBe(2);
     expect(out[0].id).toBe("a");
     expect(out[0].length).toBe(960);
     expect(out[0].offset).toBe(0);
@@ -60,7 +60,7 @@ describe("ripple insert time (pure)", () => {
   test("splits a looped region and keeps its loop window continuous", () => {
     const region = { ...regionOf("t1", hit, "a"), length: bar * 4, loop: true };
     const out = applyInsertTime([region], bar * 2, 480);
-    expect(out).toHaveLength(2);
+    expect(out.length).toBe(2);
     expect(out[1].offset).toBe(region.offset + bar * 2);
     expect(out[1].loop).toBe(true);
     expect(out[1].length).toBe(bar * 2);
@@ -82,7 +82,7 @@ describe("ripple insert time (pure)", () => {
     }
     const out = applyInsertTime(regions, bar * 50 + 240, 480);
     // The region spanning the cut splits once; everything else keeps its id.
-    expect(out).toHaveLength(101);
+    expect(out.length).toBe(101);
     expect(new Set(out.map(region => region.id)).size).toBe(101);
     const shifted = out.filter(region => region.startTick > bar * 50);
     expect(shifted.every(region => region.startTick >= bar * 50 + 480)).toBe(true);
@@ -95,7 +95,7 @@ describe("ripple delete time (pure)", () => {
     const second = regionOf("t1", phrase, "b");
     second.startTick = bar;
     const out = applyDeleteTime([first, second], 0, bar);
-    expect(out).toHaveLength(1);
+    expect(out.length).toBe(1);
     expect(out[0].id).toBe("b");
     expect(out[0].startTick).toBe(0);
   });
@@ -103,7 +103,7 @@ describe("ripple delete time (pure)", () => {
   test("truncates a spanning region and rejoins its right part at the cut", () => {
     const region = regionOf("t1", phrase, "a");
     const out = applyDeleteTime([region], 480, 960);
-    expect(out).toHaveLength(2);
+    expect(out.length).toBe(2);
     expect(out[0].id).toBe("a");
     expect(out[0].length).toBe(480);
     expect(out[1].startTick).toBe(480);
@@ -117,7 +117,7 @@ describe("ripple delete time (pure)", () => {
   test("keeps the original id when only the right part survives", () => {
     const region = regionOf("t1", phrase, "a");
     const out = applyDeleteTime([region], 0, 960);
-    expect(out).toHaveLength(1);
+    expect(out.length).toBe(1);
     expect(out[0].id).toBe("a");
     expect(out[0].startTick).toBe(0);
     expect(out[0].offset).toBe(960);
@@ -150,11 +150,11 @@ describe("arrangement ripple through the editor", () => {
     const beforeA = a.events, beforeB = b.events;
     editor.insertTime(960, 480);
     const regionsA = editor.regions(a.id);
-    expect(regionsA).toHaveLength(2);
+    expect(regionsA.length).toBe(2);
     expect(regionsA[0].length).toBe(960);
     expect(regionsA[1].startTick).toBe(1440);
     expect(regionsA[1].offset).toBe(960);
-    expect(editor.regions(b.id)).toHaveLength(1);
+    expect(editor.regions(b.id).length).toBe(1);
     expect(editor.regions(b.id)[0].startTick).toBe(bar * 2 + 480);
     expect(b.events.filter(event => event.type === "noteOn").map(event => event.tick)).toEqual([bar * 2 + 480]);
     expect(editor.selection()).toContain(regionsA[0].id);
@@ -171,10 +171,10 @@ describe("arrangement ripple through the editor", () => {
     const { engine, a, b, editor } = setup();
     editor.deleteTime(480, 960);
     const regionsA = editor.regions(a.id);
-    expect(regionsA).toHaveLength(2);
+    expect(regionsA.length).toBe(2);
     expect(regionsA[1].offset).toBe(960);
     expect(regionsA[1].startTick).toBe(480);
-    expect(editor.regions(b.id)).toHaveLength(1);
+    expect(editor.regions(b.id).length).toBe(1);
     expect(editor.regions(b.id)[0].startTick).toBe(bar * 2 - 480);
     expect(flattenRegions(editor.regions(a.id)).some(event => event.type === "noteOn" && event.midi === 66 && event.tick === 600)).toBe(true);
     editor.undo();
@@ -188,10 +188,10 @@ describe("arrangement ripple through the editor", () => {
     expect(editor.selectionTimeSpan()).toEqual({ start: 0, end: bar });
     editor.selectAll(a.id);
     editor.deleteTime(0, bar);
-    expect(editor.regions(a.id)).toHaveLength(0);
-    expect(editor.selection()).toHaveLength(0);
+    expect(editor.regions(a.id).length).toBe(0);
+    expect(editor.selection().length).toBe(0);
     editor.undo();
-    expect(editor.regions(a.id)).toHaveLength(1);
+    expect(editor.regions(a.id).length).toBe(1);
     engine.dispose();
   });
 
