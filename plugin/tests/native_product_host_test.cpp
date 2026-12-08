@@ -518,14 +518,17 @@ void nativeStudioAutomationOffline() {
   };
   const auto baselineJson=juce::JSON::toString(baseline,true);
   const auto automatedJson=juce::JSON::toString(automated,true);
-  sy1::product::StudioOfflineJob baselineJob(baselineJson,false,48000);
-  sy1::product::StudioOfflineJob automatedJob(automatedJson,false,48000);
-  sy1::product::StudioOfflineJob stemsJob(automatedJson,true,48000);
-  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-  while((!baselineJob.done()||!automatedJob.done()||!stemsJob.done())&&std::chrono::steady_clock::now()<deadline)
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  assert(baselineJob.done()&&automatedJob.done()&&stemsJob.done());
-  const auto baselineResult=baselineJob.result(),automatedResult=automatedJob.result(),stemsResult=stemsJob.result();
+  const auto runOffline=[](const juce::String& json,bool stems){
+    sy1::product::StudioOfflineJob job(json,stems,48000);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    while(!job.done()&&std::chrono::steady_clock::now()<deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    assert(job.done());
+    return job.result();
+  };
+  const auto baselineResult=runOffline(baselineJson,false);
+  const auto automatedResult=runOffline(automatedJson,false);
+  const auto stemsResult=runOffline(automatedJson,true);
   assert(bool(baselineResult.getProperty("ok",false))&&bool(automatedResult.getProperty("ok",false))&&bool(stemsResult.getProperty("ok",false)));
   assert(int(stemsResult.getProperty("count",0))==1);
   const juce::File baselineDir(baselineResult.getProperty("path",{}).toString());
