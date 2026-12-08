@@ -18,15 +18,11 @@ describe("automation renderer scheduling — planning", () => {
   test("the window opens with the held value and ramps exactly between lane points", () => {
     const ops = planAutomationWindow(linear, volume,
       { startTick: 480, endTick: 1440, startAudio: 1, secPerTick: 1 / 480 });
-    // Points inside the window: 960 only; 0 is the opening hold, 1920 is outside.
-    expect(ops.map(op => op.kind)).toEqual(["set", "ramp", "set"]);
-    const [anchor, ramp, hold] = ops;
-    expect(anchor.kind).toBe("set");
-    if (anchor.kind !== "set") return;
-    // The opening anchor carries the mid-segment value at tick 480, so the
-    // ramp into 960 continues the lane's interpolation exactly.
-    expect(anchor.time).toBe(1);
-    expect(anchor.value).toBeCloseTo(0.2 + (0.8 - 0.2) * (479.999999 / 960), 9);
+    // Points inside the window: 960 only. The ramp starts implicitly from the
+    // opening anchor (the mid-segment value at tick 480); a trailing hold
+    // keeps the last value until the window end.
+    expect(ops.map(op => op.kind)).toEqual(["ramp", "set"]);
+    const [ramp, hold] = ops;
     expect(ramp.kind).toBe("ramp");
     if (ramp.kind !== "ramp") return;
     expect(ramp.time).toBeCloseTo(1 + (960 - 480) / 480, 10);
@@ -37,20 +33,20 @@ describe("automation renderer scheduling — planning", () => {
     expect(hold.value).toBe(0.8);
   });
 
-  test("in-window linear pairs anchor at the previous point's own time", () => {
+  test("in-window linear pairs ramp between their own exact times", () => {
     const ops = planAutomationWindow(linear, volume,
       { startTick: 0, endTick: 2400, startAudio: 2, secPerTick: 1 / 480 });
-    // 960 follows 0 inside the window: set(0.2 @ tick 0) then ramp to 0.8;
-    // 1920 follows 960: set(0.8 @ tick 960) then ramp to 0.4; trailing hold.
-    expect(ops.map(op => op.kind)).toEqual(["set", "ramp", "set", "ramp", "set"]);
-    if (ops[0].kind !== "set" || ops[1].kind !== "ramp" || ops[2].kind !== "set" || ops[3].kind !== "ramp") return;
-    expect(ops[0]).toEqual({ kind: "set", time: 2, value: 0.2 });
-    expect(ops[1].time).toBeCloseTo(2 + 960 / 480, 10);
-    expect(ops[1].value).toBe(0.8);
-    expect(ops[2].time).toBeCloseTo(2 + 960 / 480, 10);
-    expect(ops[2].value).toBe(0.8);
-    expect(ops[3].time).toBeCloseTo(2 + 1920 / 480, 10);
-    expect(ops[3].value).toBe(0.4);
+    // 960 follows 0 inside the window: ramp 0.2 -> 0.8 (implicit start is the
+    // opening anchor at tick 0); 1920 follows 960: ramp 0.8 -> 0.4 (implicit
+    // start is the previous ramp target); trailing hold at the window end.
+    expect(ops.map(op => op.kind)).toEqual(["ramp", "ramp", "set"]);
+    if (ops[0].kind !== "ramp" || ops[1].kind !== "ramp" || ops[2].kind !== "set") return;
+    expect(ops[0].time).toBeCloseTo(2 + 960 / 480, 10);
+    expect(ops[0].value).toBe(0.8);
+    expect(ops[1].time).toBeCloseTo(2 + 1920 / 480, 10);
+    expect(ops[1].value).toBe(0.4);
+    expect(ops[2].time).toBeCloseTo(2 + 2400 / 480, 10);
+    expect(ops[2].value).toBe(0.4);
   });
 
   test("stepped segments hold their value and jump at the next point", () => {
@@ -61,17 +57,16 @@ describe("automation renderer scheduling — planning", () => {
     ];
     const ops = planAutomationWindow(points, volume,
       { startTick: 240, endTick: 1920, startAudio: 0, secPerTick: 1 / 480 });
-    // The opening anchor (previous point 0 is linear), a ramp 0.3 -> 0.9 into
-    // tick 480, then the stepped 480 holds until 1440, which applies as a set
-    // (jump, no ramp), then holds to the window end.
-    expect(ops.map(op => op.kind)).toEqual(["set", "ramp", "set", "set"]);
-    if (ops[1].kind !== "ramp" || ops[2].kind !== "set" || ops[3].kind !== "set") return;
-    expect(ops[1].value).toBe(0.9);
-    expect(ops[1].time).toBeCloseTo((480 - 240) / 480, 10);
+    // 0->480 ramps (tick 0 is linear; implicit start is the opening anchor);
+    // the stepped 480 holds until 1440, which applies as a set (jump); hold.
+    expect(ops.map(op => op.kind)).toEqual(["ramp", "set", "set"]);
+    if (ops[0].kind !== "ramp" || ops[1].kind !== "set" || ops[2].kind !== "set") return;
+    expect(ops[0].value).toBe(0.9);
+    expect(ops[0].time).toBeCloseTo((480 - 240) / 480, 10);
+    expect(ops[1].value).toBe(0.1);
+    expect(ops[1].time).toBeCloseTo((1440 - 240) / 480, 10);
     expect(ops[2].value).toBe(0.1);
-    expect(ops[2].time).toBeCloseTo((1440 - 240) / 480, 10);
-    expect(ops[3].value).toBe(0.1);
-    expect(ops[3].time).toBeCloseTo((1920 - 240) / 480, 10);
+    expect(ops[2].time).toBeCloseTo((1920 - 240) / 480, 10);
   });
 
   test("a stepped point inside the window jumps without a ramp", () => {
@@ -83,14 +78,14 @@ describe("automation renderer scheduling — planning", () => {
     const ops = planAutomationWindow(points, volume,
       { startTick: 0, endTick: 1440, startAudio: 0, secPerTick: 1 / 480 });
     const kinds = ops.map(op => op.kind);
-    // Opening anchor at tick 0; 0->480 ramps (tick 0 is linear); 480 is
-    // stepped so 960 applies as a set (jump, no ramp); trailing hold.
-    expect(kinds).toEqual(["set", "ramp", "set", "set"]);
-    if (ops[1].kind !== "ramp" || ops[2].kind !== "set") return;
-    expect(ops[1].time).toBeCloseTo(480 / 480, 10);
-    expect(ops[1].value).toBe(0.7);
-    expect(ops[2].time).toBeCloseTo(960 / 480, 10);
-    expect(ops[2].value).toBe(0.9);
+    // 0->480 ramps (tick 0 linear); 480 is stepped so 960 applies as a set
+    // (jump, no ramp); trailing hold.
+    expect(kinds).toEqual(["ramp", "set", "set"]);
+    if (ops[0].kind !== "ramp" || ops[1].kind !== "set") return;
+    expect(ops[0].time).toBeCloseTo(480 / 480, 10);
+    expect(ops[0].value).toBe(0.7);
+    expect(ops[1].time).toBeCloseTo(960 / 480, 10);
+    expect(ops[1].value).toBe(0.9);
   });
 
   test("empty lanes plan nothing and invalid windows are rejected", () => {
