@@ -1,0 +1,4 @@
+# RC1 MIDI timing follow-up
+Base: c002cbe597c942d0a42f58775ce14282d6a0a747. Historical source: PR #7, 227ded5d675d076fb37fb36f242ebf3b0961c916. This is a separate follow-up to avoid invalidating RC1's active CI.
+Port the bounded Web MIDI dispatch-age correction only to the legacy direct recording path. Validate source timestamps (including zero), preserve immediate monitoring, reject stale/future/invalid corrections, prevent backdating across count-in, tempo, loop or prior input ordering boundaries. Shared WASM and native capture remain renderer-owned; raw callback times cannot override their receipts. This is not hardware latency compensation. Preserve current UI, patches, plugin IDs, recording and automation.
+Run the full software regression, control contract, build and existing DAW diagnostic tests; added historical fixtures require fresh qualification on this head. No merge, publication or physical device claim.
