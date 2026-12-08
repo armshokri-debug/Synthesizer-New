@@ -105,6 +105,33 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
   if (project?.format!=='sy1-native-studio-playback'||project.version!==1||!Array.isArray(project.tracks)||!integer(project.tracks.length,1,100)||!integer(project.focusedTrackIndex,0,project.tracks.length-1)||!num(project.masterTrimDb,-24,0)) throw Error('Invalid prepared Studio project');
   const ids = project.tracks.map(t=>t.trackId);
   if (ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==ids.length) throw Error('Invalid track identity');
+  // Validate the whole automation payload before committing any tracks.
+  // A legacy binary must reject the new lanes rather than render static PCM.
+  let automationPoints=0;
+  const automationLimit=project.editableProject?.bars===undefined?512*4*480:project.editableProject.bars*4*480;
+  if(!integer(automationLimit,1,512*4*480))throw Error('Invalid automation project length');
+  for(const track of project.tracks){
+    const lanes=track.automation;
+    if(lanes===undefined)continue;
+    if(!lanes||typeof lanes!=='object'||Array.isArray(lanes)||!Object.keys(lanes).length)
+      throw Error('Invalid prepared automation');
+    if(typeof e.sy1_web_automation_point!=='function')throw Error('Studio WASM automation ABI unavailable');
+    for(const [param,points] of Object.entries(lanes)){
+      if((param!=='volume'&&param!=='pan')||!Array.isArray(points)||!points.length||points.length>4096||
+         (automationPoints+=points.length)>65536)throw Error('Invalid or unsupported prepared automation lane');
+      let previous=-1;
+      for(const point of points){
+        if(!point||!integer(point.tick,0,automationLimit)||point.tick<=previous||
+           !num(point.value,param==='pan'?-1:0,1)||
+           (point.curve!=='linear'&&point.curve!=='stepped'))throw Error('Invalid prepared automation point');
+        previous=point.tick;
+      }
+    }
+  }
+  const installAutomation=(index,track)=>{
+    for(const [param,points] of Object.entries(track.automation??{}))
+      for(const point of points)check(e.sy1_web_automation_point(index,+(param==='pan'),point.tick,point.value,+(point.curve==='stepped')),'automation point');
+  };
   // Preflight the fixed memory budget before allocating a single track.
   let liveCount=0, cachedBytes=0, cacheTempo=null;
   const pageChannels = new Array(ids.length);
@@ -132,17 +159,19 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
       if(f.paged){
         if(f.backing!==undefined){
           check(e.sy1_web_paged_alias(f.backing,t.volume,t.pan,+t.mute,+t.solo),'shared freeze track');
+          installAutomation(index,t);
           continue;
         }
         check(e.sy1_web_paged_begin(f.frames,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'paged allocation');
         check(e.sy1_web_frozen_commit(),'paged track commit');
         pageChannels[index]=getPageChannels(e,memory,index);
+        installAutomation(index,t);
         continue;
       }
       check(e.sy1_web_frozen_begin(f.left.length,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'freeze allocation');
       new Float32Array(memory,e.sy1_web_frozen_left(),f.left.length).set(f.left);
       new Float32Array(memory,e.sy1_web_frozen_right(),f.right.length).set(f.right);
-      check(e.sy1_web_frozen_commit(),'freeze PCM');continue;
+      check(e.sy1_web_frozen_commit(),'freeze PCM');installAutomation(index,t);continue;
     }
     const p=t.nativePatch;
     if (!mixValid(t)||!integer(t.midiChannel,0,16)||!p?.patch||Array.isArray(p.patch)||typeof p.patch!=='object'||!Array.isArray(t.events)||t.events.length>100000||!Array.isArray(p.tuning)||p.tuning.length!==128) throw Error('Invalid track payload');
@@ -162,6 +191,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
     for(const event of t.events) check(e.sy1_web_event(...encodeStudioEvent(event)),'timeline event');
     mark?.('beforeLiveCommit:'+index);
     check(e.sy1_web_commit_track(),'commit track');
+    installAutomation(index,t);
     mark?.('liveTrack:'+index);
   }
   mark?.('tracksComplete');

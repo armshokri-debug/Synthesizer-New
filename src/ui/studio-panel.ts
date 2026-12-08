@@ -193,8 +193,38 @@ let statusTone: StatusTone = "info";
 let openDrawerVisible = false;
 let savedProjectsCache: StudioSavedProjectMeta[] = [];
 let autosaveMetaCache: { id: string; name: string; updatedAt: number; trackCount: number; bpm: number; bars: number } | null = null;
+let corruptAutosave = false;
+let inFlightAutosave: Promise<void> | null = null;
+let manualSave: { current: () => boolean; operation: Promise<boolean> } | null = null;
+let drawerRequest = 0;
+let refreshCleanBaseline = () => {};
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAutosave = false;
+let projectTransition:string|null=null;
+let transitionPreviousAutosave:{id:string;pending:boolean}|null=null;
+let preserveFailedRecovery=false;
+// Serialize storage read, project replacement, and post-load persistence.
+// Cancel stale scheduled autosaves before starting a replacement.
+function beginProjectTransition(label:string):boolean{
+  if(projectTransition||studioEngine.isProjectMutationPending())return false;
+  projectTransition=label;
+  studioEngine.projectSession.invalidate();
+  transitionPreviousAutosave={id:studioEngine.getProjectId(),pending:autosaveTimer!==null||inFlightAutosave!==null};
+  suppressNextAutosave=true;suppressDirtyTracking=true;
+  if(autosaveTimer!==null){clearTimeout(autosaveTimer);autosaveTimer=null;}
+  setStatus(label,"info");
+  renderStudioPanel();
+  return true;
+}
+function endProjectTransition(){
+  const previous=transitionPreviousAutosave;transitionPreviousAutosave=null;
+  projectTransition=null;suppressNextAutosave=false;suppressDirtyTracking=false;
+  if(previous?.pending&&previous.id===studioEngine.getProjectId()&&projectDirty)scheduleAutosave();
+  renderStudioPanel();
+  // Refresh the standalone transport strip even when Studio is closed.
+  document.dispatchEvent(new Event("sy1-view-change"));
+}
+export function isStudioProjectTransitionPending():boolean{return projectTransition!==null||studioEngine.isProjectMutationPending();}
 let onCloseStudio: (() => void) | null = null;
 
 let cachedPlayheadEls: HTMLElement[] = [];
@@ -316,35 +346,73 @@ function markProjectDirty(): void {
 }
 
 function markProjectSaved(): void {
+  refreshCleanBaseline();
   projectDirty = false;
   saveState = "saved";
 }
 
-export async function saveStudioProjectNow(): Promise<boolean> {
+function finishSupersededSave(generation: number): false {
+  if (generation === studioEngine.projectSession.getGeneration()) {
+    saveState = projectDirty ? "unsaved" : "saved";
+    renderStudioPanel();
+  }
+  return false;
+}
+
+export function saveStudioProjectNow(): Promise<boolean> {
+  if(isStudioProjectTransitionPending())return Promise.resolve(false);
+  if(manualSave) return manualSave.current() ? manualSave.operation : Promise.resolve(false);
+  const current = studioEngine.projectSession.capture();
+  const entry = { current, operation: Promise.resolve(false) };
+  manualSave = entry;
+  entry.operation = performStudioSave().then(ok => ok && current()).finally(() => {
+    if(manualSave === entry) {
+      manualSave = null;
+      if(projectDirty) scheduleAutosave();
+    }
+  });
+  return entry.operation;
+}
+
+async function performStudioSave(): Promise<boolean> {
+  if(isStudioProjectTransitionPending())return false;
   if(studioEngine.isNativeSession()){
     try{studioEngine.saveNativeProject();setStatus("Studio state submitted to host; save your DAW project. Native save acknowledgement pending.","info");renderStudioPanel();return false;}
     catch(error){setStatus(String(error),"error");renderStudioPanel();return false;}
   }
   saveState = "saving";
   renderStudioPanel();
+  const generation = studioEngine.projectSession.getGeneration();
+  const isCurrent = studioEngine.projectSession.capture();
   const proj = studioEngine.exportProject();
-  const res = await studioStorage.saveProject(proj);
+  const res = await studioStorage.saveProject(proj, isCurrent);
+  if (!isCurrent()) return finishSupersededSave(generation);
   if (res.ok === false) {
     saveState = "error";
     setStatus(res.message, "error");
     renderStudioPanel();
     return false;
   }
-  const autoRes = await studioStorage.saveAutosave(proj);
-  if (autoRes.ok === false) {
-    saveState = "error";
-    setStatus(autoRes.message, "error");
+  if (preserveFailedRecovery) {
+    markProjectSaved();
+    setStatus(`Saved "${proj.name}" locally · Recovery data remains protected.`, "info");
     renderStudioPanel();
-    return false;
+    return true;
+  }
+  const autoRes = await studioStorage.saveAutosave(proj, isCurrent);
+  if (!isCurrent()) return finishSupersededSave(generation);
+  if (!autoRes.ok) {
+    if (autoRes.kind === "conflict" || autoRes.kind === "corrupt") preserveFailedRecovery = true;
+    if (autoRes.kind === "corrupt") corruptAutosave = true;
+    markProjectSaved();
+    setStatus(`Saved "${proj.name}" locally · ${autoRes.message}`, "info");
+    renderStudioPanel();
+    return true;
   }
   markProjectSaved();
   setStatus(`Saved "${proj.name}" locally`, "ok");
   if (openDrawerVisible) await refreshOpenDrawerData();
+  if (!isCurrent()) return false;
   renderStudioPanel();
   return true;
 }
@@ -362,6 +430,7 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     renderStudioPanel();
     return { ok: false, error: parsed.error };
   }
+  if(!beginProjectTransition("Importing project…"))return {ok:false,error:"Another project is loading."};
   try {
     // Prevent an imported .sy1studio file from colliding with & overwriting an existing saved project ID
     const candidate = { ...parsed.project };
@@ -378,7 +447,9 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     dockCollapsed = true;
     dockPinnedOpen = false;
     dockExpanded = false;
-    await studioStorage.saveAutosave(studioEngine.exportProject());
+    const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
+    if(saved.ok===false){projectDirty=true;saveState="error";throw Error(saved.message);}
+    preserveFailedRecovery=false;
     markProjectSaved();
     openDrawerVisible = false;
     exportMenuOpen = false;
@@ -391,22 +462,25 @@ export async function importStudioProjectJson(text: string): Promise<{ ok: boole
     renderStudioPanel();
     return { ok: false, error: msg };
   } finally {
-    suppressNextAutosave = false;
-    suppressDirtyTracking = false;
+    endProjectTransition();
   }
 }
 
 async function refreshOpenDrawerData(): Promise<void> {
+  const request = ++drawerRequest;
+  const generation = studioEngine.projectSession.getGeneration();
   const [listRes, autoRes] = await Promise.all([
     studioStorage.listProjects(),
     studioStorage.loadAutosave()
   ]);
+  if (request !== drawerRequest || generation !== studioEngine.projectSession.getGeneration()) return;
   if (listRes.ok === true) {
     savedProjectsCache = listRes.data;
   } else {
     savedProjectsCache = [];
     setStatus(listRes.message, "error");
   }
+  corruptAutosave = !autoRes.ok && autoRes.kind === "corrupt";
   if (autoRes.ok && autoRes.data) {
     const p = autoRes.data.project;
     autosaveMetaCache = {
@@ -423,32 +497,31 @@ async function refreshOpenDrawerData(): Promise<void> {
   }
 }
 
-export async function hydrateStudioFromStorage(): Promise<boolean> {
-  if (!studioStorage.isAvailable()) return false;
-  const res = await studioStorage.loadAutosave();
-  if (res.ok === false) {
-    setStatus(res.message, "error");
-    return false;
-  }
-  if (!res.data) return false;
-  try {
-    suppressNextAutosave = true;
-    suppressDirtyTracking = true;
-    await studioEngine.loadProject(res.data.project);
-    markProjectSaved();
-    setStatus(`Restored "${res.data.project.name}"`, "ok");
-    return true;
-  } catch (err) {
-    setStatus("Autosave recovery skipped: invalid data", "error");
-    return false;
-  } finally {
-    suppressNextAutosave = false;
-    suppressDirtyTracking = false;
-  }
+let hydrationOperation:Promise<boolean>|null=null;
+export function hydrateStudioFromStorage():Promise<boolean>{
+  if(hydrationOperation)return hydrationOperation;
+  hydrationOperation=(async()=>{
+    if(!studioStorage.isAvailable()){preserveFailedRecovery=true;return false;}
+    if(!beginProjectTransition("Restoring saved project…"))return false;
+    try{
+      const res=await studioStorage.loadAutosave();
+      if(res.ok===false){preserveFailedRecovery=true;corruptAutosave=res.kind==="corrupt";setStatus(res.message+" · Original recovery data protected.","error");return false;}
+      if(!res.data){setStatus("New project","info");return false;}
+      await studioEngine.loadProject(res.data.project);
+      markProjectSaved();
+      setStatus(`Restored "${res.data.project.name}"`,"ok");
+      return true;
+    }catch(error){
+      preserveFailedRecovery=true;
+      setStatus("Autosave recovery failed · Original recovery data protected. "+(error instanceof Error?error.message:String(error)),"error");
+      return false;
+    }finally{endProjectTransition();}
+  })();
+  return hydrationOperation;
 }
 
 export function scheduleAutosave(): void {
-  if (studioEngine.isNativeSession()||suppressNextAutosave || !studioStorage.isAvailable()) return;
+  if (studioEngine.isNativeSession()||suppressNextAutosave||isStudioProjectTransitionPending()||preserveFailedRecovery||!studioStorage.isAvailable()) return;
   if (autosaveTimer !== null) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     autosaveTimer = null;
@@ -456,16 +529,26 @@ export function scheduleAutosave(): void {
   }, 800);
 }
 
-async function flushAutosave(): Promise<void> {
-  if (!studioStorage.isAvailable()) return;
-  const res = await studioStorage.saveAutosave(studioEngine.exportProject());
-  if (res.ok === false) {
-    if (res.kind === "quota") {
-      saveState = "error";
-      setStatus(res.message, "error");
-      renderStudioPanel();
-    }
-  }
+function flushAutosave(): Promise<void> | undefined {
+  if (inFlightAutosave) return inFlightAutosave;
+  if (manualSave) return;
+  if (!projectDirty || suppressNextAutosave || isStudioProjectTransitionPending() ||
+      preserveFailedRecovery || !studioStorage.isAvailable() ||
+      studioEngine.getTransportSnapshot().recording) return;
+  const generation = studioEngine.projectSession.getGeneration();
+  const isCurrent = studioEngine.projectSession.capture();
+  inFlightAutosave = studioStorage.saveAutosave(studioEngine.exportProject(), isCurrent).then(res => {
+    if (!isCurrent() || res.ok || res.kind === "stale") return;
+    if (res.kind === "conflict" || res.kind === "corrupt") preserveFailedRecovery = true;
+    if (res.kind === "corrupt") corruptAutosave = true;
+    saveState = "error";
+    setStatus(res.message, "error");
+    renderStudioPanel();
+  }).finally(() => {
+    inFlightAutosave = null;
+    if (generation === studioEngine.projectSession.getGeneration() && !isCurrent()) scheduleAutosave();
+  });
+  return inFlightAutosave;
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -667,6 +750,13 @@ export function renderStudioHtml(): string {
   const mowjWeb = typeof document !== "undefined" && !!document.documentElement?.classList && !document.documentElement.classList.contains("is-plugin");
   const tr = studioEngine.getTransportSnapshot();
   const transportPending=studioEngine.getTransportPending();
+  const projectPreparation=studioEngine.getProjectPreparationState();
+  const loadingProject=isStudioProjectTransitionPending();
+  // Only a project replacement is an exclusive barrier. Once the correct
+  // project is present, accept a single Play/Record intent immediately;
+  // the existing transport owns the in-flight qualified renderer promise.
+  const preparationBlocked=loadingProject;
+  const preparationLabel=loadingProject?(projectTransition??"Loading project…"):projectPreparation==="preparing"&&!tr.playing&&!tr.recording&&!transportPending?"Preparing audio engine…":projectPreparation==="activation"?"Audio will activate on Play or Record":projectPreparation==="retry"&&!tr.playing&&!transportPending?"Audio preparation deferred · Play or Record to retry":"";
   const tracks = studioEngine.getTracks();
   const focused = studioEngine.getFocusedTrack();
   const focusedMachine = getStudioMachineDef(focused.machineId);
@@ -849,8 +939,8 @@ export function renderStudioHtml(): string {
           <div class="st-seg st-transport-seg">
             <button type="button" class="st-btn st-tool" id="st-rewind-btn" data-st-action="rewind"${tr.recording ? " disabled" : ""} title="Go to beginning" aria-label="Go to beginning">${stIcon("rewind")}</button>
             <button type="button" class="st-btn st-tool" id="st-stop-btn" data-st-action="stop" aria-busy="${transportPending==="stop"}" title="Stop" aria-label="Stop">${stIcon("stop")}</button>
-            <button type="button" class="st-btn st-tool is-play${tr.playing ? " is-active" : ""}" id="st-play-btn" data-st-action="play" aria-busy="${transportPending==="play"}" aria-pressed="${tr.playing}" title="Play / Pause" aria-label="${tr.playing ? "Pause" : "Play"}">${stIcon(tr.playing ? "pause" : "play")}</button>
-            <button type="button" class="st-btn st-tool is-rec${tr.recording && transportPending!=="record" ? " is-active" : ""}" id="st-rec-btn" data-st-action="record" aria-busy="${transportPending==="record"}" aria-pressed="${tr.recording && transportPending!=="record"}" title="Record" aria-label="Record">${stIcon("record")}</button>
+            <button type="button" class="st-btn st-tool is-play${tr.playing ? " is-active" : ""}" id="st-play-btn" data-st-action="play"${preparationBlocked?" disabled":""} aria-busy="${transportPending==="play"}" aria-pressed="${tr.playing}" title="Play / Pause" aria-label="${tr.playing ? "Pause" : "Play"}">${stIcon(tr.playing ? "pause" : "play")}</button>
+            <button type="button" class="st-btn st-tool is-rec${tr.recording && transportPending!=="record" ? " is-active" : ""}" id="st-rec-btn" data-st-action="record"${preparationBlocked?" disabled":""} aria-busy="${transportPending==="record"}" aria-pressed="${tr.recording && transportPending!=="record"}" title="Record" aria-label="Record">${stIcon("record")}</button>
           </div>
           <div class="st-lcd" aria-label="Position and tempo">
             <div class="st-clock${countInBeat ? " is-countin" : ""}" id="st-clock" aria-label="Transport position">${clockLabel}</div>
@@ -936,9 +1026,10 @@ export function renderStudioHtml(): string {
       </header>
 
       ${
-        tr.liveRecWarning || statusMessage || transportPending
+        tr.liveRecWarning || statusMessage || transportPending || preparationLabel
           ? `<div class="st-status-strip">
-              ${transportPending ? `<span class="st-export-status" role="status">${transportPending==="record"?"Preparing recording…":transportPending==="play"?"Preparing playback…":"Finishing transport…"}</span>` : ""}
+              ${preparationLabel?`<span class="st-export-status" id="st-project-preparation" role="status">${escapeHtml(preparationLabel)}</span>`:""}
+              ${transportPending ? `<span class="st-export-status" id="st-transport-preparation" role="status">${transportPending==="record"?"Preparing recording…":transportPending==="play"?"Preparing playback…":"Finishing transport…"}</span>` : ""}
               ${tr.liveRecWarning ? `<span class="st-export-status is-error" id="st-rec-warn">${escapeHtml(tr.liveRecWarning)}</span>` : ""}
               ${statusMessage ? `<span class="st-export-status${statusTone === "error" ? " is-error" : statusTone === "ok" ? " is-ok" : ""}" id="st-status">${escapeHtml(statusMessage)}</span>` : ""}
             </div>`
@@ -963,6 +1054,13 @@ export function renderStudioHtml(): string {
                 ${tr.recording ? `<span class="st-drawer-rec-guard">Stop recording to switch or create projects</span>` : ""}
               </div>
               <div class="st-drawer-list">
+                ${corruptAutosave ? `<div class="st-drawer-item is-recovery">
+                  <span>Corrupted autosave · Original data protected</span>
+                  <div class="st-drawer-actions">
+                    <button type="button" class="st-btn st-tiny-btn" data-st-action="export-corrupted-autosave">Export recovery data</button>
+                    <button type="button" class="st-btn st-tiny-btn" data-st-action="discard-corrupted-autosave">Discard corrupted autosave</button>
+                  </div>
+                </div>` : ""}
                 ${
                   autosaveMetaCache
                     ? `<div class="st-drawer-item is-recovery">
@@ -1210,9 +1308,58 @@ let studioRenderRevision = 0;
 // must not replace the target between finger-down and finger-up on Safari.
 let studioButtonPress:{id:number;x:number;y:number}|null=null;
 let deferredButtonRender=false;
+// A renderer/status transition does not modify the arrangement. Updating
+// these small nodes in place avoids replacing thousands of note DOM nodes
+// while the transport is waiting for its exact graph and PCM receipt.
+function updateTransportStatusDOM(container:HTMLElement):boolean{
+  const header=container.querySelector<HTMLElement>(".st-topbar");
+  const play=container.querySelector<HTMLButtonElement>("#st-play-btn");
+  const record=container.querySelector<HTMLButtonElement>("#st-rec-btn");
+  if(!header||!play||!record||container.hidden||container.inert!==isStudioProjectTransitionPending())return false;
+  const tr=studioEngine.getTransportSnapshot(),pending=studioEngine.getTransportPending();
+  const state=studioEngine.getProjectPreparationState(),loading=isStudioProjectTransitionPending();
+  const preparation=loading?(projectTransition??"Loading project…"):!tr.playing&&!tr.recording&&!pending?
+    state==="preparing"?"Preparing audio engine…":state==="activation"?"Audio will activate on Play or Record":state==="retry"?"Audio preparation deferred · Play or Record to retry":"":"";
+  const progress=pending==="record"?"Preparing recording…":pending==="play"?"Preparing playback…":pending==="stop"?"Finishing transport…":"";
+  play.disabled=loading;record.disabled=loading;
+  play.setAttribute("aria-busy",String(pending==="play"));
+  record.setAttribute("aria-busy",String(pending==="record"));
+  container.querySelector("#st-stop-btn")?.setAttribute("aria-busy",String(pending==="stop"));
+  if(play.getAttribute("aria-pressed")!==String(tr.playing)){
+    play.setAttribute("aria-pressed",String(tr.playing));play.setAttribute("aria-label",tr.playing?"Pause":"Play");
+    play.classList.toggle("is-active",tr.playing);play.innerHTML=stIcon(tr.playing?"pause":"play");
+  }
+  const recording=tr.recording&&pending!=="record";
+  record.setAttribute("aria-pressed",String(recording));record.classList.toggle("is-active",recording);
+  let strip=container.querySelector<HTMLElement>(".st-status-strip");
+  if(!strip&&(preparation||progress||tr.liveRecWarning||statusMessage)){
+    strip=document.createElement("div");strip.className="st-status-strip";header.after(strip);
+  }
+  if(strip){
+    const sync=(id:string,message:string,role:boolean,css="st-export-status")=>{
+      let el=strip!.querySelector<HTMLElement>("#"+id);
+      if(!message){el?.remove();return;}
+      if(!el){el=document.createElement("span");el.id=id;strip!.append(el);}
+      el.className=css;if(role)el.setAttribute("role","status");
+      if(el.textContent!==message)el.textContent=message;
+    };
+    sync("st-project-preparation",preparation,true);
+    sync("st-transport-preparation",progress,true);
+    sync("st-rec-warn",tr.liveRecWarning,false,"st-export-status is-error");
+    sync("st-status",statusMessage,false,"st-export-status"+(statusTone==="error"?" is-error":statusTone==="ok"?" is-ok":""));
+    if(!strip.childElementCount)strip.remove();
+  }
+  return true;
+}
 export function renderStudioPanel(): void {
   const container = document.getElementById("sy1-studio");
   if(!container||!studioEngine.isActive())return;
+  const transition=isStudioProjectTransitionPending();
+  // Region editors and their delegated gestures use separate listeners;
+  // inert protects the whole surface, not only its button handlers.
+  container.inert=transition;
+  const host=document.getElementById("sy1-panel");
+  if(host)host.inert=transition&&!!host.dataset.studioInstrument;
   if(studioButtonPress){deferredButtonRender=true;return;}
   if(isPianoRollNoteGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
@@ -1364,7 +1511,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     setStatus(String((event as CustomEvent).detail), "error");
     if (studioEngine.isActive()) renderStudioPanel();
   });
-  const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&target instanceof Element&&
+  const projectTarget=(target:EventTarget|null):boolean=>studioEngine.isActive()&&!isStudioProjectTransitionPending()&&target instanceof Element&&
     (instrumentFocusMode?!!target.closest("#sy1-panel[data-studio-instrument]"):container.contains(target));
   let releaseButtonTimer:ReturnType<typeof setTimeout>|null=null;
   const releaseButton=()=>{
@@ -1423,7 +1570,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   }:null);
 
   document.getElementById("kb-arp")?.addEventListener("click", () => {
-    if (!studioEngine.isActive() || !instrumentFocusMode) return;
+    if (!studioEngine.isActive() || !instrumentFocusMode || isStudioProjectTransitionPending()) return;
     const ft = studioEngine.getFocusedTrack();
     if (ft.isDrumTrack()) return;
     closeStudioOriental();
@@ -1431,7 +1578,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     renderStudioPanel();
   });
   document.getElementById("kb-oriental")?.addEventListener("click", () => {
-    if (!studioEngine.isActive() || !instrumentFocusMode) return;
+    if (!studioEngine.isActive() || !instrumentFocusMode || isStudioProjectTransitionPending()) return;
     const ft = studioEngine.getFocusedTrack();
     if (ft.isDrumTrack()) return;
     arpTrackKey = null;
@@ -1472,6 +1619,10 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     "keydown",
     (e) => {
       if (!studioEngine.isActive()) return;
+      if(isStudioProjectTransitionPending()){
+        if(e.key!=="Tab"){e.preventDefault();e.stopImmediatePropagation();}
+        return;
+      }
       if (!hasActiveModal()) {
         if ((e.code === "Space" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing && !exportMenuOpen && !openDrawerVisible && !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],.lib-pop,.mb-pop,.conn-pop,.daw-sheet,.st-region-menu,summary, .sk, [role=slider]"))) {
           e.preventDefault();e.stopImmediatePropagation();
@@ -1555,47 +1706,21 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     const tr = studioEngine.getTransportSnapshot();
     const rs = studioEngine.getRecordingSettings();
     const tracks = studioEngine.getTracks();
-    const parts: string[] = [
-      tr.projectId,
-      tr.projectName,
-      String(tr.bpm),
-      String(tr.bars),
-      String(studioEngine.getMasterTrimDb()),
-      tr.loopEnabled ? "1" : "0",
-      String(tr.loopStartBar),
-      String(tr.loopEndBar),
-      rs.metronome ? "1" : "0",
-      rs.countIn ? "1" : "0",
-      rs.mode ?? "overdub"
-    ];
-    for (let i = 0; i < tracks.length; i++) {
-      const t = tracks[i];
-      const regs = t.getRegions(tr.totalTicks);
-      let evHash = 0;
-      for (let j = 0; j < t.events.length; j++) {
-        const ev = t.events[j];
-        const code =
-          ev.type === "noteOn"
-            ? (ev.midi << 8) ^ Math.round(ev.velocity * 127)
-            : ev.type === "noteOff"
-              ? ev.midi ^ 0x1000
-              : ev.type === "cc"
-                ? (ev.cc << 8) ^ Math.round(ev.value) ^ 0x2000
-                : Math.round((ev.value + 1) * 1000) ^ 0x3000;
-        evHash = ((evHash * 31) ^ (ev.tick + code)) | 0;
-      }
-      parts.push(
-        `${t.id}:${t.name}:${t.machineId}:${t.presetId}:${t.volume.toFixed(3)}:${t.pan.toFixed(3)}:${t.mute ? 1 : 0}:${t.solo ? 1 : 0}:${t.midiChannel}:${t.events.length}:${evHash}:${regs.length}:${JSON.stringify(t.patch)}:${regs.map((r) => `${r.id}@${r.startTick}:${r.length}:${r.offset}:${r.loop ? 1 : 0}:${r.events.length}`).join(",")}`
-      );
-    }
-    return parts.join("|");
+    // Track editing APIs advance their revision for patch, MIDI and region
+    // changes. Include mixer and routing fields that the engine sets directly.
+    return JSON.stringify([
+      tr.projectId, tr.projectName, tr.bpm, tr.bars, studioEngine.getMasterTrimDb(),
+      tr.loopEnabled, tr.loopStartBar, tr.loopEndBar, rs.metronome, rs.countIn, rs.clickVolume, rs.mode,
+      tracks.map(track => [
+        track.id, track.name, track.getChangeRevision(), track.volume, track.pan,
+        track.mute, track.solo, track.armed, track.midiChannel, track.freezeMode
+      ])
+    ]);
   };
-  lastSavedContentSig = computeProjectContentSig();
+  refreshCleanBaseline = () => { lastSavedContentSig = computeProjectContentSig(); };
+  refreshCleanBaseline();
 
-  const syncCleanContentBaseline = () => {
-    lastSavedContentSig = computeProjectContentSig();
-    markProjectSaved();
-  };
+  const syncCleanContentBaseline = markProjectSaved;
 
   const updateRecordingStatsDOM = () => {
     const tracks = studioEngine.getTracks();
@@ -1645,7 +1770,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       el.textContent = panStr;
     });
     container.querySelectorAll<HTMLElement>(`[data-st-db-lbl="${trackId}"]`).forEach((el) => {
-      el.textContent = fmtDb(t.volume);
+      if (el instanceof HTMLInputElement) { if (document.activeElement !== el) el.value = fmtDb(t.volume); }
+      else el.textContent = fmtDb(t.volume);
     });
     container.querySelectorAll<HTMLInputElement>(`input[data-st-range="volume"][data-track-id="${trackId}"]`).forEach((inp) => {
       if (document.activeElement !== inp) inp.value = t.volume.toFixed(2);
@@ -1661,7 +1787,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     }
   };
 
-  studioEngine.onChange(() => {
+  studioEngine.onChange(kind => {
     const isRec = studioEngine.getTransportSnapshot().recording;
 
     if (studioEngine.isActive()) {
@@ -1669,6 +1795,19 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       else stopPlayheadLoop();
     }
 
+    // A transport-only notification does not change the stored project.
+    // Avoid scanning all MIDI events and scheduling a storage write.
+    // Recording start/end still follows the existing take lifecycle.
+    if(kind==="transport"&&isRec===wasRecordingUi){
+      if(studioEngine.isActive()){
+        if(instrumentFocusMode){
+          // The separate performance strip listens to the same event.
+          // Only a project transition requires rebuilding its instrument.
+          if(isStudioProjectTransitionPending()||document.getElementById("sy1-panel")?.inert)requestRender();
+        }else if(!updateTransportStatusDOM(container))requestRender();
+      }
+      return;
+    }
     // While live recording is already active, avoid full innerHTML rebuilds and IndexedDB churn on every incoming MIDI event
     if (isRec && wasRecordingUi) {
       markProjectDirty();
@@ -1705,8 +1844,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       if (sig !== lastSavedContentSig) {
         markProjectDirty();
       }
-    } else if (suppressDirtyTracking) {
-      lastSavedContentSig = computeProjectContentSig();
     }
 
     if (studioEngine.isActive()) {
@@ -1768,6 +1905,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   // ---- Click actions ----
   eventRoot.addEventListener("click", (e) => {
     if(!projectTarget(e.target))return;
+    if(isStudioProjectTransitionPending())return;
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
@@ -2219,9 +2357,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           break;
         }
         case "save-project": {
-          void saveStudioProjectNow().then((ok) => {
-            if (ok) syncCleanContentBaseline();
-          });
+          void saveStudioProjectNow();
           break;
         }
         case "toggle-open-drawer": {
@@ -2341,9 +2477,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           pendingProjectNameModal = null;
           if (modal.kind === "new") {
             void (async () => {
+              if(!beginProjectTransition("Creating project…"))return;
               try {
-                suppressNextAutosave = true;
-                suppressDirtyTracking = true;
                 await studioEngine.createNewProject({ name: nextName });
                 instrumentFocusMode = false;
                 preInstFocusState = null;
@@ -2351,15 +2486,16 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
                 dockCollapsed = true;
                 dockPinnedOpen = false;
                 dockExpanded = false;
-                await studioStorage.saveAutosave(studioEngine.exportProject());
+                const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
+                if(saved.ok===false){projectDirty=true;saveState="error";throw Error(saved.message);}
+                preserveFailedRecovery=false;
                 syncCleanContentBaseline();
                 openDrawerVisible = false;
                 setStatus(`Created "${nextName}"`, "ok");
               } catch (err) {
                 setStatus(err instanceof Error ? err.message : "Failed to create project.", "error");
               } finally {
-                suppressNextAutosave = false;
-                suppressDirtyTracking = false;
+                endProjectTransition();
                 await refreshOpenDrawerData();
                 renderStudioPanel();
               }
@@ -2371,8 +2507,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
                 suppressDirtyTracking = true;
                 studioEngine.duplicateCurrentProject(nextName);
                 const saved = await saveStudioProjectNow();
-                if (saved) {
-                  syncCleanContentBaseline();
+                if (saved && !projectDirty) {
                   setStatus(`Saved independent copy "${nextName}"`, "ok");
                 }
               } catch (err) {
@@ -2386,31 +2521,33 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
             })();
           } else if (modal.kind === "rename-current") {
             void (async () => {
+              const generation = studioEngine.projectSession.getGeneration();
               studioEngine.setProjectName(nextName);
               const curId = studioEngine.getProjectId();
               const existing = await studioStorage.loadProject(curId);
               if (existing.ok && existing.data) {
                 await studioStorage.renameProject(curId, nextName);
               }
-              await studioStorage.saveAutosave(studioEngine.exportProject());
-              if (!projectDirty) syncCleanContentBaseline();
+              if (generation !== studioEngine.projectSession.getGeneration() || curId !== studioEngine.getProjectId()) return;
+              void flushAutosave();
               setStatus(`Renamed to "${nextName}"`, "ok");
               await refreshOpenDrawerData();
               renderStudioPanel();
             })();
           } else if (modal.kind === "rename-saved" && modal.projectId) {
             const targetId = modal.projectId;
+            const generation = studioEngine.projectSession.getGeneration();
             void studioStorage.renameProject(targetId, nextName).then(async (res) => {
               if (res.ok === false) {
                 setStatus(res.message, "error");
               } else {
-                if (studioEngine.getProjectId() === targetId) {
+                if (generation === studioEngine.projectSession.getGeneration() && studioEngine.getProjectId() === targetId) {
                   suppressDirtyTracking = true;
                   studioEngine.setProjectName(nextName);
                   if (!projectDirty) syncCleanContentBaseline();
                   suppressDirtyTracking = false;
                 }
-                setStatus(`Renamed project to "${nextName}"`, "ok");
+                if (generation === studioEngine.projectSession.getGeneration()) setStatus(`Renamed project to "${nextName}"`, "ok");
               }
               await refreshOpenDrawerData();
               renderStudioPanel();
@@ -2434,7 +2571,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         case "discard-unsaved-action": {
           const next = pendingUnsavedAction;
           pendingUnsavedAction = null;
-          projectDirty = false;
           renderStudioPanel();
           if (next) void next.run();
           break;
@@ -2442,9 +2578,9 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         case "save-and-continue-action": {
           const next = pendingUnsavedAction;
           pendingUnsavedAction = null;
+          const current = studioEngine.projectSession.capture();
           void saveStudioProjectNow().then(async (ok) => {
-            if (!ok) return;
-            syncCleanContentBaseline();
+            if (!ok || !current() || projectDirty || isStudioProjectTransitionPending()) return;
             if (next) await next.run();
           });
           break;
@@ -2458,6 +2594,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           const pid = btn.getAttribute("data-project-id") || "";
           if (!pid) break;
           const performOpen = async () => {
+            if(!beginProjectTransition("Opening saved project…"))return;
+            try{
             const res = await studioStorage.loadProject(pid);
             if (res.ok === false) {
               setStatus(res.message, "error");
@@ -2469,9 +2607,6 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               renderStudioPanel();
               return;
             }
-            try {
-              suppressNextAutosave = true;
-              suppressDirtyTracking = true;
               await studioEngine.loadProject(res.data);
               instrumentFocusMode = false;
               preInstFocusState = null;
@@ -2479,17 +2614,15 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               dockCollapsed = true;
               dockPinnedOpen = false;
               dockExpanded = false;
-              await studioStorage.saveAutosave(studioEngine.exportProject());
+              const saved=await studioStorage.saveAutosave(studioEngine.exportProject());
+              if(saved.ok===false){projectDirty=true;saveState="error";throw Error(saved.message);}
+              preserveFailedRecovery=false;
               syncCleanContentBaseline();
               openDrawerVisible = false;
               setStatus(`Opened "${res.data.name}"`, "ok");
             } catch (err) {
               setStatus(err instanceof Error ? err.message : "Failed to open project", "error");
-            } finally {
-              suppressNextAutosave = false;
-              suppressDirtyTracking = false;
-              renderStudioPanel();
-            }
+            } finally {endProjectTransition();}
           };
           if (projectDirty) {
             pendingUnsavedAction = { label: "opening another project", run: performOpen };
@@ -2536,6 +2669,23 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           });
           break;
         }
+        case "export-corrupted-autosave": {
+          void studioStorage.exportCorruptedAutosave().then(res => {
+            if (res.ok) downloadBlob(res.data, "mowj-corrupted-autosave.json");
+            else { setStatus(res.message, "error"); renderStudioPanel(); }
+          });
+          break;
+        }
+        case "discard-corrupted-autosave": {
+          if (!window.confirm("Permanently discard corrupted recovery data? Export it first if you need a copy.")) break;
+          if (!beginProjectTransition("Discarding corrupted autosave…")) break;
+          void studioStorage.discardCorruptedAutosave().then(async res => {
+            if (res.ok) preserveFailedRecovery = false;
+            await refreshOpenDrawerData();
+            setStatus(res.ok ? "Corrupted autosave discarded" : res.message, res.ok ? "ok" : "error");
+          }).finally(endProjectTransition);
+          break;
+        }
         case "restore-autosave": {
           if (studioEngine.getTransportSnapshot().recording) {
             setStatus("Stop recording before recovering autosave.", "error");
@@ -2543,15 +2693,15 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
             break;
           }
           const performRestore = async () => {
+            if(!beginProjectTransition("Recovering saved project…"))return;
+            try{
+            await inFlightAutosave;
             const res = await studioStorage.loadAutosave();
             if (res.ok === false || !res.data) {
               setStatus(res.ok === true ? "No autosave available" : res.message, "error");
               renderStudioPanel();
               return;
             }
-            try {
-              suppressNextAutosave = true;
-              suppressDirtyTracking = true;
               await studioEngine.loadProject(res.data.project);
               instrumentFocusMode = false;
               preInstFocusState = null;
@@ -2561,14 +2711,11 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
               dockExpanded = false;
               syncCleanContentBaseline();
               openDrawerVisible = false;
+              preserveFailedRecovery=false;
               setStatus(`Recovered "${res.data.project.name}"`, "ok");
             } catch (err) {
               setStatus(err instanceof Error ? err.message : "Recovery failed", "error");
-            } finally {
-              suppressNextAutosave = false;
-              suppressDirtyTracking = false;
-              renderStudioPanel();
-            }
+            } finally {endProjectTransition();}
           };
           if (projectDirty) {
             pendingUnsavedAction = { label: "recovering autosave", run: performRestore };
@@ -2887,7 +3034,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       const v = Number(el.value);
       setMasterVolume(v);
       const dbEl = document.getElementById("st-master-db");
-      if (dbEl) dbEl.textContent = fmtDb(v * v);
+      if (dbEl instanceof HTMLInputElement) dbEl.value = fmtDb(v * v);
+      else if (dbEl) dbEl.textContent = fmtDb(v * v);
       container.querySelectorAll<HTMLInputElement>("[data-st-master-vol]").forEach(input => { if (input !== el) input.value = String(v); });
       return;
     }
@@ -3298,6 +3446,8 @@ export function showStudioPanel(): void {
 }
 
 export function hideStudioPanel(): void {
+  const studio=document.getElementById("sy1-studio"),synth=document.getElementById("sy1-panel");
+  if(studio)studio.inert=false;if(synth)synth.inert=false;
   studioButtonPress=null;deferredButtonRender=false;
   restoreStandaloneInstrumentHost();
   stopPlayheadLoop();

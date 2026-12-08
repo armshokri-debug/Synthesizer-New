@@ -2,7 +2,7 @@ import { regionPlayback, type MidiRegion } from "../studio/midi-regions";
 import { previewMoveRegions, previewResizeRegion } from "../studio/region-editor";
 import { extractNoteSpans } from "../studio/midi-io";
 import { studioEngine } from "../studio/studio-engine";
-import { STUDIO_PPQ, STUDIO_TICKS_PER_BAR } from "../studio/types";
+import { STUDIO_PPQ, STUDIO_TICKS_PER_BAR, type StudioMidiEvent } from "../studio/types";
 import type { SY1TrackEngine } from "../studio/track-engine";
 import { escapeHtml } from "../engine/params";
 import { studioMenuPositioner, dragGhost } from "./studio-edit-feedback";
@@ -16,6 +16,41 @@ function formatGuideTick(tick: number): string {
   return sub > 0 ? `${bar}.${beat}.${sub}` : `${bar}.${beat}`;
 }
 
+// The note preview inside a clip is the expensive part of a lane render
+// (up to 240 spans per region on every panel re-render). Regions are edited
+// immutably, so the note bars are cached per source event array plus the
+// geometry/selection key; a new edit supplies a new event array automatically.
+const clipBarsCache = new WeakMap<readonly StudioMidiEvent[], Map<string, string>>();
+const MAX_BARS_CACHE_ENTRIES = 8;
+
+function clipNoteBars(region: MidiRegion, preview: MidiRegion, total: number, color: string, selected: boolean): string {
+  const key = `${region.length}:${preview.length}:${region.offset}:${region.loop ? 1 : 0}:${region.sourceLength}:${selected ? 1 : 0}:${color}:${total}`;
+  let entries = clipBarsCache.get(region.events);
+  if (!entries) {
+    entries = new Map();
+    clipBarsCache.set(region.events, entries);
+  }
+  let bars = entries.get(key);
+  if (bars === undefined) {
+    const spans = extractNoteSpans(regionPlayback(preview), preview.length).slice(0, 240);
+    const low = spans.reduce((min, span) => Math.min(min, span.midi), 60);
+    const high = spans.reduce((max, span) => Math.max(max, span.midi), low + 12);
+    bars = spans.map(note => {
+      const left = Math.max(0, note.startTick / region.length * 100);
+      const width = Math.min(100 - left, (note.endTick - note.startTick) / region.length * 100);
+      const top = 88 - (note.midi - low) / (high - low) * 74;
+      return `<span class="st-note-bar" style="left:${left}%;width:${width}%;top:${top}%"></span>`;
+    }).join("");
+    entries.set(key, bars);
+    while (entries.size > MAX_BARS_CACHE_ENTRIES) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
+  }
+  return bars;
+}
+
 export function renderRegions(track: SY1TrackEngine, total: number, color: string, isFocused = true): string {
   const regions = studioEngine.regions.regions(track.id);
   if (!regions.length) return isFocused ? '<div class="st-lane-empty">Record or double-click to add notes</div>' : "";
@@ -23,15 +58,7 @@ export function renderRegions(track: SY1TrackEngine, total: number, color: strin
     const selected = studioEngine.regions.has(region.id);
     const width = Math.min(region.length, total - region.startTick) / total * 100;
     const preview = { ...region, length: Math.min(region.length, total - region.startTick) };
-    const spans = extractNoteSpans(regionPlayback(preview), preview.length).slice(0, 240);
-    const low = spans.reduce((min, span) => Math.min(min, span.midi), 60);
-    const high = spans.reduce((max, span) => Math.max(max, span.midi), low + 12);
-    const notes = spans.map(note => {
-      const left = Math.max(0, note.startTick / region.length * 100);
-      const width = Math.min(100 - left, (note.endTick - note.startTick) / region.length * 100);
-      const top = 88 - (note.midi - low) / (high - low) * 74;
-      return `<span class="st-note-bar" style="left:${left}%;width:${width}%;top:${top}%"></span>`;
-    }).join("");
+    const notes = clipNoteBars(region, preview, total, color, selected);
     const name = escapeHtml(track.presetName);
     return `<div class="st-clip st-midi-region${selected ? " is-selected" : ""}" tabindex="0" role="button"
         aria-pressed="${selected}" aria-label="${name} MIDI region${region.loop ? ", looped" : ""}" data-region-id="${escapeHtml(region.id)}"
@@ -143,6 +170,12 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       {name:"Split at playhead",enabled:count>0&&edit,run:()=>editor.split(studioEngine.getCurrentTick())},
       {name:"Merge regions",enabled:count>1&&edit,run:()=>editor.merge()},
       {name:"Repeat to arrangement end",enabled:count>0&&edit,run:()=>editor.repeatToEnd()},
+      {name:"Insert 1 bar of time here",enabled:edit,run:()=>editor.insertTime(tick,STUDIO_TICKS_PER_BAR)},
+      {name:"Delete 1 bar of time here",enabled:edit,run:()=>editor.deleteTime(tick,tick+STUDIO_TICKS_PER_BAR)},
+      {name:"Delete selected time span",enabled:count>0&&edit,run:()=>{
+        const span=editor.selectionTimeSpan();
+        if(span)editor.deleteTime(span.start,span.end);
+      }},
       {name:"Undo",enabled:editor.canUndo()&&edit,run:()=>editor.undo()},
       {name:"Redo",enabled:editor.canRedo()&&edit,run:()=>editor.redo()}
     ];

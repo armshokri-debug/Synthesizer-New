@@ -23,19 +23,23 @@ export type StorageResult<T> =
 interface AutosaveRecord {
   slot: string;
   updatedAt: number;
-  project: StudioProjectData;
+  project?: StudioProjectData;
+  revision?: string;
+  discarded?: true;
 }
 
 export interface StudioStorageAdapter {
   isAvailable(): boolean;
-  saveProject(project: StudioProjectData): Promise<StorageResult<StudioSavedProjectMeta>>;
+  saveProject(project: StudioProjectData, isCurrent?: () => boolean): Promise<StorageResult<StudioSavedProjectMeta>>;
   loadProject(id: string): Promise<StorageResult<StudioProjectData | null>>;
   listProjects(): Promise<StorageResult<StudioSavedProjectMeta[]>>;
   deleteProject(id: string): Promise<StorageResult<void>>;
   renameProject(id: string, name: string): Promise<StorageResult<StudioSavedProjectMeta>>;
   duplicateProject(sourceId: string, newName?: string): Promise<StorageResult<StudioSavedProjectMeta>>;
-  saveAutosave(project: StudioProjectData): Promise<StorageResult<number>>;
+  saveAutosave(project: StudioProjectData, isCurrent?: () => boolean): Promise<StorageResult<number>>;
   loadAutosave(): Promise<StorageResult<{ project: StudioProjectData; updatedAt: number } | null>>;
+  exportCorruptedAutosave(): Promise<StorageResult<Blob>>;
+  discardCorruptedAutosave(): Promise<StorageResult<void>>;
   clearAutosave(): Promise<StorageResult<void>>;
 }
 
@@ -181,20 +185,85 @@ export function createStudioStorage(opts: {
     return next;
   };
 
+  // The slot revision is checked and replaced in one IndexedDB transaction,
+  // which serializes competing writers across tabs and across adapters.
+  let observedRevision: string | null | undefined;
+  let observedCorruption = false;
+  const revisionOf = (record: AutosaveRecord | undefined): string | null =>
+    record ? record.revision ?? `legacy:${record.updatedAt}:${record.project?.id}` : null;
+  const readAutosaveRecord = () => runTx<AutosaveRecord | undefined>(
+    STORE_AUTOSAVE, "readonly", store => store.get(AUTOSAVE_SLOT)
+  );
+  const modifyAutosave = async <T>(
+    next: AutosaveRecord,
+    result: T,
+    isCurrent: () => boolean,
+    discardCorrupted = false
+  ): Promise<StorageResult<T>> => {
+    try {
+      const db = await openDb();
+      return await new Promise<StorageResult<T>>((resolve, reject) => {
+        const tx = db.transaction(STORE_AUTOSAVE, "readwrite");
+        const store = tx.objectStore(STORE_AUTOSAVE);
+        const request = store.get(AUTOSAVE_SLOT);
+        let outcome: StorageResult<T>;
+        tx.onabort = () => reject(tx.error ?? new Error("Autosave transaction aborted"));
+        tx.oncomplete = () => {
+          if (outcome.ok) {
+            observedRevision = next.revision;
+            observedCorruption = false;
+          }
+          resolve(outcome);
+        };
+        request.onsuccess = () => {
+          const raw: AutosaveRecord | undefined = request.result;
+          if (!isCurrent()) {
+            outcome = { ok: false, kind: "stale", message: "Autosave superseded by a newer project." };
+            return;
+          }
+          if (revisionOf(raw) !== (observedRevision ?? null)) {
+            outcome = { ok: false, kind: "conflict", message: "Another tab updated recovery. Save an independent project file before reloading this tab." };
+            return;
+          }
+          const corrupted = !!raw && !raw.discarded && (observedCorruption || !raw.project ||
+            !validateStudioProject(raw.project).ok);
+          if (Boolean(corrupted) !== discardCorrupted) {
+            outcome = { ok: false, kind: "corrupt", message: discardCorrupted ?
+              "The autosave is no longer corrupted." : "Corrupted recovery is protected. Export or explicitly discard it in My Projects." };
+            return;
+          }
+          try {
+            store.put(next);
+            outcome = { ok: true, data: result };
+          } catch (error) {
+            reject(error);
+            tx.abort();
+          }
+        };
+      });
+    } catch (error) {
+      return { ok: false, ...classifyStorageError(error) };
+    }
+  };
+
   return {
     isAvailable(): boolean {
       return getFactory() !== null;
     },
 
-    saveProject(project: StudioProjectData): Promise<StorageResult<StudioSavedProjectMeta>> {
+    saveProject(project: StudioProjectData, isCurrent = () => true): Promise<StorageResult<StudioSavedProjectMeta>> {
       return enqueueWrite(async () => {
+        if (!isCurrent()) return { ok: false, kind: "stale", message: "Save superseded by a newer project." };
         const check = validateStudioProject(project);
         if (check.ok === false) {
           return { ok: false, kind: "corrupt", message: check.error };
         }
         const record: StudioProjectData = { ...check.project, savedAt: Date.now() };
         try {
-          await runTx(STORE_PROJECTS, "readwrite", (store) => store.put(record));
+          await runTx(STORE_PROJECTS, "readwrite", (store) => {
+            if (!isCurrent()) throw new Error("Save superseded by a newer project.");
+            return store.put(record);
+          });
           return { ok: true, data: summarizeProjectMeta(record) };
         } catch (err) {
           const c = classifyStorageError(err);
@@ -296,36 +365,29 @@ export function createStudioStorage(opts: {
       });
     },
 
-    saveAutosave(project: StudioProjectData): Promise<StorageResult<number>> {
+    saveAutosave(project: StudioProjectData, isCurrent = () => true): Promise<StorageResult<number>> {
       return enqueueWrite(async () => {
+        if (!isCurrent()) return { ok: false, kind: "stale", message: "Autosave superseded by a newer project." };
         const check = validateStudioProject(project);
-        if (check.ok === false) {
-          return { ok: false, kind: "corrupt", message: check.error };
-        }
+        if (!check.ok) return { ok: false, kind: "corrupt", message: check.error };
         const updatedAt = Date.now();
-        const rec: AutosaveRecord = {
+        return modifyAutosave({
           slot: AUTOSAVE_SLOT,
           updatedAt,
+          revision: createProjectId(),
           project: { ...check.project, savedAt: updatedAt }
-        };
-        try {
-          await runTx(STORE_AUTOSAVE, "readwrite", (store) => store.put(rec));
-          return { ok: true, data: updatedAt };
-        } catch (err) {
-          const c = classifyStorageError(err);
-          return { ok: false, kind: c.kind, message: c.message };
-        }
+        }, updatedAt, isCurrent);
       });
     },
 
     async loadAutosave(): Promise<StorageResult<{ project: StudioProjectData; updatedAt: number } | null>> {
       try {
-        const raw = await runTx<AutosaveRecord | undefined>(STORE_AUTOSAVE, "readonly", (store) =>
-          store.get(AUTOSAVE_SLOT)
-        );
-        if (!raw || !raw.project) return { ok: true, data: null };
+        const raw = await readAutosaveRecord();
+        if (observedRevision === undefined) observedRevision = revisionOf(raw);
+        if (!raw || raw.discarded) return { ok: true, data: null };
         const check = validateStudioProject(raw.project);
         if (check.ok === false) {
+          if (revisionOf(raw) === observedRevision) observedCorruption = true;
           return { ok: false, kind: "corrupt", message: `Autosave recovery data is corrupted: ${check.error}` };
         }
         return {
@@ -341,16 +403,28 @@ export function createStudioStorage(opts: {
       }
     },
 
-    clearAutosave(): Promise<StorageResult<void>> {
-      return enqueueWrite(async () => {
-        try {
-          await runTx(STORE_AUTOSAVE, "readwrite", (store) => store.delete(AUTOSAVE_SLOT));
-          return { ok: true, data: undefined };
-        } catch (err) {
-          const c = classifyStorageError(err);
-          return { ok: false, kind: c.kind, message: c.message };
+    async exportCorruptedAutosave(): Promise<StorageResult<Blob>> {
+      try {
+        const raw = await readAutosaveRecord();
+        if (!raw || raw.discarded || validateStudioProject(raw.project).ok) {
+          return { ok: false, kind: "io", message: "No corrupted autosave to export." };
         }
-      });
+        return { ok: true, data: new Blob([JSON.stringify(raw)], { type: "application/json" }) };
+      } catch (error) {
+        return { ok: false, ...classifyStorageError(error) };
+      }
+    },
+
+    discardCorruptedAutosave(): Promise<StorageResult<void>> {
+      return enqueueWrite(() => modifyAutosave({
+        slot: AUTOSAVE_SLOT, updatedAt: Date.now(), revision: createProjectId(), discarded: true
+      }, undefined, () => true, true));
+    },
+
+    clearAutosave(): Promise<StorageResult<void>> {
+      return enqueueWrite(() => modifyAutosave({
+        slot: AUTOSAVE_SLOT, updatedAt: Date.now(), revision: createProjectId(), discarded: true
+      }, undefined, () => true));
     }
   };
 }

@@ -63,10 +63,11 @@ function makeMockIndexedDB(opts: {
                   tx.error = res.error;
                   req.onerror?.();
                   tx.onerror?.();
+                  tx.onabort?.();
                 } else {
                   req.result = res.value;
                   req.onsuccess?.();
-                  tx.oncomplete?.();
+                  queueMicrotask(() => tx.oncomplete?.());
                 }
               });
               return req;

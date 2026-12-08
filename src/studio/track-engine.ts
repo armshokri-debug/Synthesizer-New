@@ -153,8 +153,8 @@ export class SY1TrackEngine {
     return () => this.listeners.delete(cb);
   }
 
-  private emitChange(): void {
-    this.changeRevision++;
+  private emitChange(contentChanged = true): void {
+    if (contentChanged) this.changeRevision++;
     this.listeners.forEach((cb) => cb());
   }
 
@@ -195,7 +195,7 @@ export class SY1TrackEngine {
       const glue = typeof this.patch.drumGlue === "number" ? this.patch.drumGlue : 0.35;
       this.drumBus = createTrackDrumBus(ctx, bus.input, glue);
       this.audioState = "hq";
-      this.emitChange();
+      this.emitChange(false);
       return Promise.resolve();
     }
 
@@ -230,7 +230,7 @@ export class SY1TrackEngine {
         }
         if (this.pitchBend !== 0) node.port.postMessage({ t: "bend", v: this.pitchBend });
         if (this.modWheel !== 0) node.port.postMessage({ t: "mod", v: this.modWheel });
-        this.emitChange();
+        this.emitChange(false);
       }
     });
   }
@@ -555,6 +555,17 @@ export class SY1TrackEngine {
       else this.panner.pan.setTargetAtTime(next, this.ctx.currentTime, 0.012);
     }
     this.emitChange();
+  }
+
+  /** The AudioParam the renderer owns for one mixer automation lane. */
+  automationParam(kind: "volume" | "pan"): AudioParam | null {
+    if (kind === "volume") return this.fader?.gain ?? null;
+    return this.panner?.pan ?? null;
+  }
+
+  /** True once the live (non-offline) audio graph is attached. */
+  hasLiveAutomationParams(): boolean {
+    return !!(this.ctx && this.fader && !isOfflineCtx(this.ctx));
   }
 
   setAudible(audible: boolean): void {

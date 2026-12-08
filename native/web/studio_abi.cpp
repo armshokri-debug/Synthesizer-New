@@ -137,6 +137,10 @@ int sy1_web_frozen_commit(){
  state->mixer.tracks[index]={t.volume,t.pan,t.mute,t.solo};
  const bool ok=state->playback.addTrack(std::move(t));state->pending={};state->mixer.count=state->playback.trackCount();return ok;
 }
+int sy1_web_automation_point(int track,int param,int tick,double value,int stepped){
+ if(!state||state->ready||track<0||!boolean(param)||!boolean(stepped))return 0;
+ return state->playback.appendAutomationPoint(size_t(track),bool(param),{tick,value,bool(stepped)});
+}
 int sy1_web_ready(int focus,double trim){
  if(!state||state->ready||state->pending.engine||state->pendingFrozen||!finiteRange(trim,-24,0)||
     focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;
