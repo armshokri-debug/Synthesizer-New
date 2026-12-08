@@ -1820,10 +1820,12 @@ export class SY1StudioEngine {
    * automation; the shared WASM and native renderers still refuse it. */
   private assertLocalAutomationRenderer(): void {
     if (!hasProjectAutomation(this.projectAutomation)) return;
-    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
-    if (this.sharedTransportActive() || this.nativeSession) {
-      throw Error("Automation renderer is not enabled for the shared/native renderer in this candidate.");
-    }
+    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+      throw Error("Instrument/FX automation renderer is not enabled.");
+    const sharedEnabled=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
+    const nativeEnabled=!!this.nativeSession&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+    if((this.sharedTransportActive()&&!sharedEnabled)||(this.nativeSession&&!nativeEnabled))
+      throw Error("Automation renderer is not enabled for this shared/native candidate.");
   }
 
   async play(countInSeconds = 0): Promise<void> {
