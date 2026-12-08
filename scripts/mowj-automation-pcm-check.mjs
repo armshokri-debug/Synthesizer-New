@@ -14,6 +14,7 @@ try{
  for(let i=0;i<200&&!await cdp.evaluate('!!window.SY1_STUDIO');i++)await sleep(50);
  const result=await cdp.evaluate(`(async()=>{
   await SY1_STUDIO.ready;const e=SY1_STUDIO.engine;
+  const delay=ms=>new Promise(r=>setTimeout(r,ms));
   const faults=[];window.addEventListener('sy1-studio-take-error',ev=>faults.push(ev.detail));
   const rms=(rawBytes,from,to)=>{
     const bytes=rawBytes instanceof Uint8Array?rawBytes:new Uint8Array(rawBytes);
@@ -45,7 +46,7 @@ try{
   e.setTrackMachine(id,'yazd');
   // Live probe first: proves the fixture is audible before any offline claim.
   await e.play();
-  for(let i=0;i<200;i++){if((e.getSharedAudioDiagnostics()?.outputPeak??e.readMasterMeterLevel?.()??0)>.002)break;await sleep(50);}
+  for(let i=0;i<200;i++){if((e.getSharedAudioDiagnostics()?.outputPeak??e.readMasterMeterLevel?.()??0)>.002)break;await delay(50);}
   const livePeak=e.getSharedAudioDiagnostics()?.outputPeak??e.readMasterMeterLevel?.()??0;
   await e.stop();
   if(!(livePeak>.002))throw Error('fixture is not audible live (peak '+livePeak+')');
