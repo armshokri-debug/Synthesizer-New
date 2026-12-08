@@ -3253,8 +3253,9 @@ export class SY1StudioEngine {
    * complete; never send a partial project or silently fall back to web audio.
    * The current native endpoint consumes host PPQ, not the Studio loop clock.
    */
-  exportNativePlayback() {
-    requireAutomationRenderer(this.projectAutomation);
+  exportNativePlayback(options: {automationRenderer?: boolean} = {}) {
+    const automationEnabled=options.automationRenderer??import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+    requireAutomationRenderer(this.projectAutomation,automationEnabled);
     const project = this.exportProject();
     return preparedPlayback(project, data => {
       const track = this.getTrack(data.id);
@@ -3751,7 +3752,7 @@ export class SY1StudioEngine {
   async bounceSharedArrangementWav() {
     // The candidate is built with a fresh, matching automation ABI. Older
     // checked-in binaries remain gated until the release qualification.
-    if(import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION!=="1")requireAutomationRenderer(this.projectAutomation);
+    requireAutomationRenderer(this.projectAutomation,import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1");
     if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
     const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;

@@ -63,6 +63,13 @@ export function validateProjectAutomation(raw: unknown, tracks: readonly {id:str
 export function hasProjectAutomation(value: ProjectAutomation | undefined): boolean {
   return !!value && Object.keys(value).length > 0;
 }
-export function requireAutomationRenderer(value: ProjectAutomation | undefined): void {
-  if (hasProjectAutomation(value)) throw Error("Automation renderer is not enabled in this validation candidate.");
+export function requireAutomationRenderer(value: ProjectAutomation | undefined, enabled=false): void {
+  if (!hasProjectAutomation(value)) return;
+  if (!enabled) throw Error("Automation renderer is not enabled in this validation candidate.");
+  for (const lanes of Object.values(value)) {
+    for (const param of Object.keys(lanes)) {
+      if (param !== "volume" && param !== "pan")
+        throw Error("This renderer supports only volume and pan automation.");
+    }
+  }
 }

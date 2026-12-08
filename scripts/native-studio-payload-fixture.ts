@@ -36,7 +36,7 @@ try {
   mapCcToParam(MACRO_BASE,'cutoff');
   mapCcToParam(MACRO_BASE+15,'volume');
   mapCcToParam(MACRO_BASE+1,'tuning'); // intentionally unsupported: tuning requires retuning active notes
-  const payload=engine.exportNativePlayback();
+  const payload=engine.exportNativePlayback({automationRenderer:true});
   assert.deepEqual(payload.tracks.map(t=>t.nativePatch.macros.map(m=>m.slot)),[[],[],[0,15],[]]);
   assert.equal(payload.tracks[2].nativePatch.macros[0].key,'cutoff');
   assert.equal(payload.tracks[2].nativePatch.macros[0].log,true);
