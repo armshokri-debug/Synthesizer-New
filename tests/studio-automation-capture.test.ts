@@ -101,4 +101,42 @@ describe("automation capture — Touch/Latch on mixer gestures", () => {
     expect(engine.getAutomationHistorySize()).toBe(before);
     engine.dispose();
   });
+
+  test("Latch carries the released value on transport ticks until Stop", async () => {
+    let now=0;
+    const engine=createStudioEngine({isolatedTempo:true,initialBpm:120,clockNow:()=>now});
+    const trackId=engine.getTracks()[0].id;
+    engine.setAutomationRecordMode("latch");
+    engine.beginAutomationCapture();
+    await engine.play();
+    engine.setTrackVolume(trackId,.35);
+    engine.automationRecordGesture(trackId,"volume",.35);
+    engine.automationRecordPointerUp();
+    now=.25;engine.stepScheduler(now);
+    now=.5;engine.stepScheduler(now);
+    engine.finishAutomationCapture();
+    const lane=engine.getProjectAutomation()?.[trackId]?.volume??[];
+    expect(lane.length).toBeGreaterThan(1);
+    expect(lane.at(-1)!.tick).toBeGreaterThan(0);
+    expect(lane.every(point=>Math.abs(point.value-.35)<1e-10)).toBe(true);
+    await engine.stop();
+    engine.dispose();
+  });
+
+  test("switching to Read commits the active gesture and stops further capture", () => {
+    const {engine,trackId}=fixture();
+    engine.setAutomationRecordMode("touch");
+    engine.beginAutomationCapture();
+    engine.setTrackPan(trackId,.4);
+    engine.automationRecordGesture(trackId,"pan",.4);
+    engine.setAutomationRecordMode("read");
+    const committed=engine.getProjectAutomation()?.[trackId]?.pan??[];
+    expect(committed.length).toBe(1);
+    engine.setTrackPan(trackId,.8);
+    engine.automationRecordGesture(trackId,"pan",.8);
+    engine.automationRecordPointerUp();
+    engine.finishAutomationCapture();
+    expect(engine.getProjectAutomation()?.[trackId]?.pan).toEqual(committed);
+    engine.dispose();
+  });
 });

@@ -341,8 +341,15 @@ export class SY1StudioEngine {
   }
 
   setAutomationRecordMode(mode: "off" | AutomationRecordMode): void {
-    this.automationRecordModeValue = mode;
-    if (mode !== "off") this.ensureAutomationRecorder().setMode(mode);
+    if(mode===this.automationRecordModeValue)return;
+    this.automationRecordPointerUp();
+    this.advanceAutomationLatch(this.getCurrentTick());
+    this.automationRecordModeValue=mode;
+    const recorder=this.automationRecorder;
+    if(recorder){
+      recorder.setMode(mode==="off"?"read":mode);
+      this.commitAutomationSpans(recorder.drainCompleted());
+    }
   }
 
   getAutomationHistorySize(): number {
@@ -363,7 +370,7 @@ export class SY1StudioEngine {
 
   /** Feed one mixer control value; begins the gesture for a new scope. */
   automationRecordGesture(trackId: string, paramId: "volume" | "pan", value: number): void {
-    if (!this.automationCaptureActive || this.automationRecordModeValue === "off") return;
+    if (!this.automationCaptureActive || this.automationRecordModeValue === "off" || this.automationRecordModeValue === "read") return;
     const def = mixerParamDefs().find(item => item.id === paramId);
     const track = this.getTrack(trackId);
     if (!def || !track) return;
@@ -392,29 +399,42 @@ export class SY1StudioEngine {
     this.automationOpenGestures.clear();
   }
 
+  /** Advance a released Latch control with the transport's authoritative tick. */
+  private advanceAutomationLatch(tick: number): void {
+    if(!this.automationCaptureActive||this.automationRecordModeValue!=="latch"||!this.automationRecorder)return;
+    const scope=this.automationRecorder.heldScope();
+    if(!scope)return;
+    if(this.loopEnabled)this.automationRecorder.setLoopWindow(this.getLoopStartTick(),this.getLoopEndTick());
+    else this.automationRecorder.clearLoopWindow();
+    this.automationRecorder.latchTick(scope.trackId,scope.paramId,tick);
+  }
+
+  /** Commit completed spans through one validated, undoable history transaction. */
+  private commitAutomationSpans(spans: readonly RecordedSpan[]): void {
+    if(!spans.length)return;
+    const before=this.projectAutomation;
+    const merged=this.mergedAutomationSnapshot(spans);
+    const checked=validateProjectAutomation(merged,this.tracks,this.getTotalTicks());
+    this.projectAutomation=hasProjectAutomation(checked)?checked:undefined;
+    this.automationHistory.push({
+      before:this.cloneAutomationSnapshot(before),
+      after:this.cloneAutomationSnapshot(this.projectAutomation),
+      generation:this.projectSession.getGeneration()
+    });
+    this.trimAutomationHistory();
+    this.automationFuture=[];
+    this.notify();
+  }
+
   /** Commit every completed capture span once, at the stop boundary. */
   finishAutomationCapture(): void {
     this.automationRecordPointerUp();
-    this.automationCaptureActive = false;
-    const recorder = this.automationRecorder;
-    if (!recorder) return;
-    // Latch carries live in the held gesture until stop: release flushes it
-    // into the completed queue so the stop boundary commits everything.
+    this.advanceAutomationLatch(this.getCurrentTick());
+    this.automationCaptureActive=false;
+    const recorder=this.automationRecorder;
+    if(!recorder)return;
     recorder.release();
-    const spans = recorder.drainCompleted();
-    if (!spans.length) return;
-    const before = this.projectAutomation;
-    const merged = this.mergedAutomationSnapshot(spans);
-    const checked = validateProjectAutomation(merged, this.tracks, this.getTotalTicks());
-    this.projectAutomation = hasProjectAutomation(checked) ? checked : undefined;
-    this.automationHistory.push({
-      before: this.cloneAutomationSnapshot(before),
-      after: this.cloneAutomationSnapshot(this.projectAutomation),
-      generation: this.projectSession.getGeneration()
-    });
-    this.trimAutomationHistory();
-    this.automationFuture = [];
-    this.notify();
+    this.commitAutomationSpans(recorder.drainCompleted());
   }
 
   /** Overlay recorded spans onto the persisted map: only their windows change. */
@@ -657,6 +677,7 @@ export class SY1StudioEngine {
       if(observedStartFrame!==transport.startFrame){observedStartFrame=transport.startFrame;started=false;}
       if(position.frame<transport.startFrame&&this.countInEnd===null)return;
       this.playheadTick = position.beat * STUDIO_PPQ;
+      this.advanceAutomationLatch(this.playheadTick);
       this.captureSharedDrumPosition(position);
       if (position.playing) {
         started = true;
@@ -1886,9 +1907,16 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
-    if(this.sharedTransportActive()&&this.automationRecordModeValue!=="off")
-      throw Error("Shared Touch/Latch automation recording is not enabled.");
-    this.assertLocalAutomationRenderer();
+    const sharedAutomationCandidate=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
+    const recordingAutomation=this.automationRecordModeValue==="touch"||this.automationRecordModeValue==="latch";
+    if(this.nativeSession&&recordingAutomation)
+      throw Error("Native Touch/Latch automation recording is not enabled.");
+    if(this.sharedTransportActive()&&recordingAutomation&&!sharedAutomationCandidate)
+      throw Error("Shared Touch/Latch automation recording is not enabled in this renderer.");
+    if(sharedAutomationCandidate){
+      if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+        throw Error("Instrument/FX automation recording is not enabled.");
+    }else this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
@@ -2263,6 +2291,7 @@ export class SY1StudioEngine {
     this.scheduledTransportDrums=this.scheduledTransportDrums.filter(h=>h.at>nowAudioTime);
     this.flushDrumCapture(nowAudioTime);
     this.finishRecordingLoopBoundary(nowAudioTime);
+    this.advanceAutomationLatch(this.getCurrentTick(nowAudioTime));
     this.metronome.schedule(this.masterBus?.ctx || null, nowAudioTime, this.anchorAudioTime, this.anchorTick / STUDIO_PPQ,
       this.bpm, this.clickEnabled, this.countInStart, this.countInEnd !== null && nowAudioTime < this.countInEnd ? this.countInEnd : null);
     this.dispatchRecordingStart(nowAudioTime);
