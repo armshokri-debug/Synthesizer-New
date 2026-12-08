@@ -23,10 +23,10 @@ describe("automation renderer scheduling — planning", () => {
     const [anchor, ramp, hold] = ops;
     expect(anchor.kind).toBe("set");
     if (anchor.kind !== "set") return;
-    // Ramp anchor sits at the previous point's own audio time (tick 0), which is
-    // clamped to the window start here, and carries its value.
+    // The opening anchor carries the mid-segment value at tick 480, so the
+    // ramp into 960 continues the lane's interpolation exactly.
     expect(anchor.time).toBe(1);
-    expect(anchor.value).toBe(0.2);
+    expect(anchor.value).toBeCloseTo(0.2 + (0.8 - 0.2) * (479.999999 / 960), 9);
     expect(ramp.kind).toBe("ramp");
     if (ramp.kind !== "ramp") return;
     expect(ramp.time).toBeCloseTo(1 + (960 - 480) / 480, 10);
@@ -35,6 +35,22 @@ describe("automation renderer scheduling — planning", () => {
     if (hold.kind !== "set") return;
     expect(hold.time).toBeCloseTo(1 + (1440 - 480) / 480, 10);
     expect(hold.value).toBe(0.8);
+  });
+
+  test("in-window linear pairs anchor at the previous point's own time", () => {
+    const ops = planAutomationWindow(linear, volume,
+      { startTick: 0, endTick: 2400, startAudio: 2, secPerTick: 1 / 480 });
+    // 960 follows 0 inside the window: set(0.2 @ tick 0) then ramp to 0.8;
+    // 1920 follows 960: set(0.8 @ tick 960) then ramp to 0.4; trailing hold.
+    expect(ops.map(op => op.kind)).toEqual(["set", "ramp", "set", "ramp", "set"]);
+    if (ops[0].kind !== "set" || ops[1].kind !== "ramp" || ops[2].kind !== "set" || ops[3].kind !== "ramp") return;
+    expect(ops[0]).toEqual({ kind: "set", time: 2, value: 0.2 });
+    expect(ops[1].time).toBeCloseTo(2 + 960 / 480, 10);
+    expect(ops[1].value).toBe(0.8);
+    expect(ops[2].time).toBeCloseTo(2 + 960 / 480, 10);
+    expect(ops[2].value).toBe(0.8);
+    expect(ops[3].time).toBeCloseTo(2 + 1920 / 480, 10);
+    expect(ops[3].value).toBe(0.4);
   });
 
   test("stepped segments hold their value and jump at the next point", () => {
@@ -108,7 +124,10 @@ describe("automation renderer scheduling — application", () => {
     applyAutomationWindow(param, linear, volume,
       { startTick: 480, endTick: 1440, startAudio: 1, secPerTick: 1 / 480 });
     expect(events[0]).toEqual({ kind: "cancel", time: 1, value: 0 });
-    expect(events[1]).toEqual({ kind: "set", time: 1, value: 0.2 });
+    expect(events[1].kind).toBe("set");
+    if (events[1].kind !== "set") return;
+    expect(events[1].time).toBe(1);
+    expect(events[1].value).toBeCloseTo(0.2 + (0.8 - 0.2) * (479.999999 / 960), 9);
     const ramp = events.filter(event => event.kind === "ramp");
     expect(ramp.length).toBe(1);
     expect(ramp[0].time).toBeCloseTo(1 + (960 - 480) / 480, 10);

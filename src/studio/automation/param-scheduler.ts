@@ -48,22 +48,27 @@ export function planAutomationWindow(
   if (!points.length || !(window.endTick > window.startTick) || !(window.secPerTick > 0)) return ops;
   const timeOf = (tick: number) => window.startAudio + (tick - window.startTick) * window.secPerTick;
   let previous: AutomationPoint | null = null;
+  let previousApplied = false; // previous point was applied inside this window
   for (const point of points) {
-    if (point.tick <= window.startTick) { previous = point; continue; }
+    if (point.tick <= window.startTick) { previous = point; previousApplied = false; continue; }
     if (point.tick > window.endTick) break;
     const time = timeOf(point.tick);
     if (!previous) {
       ops.push({ kind: "set", time, value: point.value });
     } else if (previous.curve === "stepped") {
       ops.push({ kind: "set", time, value: point.value });
-    } else {
+    } else if (previousApplied) {
       // Anchor the ramp start at the previous point's own time so the audio
       // thread interpolates exactly between the two lane points.
-      const anchorTime = timeOf(previous.tick);
-      ops.push({ kind: "set", time: Math.max(anchorTime, window.startAudio), value: previous.value });
+      ops.push({ kind: "set", time: Math.max(timeOf(previous.tick), window.startAudio), value: previous.value });
+      ops.push({ kind: "ramp", time, value: point.value });
+    } else {
+      // The previous point lies before the window: the opening anchor already
+      // carries the mid-segment value, so ramp straight from it.
       ops.push({ kind: "ramp", time, value: point.value });
     }
     previous = point;
+    previousApplied = true;
   }
   if (previous) {
     // Hold the last applied value to the end of the window.
