@@ -1,7 +1,7 @@
 name: Gemini shared audio engine parity (no deployment)
 on:
   push:
-    branches: [dev/gemini-engine-parity, dev/mowj-architecture, dev/validate-integrated-studio, dev/validate-external-audio-capture]
+    branches: [dev/gemini-engine-parity, dev/mowj-architecture, dev/validate-integrated-studio, dev/validate-external-audio-capture, dev/validate-audio-track-assets]
   workflow_dispatch:
 permissions:
   contents: read
@@ -76,6 +76,8 @@ jobs:
           MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=webkit node scripts/gemini-engine-parity.mjs || failed=1
           BROWSER=chromium node scripts/mowj-studio-controls-acceptance.mjs || failed=1
           BROWSER=webkit node scripts/mowj-studio-controls-acceptance.mjs || failed=1
+          BROWSER=chromium node scripts/mowj-audio-input-lab-check.mjs || failed=1
+          BROWSER=webkit node scripts/mowj-audio-input-lab-check.mjs || failed=1
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           for check in mowj-shared-transport-check mowj-drum-record-check mowj-focus-continuity-check mowj-arp-record-check mowj-edit-gestures-check mowj-responsive-play-check; do
             node "scripts/$check.mjs" || failed=1
