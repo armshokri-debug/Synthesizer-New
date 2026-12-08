@@ -365,6 +365,8 @@ class SY1Recorder extends AudioWorkletProcessor {
     this.on = true; this.n = 0; this.first = true;
     this.nextFrame = null; this.chunkFrame = 0; this.stopFrame = null;
     this.previousTime = null;
+    this.scheduled = options?.processorOptions?.scheduled === true;
+    this.readySent = false; this.startFrame = null;
     this.pooled = options?.processorOptions?.pooled === true;
     // External devices can change render timing while their graph is opening.
     // Establish a continuous input clock BEFORE declaring the take started.
@@ -376,6 +378,12 @@ class SY1Recorder extends AudioWorkletProcessor {
     this.l = new Float32Array(8192); this.r = new Float32Array(8192);
     this.port.onmessage = (e) => {
       if (e.data === "stop") { this.flush(true); this.on = false; this.port.postMessage({ done: true }); }
+      else if (this.on && e.data?.type === "startAt") {
+        const frame = e.data.frame;
+        if (!this.scheduled || this.startFrame !== null || !Number.isSafeInteger(frame) || frame < 0) {
+          this.on = false; this.port.postMessage({error:"Invalid WAV start frame"});
+        } else this.startFrame = frame;
+      }
       else if (this.on && e.data?.type === "stopAt") {
         const frame = e.data.frame;
         if (!Number.isSafeInteger(frame) || frame < 0) {
@@ -415,6 +423,25 @@ class SY1Recorder extends AudioWorkletProcessor {
     const L = inp && inp[0], R = inp && (inp[1] || inp[0]);
     const len = outputs?.[0]?.[0]?.length ?? L?.length ?? 128;
     const frame = typeof currentFrame === "number" ? currentFrame : Math.round(currentTime * sampleRate);
+    // The shared renderer owns the take boundary. Before it is scheduled,
+    // readiness is a callback receipt, not PCM capture. Count-in and graph
+    // startup quanta are outside the take; never splice a gap inside a take.
+    let offset = 0;
+    if (this.scheduled && this.first) {
+      if (!this.readySent) { this.readySent = true; this.port.postMessage({ready:true}); }
+      if (this.startFrame === null || frame + len <= this.startFrame) {
+        if (this.stopFrame !== null && frame + len >= this.stopFrame) {
+          this.on = false; this.port.postMessage({done:true}); return false;
+        }
+        return true;
+      }
+      if (frame > this.startFrame) {
+        this.on = false;
+        this.port.postMessage({error:"WAV recorder missed scheduled start frame",expectedFrame:this.startFrame,actualFrame:frame,quantum:len});
+        return false;
+      }
+      offset = this.startFrame - frame;
+    }
     if (this.external && this.first) {
       if (!L || !R || L.length !== len || R.length !== len || !len) {
         this.warmFrames = 0; this.warmNext = null; return true;
@@ -443,9 +470,13 @@ class SY1Recorder extends AudioWorkletProcessor {
     }
     const captureLen = this.stopFrame === null ? len : Math.max(0, Math.min(len, this.stopFrame - frame));
     const reachedStop = this.stopFrame !== null && frame + captureLen >= this.stopFrame;
+    if (captureLen <= offset && this.scheduled) {
+      if (reachedStop) { this.on = false; this.port.postMessage({done:true}); return false; }
+      return true;
+    }
     this.nextFrame = frame + captureLen; this.previousTime = currentTime;
-    if (this.first) { this.first = false; this.port.postMessage({ start: currentTime, frame, warmGaps:this.warmGaps }); }
-    for (let i = 0; i < captureLen; i++) {
+    if (this.first) { this.first = false; this.port.postMessage({ start: (frame+offset)/sampleRate, frame:frame+offset, warmGaps:this.warmGaps }); }
+    for (let i = offset; i < captureLen; i++) {
       if (!this.n) this.chunkFrame = frame + i;
       this.l[this.n] = L ? L[i] : 0; this.r[this.n] = R ? R[i] : 0; this.n++;
       if (this.n === this.l.length) { this.flush(reachedStop && i === captureLen - 1); if (!this.on) return false; }

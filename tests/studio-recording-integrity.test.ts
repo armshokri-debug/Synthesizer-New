@@ -122,3 +122,49 @@ for(const delta of [0,256]) {
     expect(fault.error).toContain("discontinuity");
   });
 }
+
+
+for(const rate of [44100,48000]) {
+  test("scheduled capture excludes startup clock gaps and starts at exact sub-quantum frame: "+rate,()=>{
+    const messages:any[]=[];let Processor:any;
+    const context={Float32Array,currentFrame:0,currentTime:0,sampleRate:rate,
+      AudioWorkletProcessor:class{port={postMessage:(data:any)=>messages.push(data),onmessage:(_e:any)=>{}};},
+      registerProcessor:(_name:string,ctor:any)=>{Processor=ctor;}};
+    runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js",import.meta.url),"utf8"),context);
+    const rec=new Processor({processorOptions:{pooled:true,scheduled:true}});
+    const input=[[Float32Array.from({length:128},(_,i)=>i),new Float32Array(128).fill(.5)]];
+    const render=(frame:number)=>{context.currentFrame=frame;context.currentTime=frame/rate;return rec.process(input);};
+    expect(render(0)).toBe(true);
+    expect(render(0)).toBe(true);
+    expect(render(256)).toBe(true);
+    expect(messages).toEqual([{ready:true}]);
+    rec.port.onmessage({data:{type:"startAt",frame:551}});
+    expect(render(384)).toBe(true);
+    expect(render(512)).toBe(true);
+    expect(messages[1].frame).toBe(551);
+    expect(render(640)).toBe(true);
+    rec.port.onmessage({data:{type:"stopAt",frame:800}});
+    expect(render(768)).toBe(false);
+    const chunk=validateCaptureChunk(messages.find(m=>m.l),551)!;
+    expect(chunk.count).toBe(249);
+    expect(chunk.left[0]).toBe(39);
+    expect(messages.at(-1).done).toBe(true);
+  });
+}
+for(const kind of ["late","repeat","gap"]) {
+  test("scheduled capture rejects "+kind+" at or inside the take",()=>{
+    const messages:any[]=[];let Processor:any;
+    const context={Float32Array,currentFrame:0,currentTime:0,sampleRate:48000,
+      AudioWorkletProcessor:class{port={postMessage:(data:any)=>messages.push(data),onmessage:(_e:any)=>{}};},
+      registerProcessor:(_name:string,ctor:any)=>{Processor=ctor;}};
+    runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js",import.meta.url),"utf8"),context);
+    const rec=new Processor({processorOptions:{scheduled:true}});
+    const input=[[new Float32Array(128),new Float32Array(128)]];
+    const render=(frame:number)=>{context.currentFrame=frame;context.currentTime=frame/48000;return rec.process(input);};
+    expect(render(0)).toBe(true);
+    rec.port.onmessage({data:{type:"startAt",frame:256}});
+    if(kind==="late")expect(render(384)).toBe(false);
+    else {expect(render(256)).toBe(true);expect(render(kind==="repeat"?256:512)).toBe(false);}
+    expect(messages.at(-1).error).toContain(kind==="late"?"missed scheduled start":"discontinuity");
+  });
+}

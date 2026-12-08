@@ -116,6 +116,7 @@ interface LiveRecorderSession {
   captureFault?: string;
   startAt: number | null;
   cancelReady?: () => void;
+  scheduled?: boolean;
 }
 
 export interface ScheduledDispatchRecord {
@@ -787,7 +788,7 @@ export class SY1StudioEngine {
         if (epoch !== this.transportEpoch) return;
         // The graph and its capacity check are complete. Do not collect silent
         // PCM or run the recorder during expensive graph preparation.
-        if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
+        if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output, true))
           throw Error("Shared Studio WAV capture unavailable");
       },requestedAt,requestedEpoch,trace);
       if (epoch !== this.transportEpoch) return;
@@ -806,7 +807,12 @@ export class SY1StudioEngine {
       }
       if (this.recording) {
         this.recordingStartAt = startAt;
-        if (this.recorder) this.recorder.startAt = startAt;
+        if (this.recorder) {
+          const rec=this.recorder;
+          if(rec.captureFault)throw Error(rec.captureFault);
+          rec.startAt=startAt;
+          if(rec.scheduled)rec.node.port.postMessage({type:"startAt",frame:transport.startFrame});
+        }
         this.sharedDrumTake=transport.createDrumTake();
       }
     } catch (reason) {
@@ -2997,7 +3003,7 @@ export class SY1StudioEngine {
   }
 
   // ------------------------------------------------------- live WAV recorder ---
-  private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap): Promise<boolean> {
+  private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap, scheduled = false): Promise<boolean> {
     if (this.recorder || !ctx || !source || source.context !== ctx) return false;
     const epoch=this.transportEpoch;
     const shared=this.sharedTransportActive();
@@ -3013,7 +3019,7 @@ export class SY1StudioEngine {
       channelCount: 2,
       channelCountMode: "explicit",
       channelInterpretation: "speakers",
-      processorOptions: { pooled: this.sharedTransportActive() }
+      processorOptions: { pooled: this.sharedTransportActive(), scheduled }
     });
     const sink = ctx.createGain();
     sink.gain.value = 0;
@@ -3027,6 +3033,7 @@ export class SY1StudioEngine {
       frames: 0,
       bpm: this.bpm,
       firstFrame:null,
+      scheduled,
       startAt:null
     };
 
@@ -3047,9 +3054,13 @@ export class SY1StudioEngine {
     node.onprocessorerror=()=>fault("Studio WAV processor failed");
     node.port.onmessage = (e) => {
       const d = e.data;
+      if(d?.ready===true && scheduled){settleReady?.(true);return;}
       if(d && Number.isFinite(d.start)){
         if(rec.firstFrame!==null || !Number.isSafeInteger(d.frame) || d.frame<0){
           fault("Invalid WAV capture start frame");return;
+        }
+        if(scheduled && (rec.startAt===null || d.frame!==Math.round(rec.startAt*ctx.sampleRate))){
+          fault("WAV capture did not start at the scheduled renderer frame");return;
         }
         rec.firstFrame=d.frame;
         settleReady?.(true);
