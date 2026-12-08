@@ -87,9 +87,11 @@ try{
   await e.loadProject(persisted);
   const unfrozen=await start('unfreeze');
   const unfreezeError=compare(unfrozen,reference,'unfreeze');
-  let recordBlocked=false;try{await e.record({midiOnly:true});}catch{recordBlocked=true;}
-  check(recordBlocked,'unqualified shared automation record must remain gated');
-  return {liveError,restoreError,freezeError,unfreezeError,faults,recordBlocked,rate:reference.rate};
+  await e.record({midiOnly:true});
+  await wait(()=>e.getTransportSnapshot().recording&&e.getTransportSnapshot().playing,'non-automation shared record');
+  await e.stop();
+  await wait(()=>!e.getTransportSnapshot().recording&&!e.getTransportSnapshot().playing,'non-automation shared record stop');
+  return {liveError,restoreError,freezeError,unfreezeError,faults,recordModeOffRecordAllowed:true,rate:reference.rate};
  })()`);
  assert.deepEqual(result.faults,[]);
  console.log('PASS shared live sample-aligned automation, restore and freeze/unfreeze',JSON.stringify(result));
