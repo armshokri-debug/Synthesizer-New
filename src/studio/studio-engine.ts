@@ -309,15 +309,15 @@ export class SY1StudioEngine {
   }
 
   /** Deep copy of a validated automation map (validator output is frozen). */
-  private cloneAutomationSnapshot(value: ProjectAutomation | undefined): unknown {
-    if (!value) return {};
+  private cloneAutomationSnapshot(value: ProjectAutomation | undefined): ProjectAutomation {
+    if (!value) return Object.freeze(Object.create(null)) as ProjectAutomation;
     const copy: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
     for (const [trackId, params] of Object.entries(value)) {
       const lanes: Record<string, AutomationPoint[]> = Object.create(null);
       for (const [paramId, points] of Object.entries(params)) lanes[paramId] = points.map(point => ({ ...point }));
-      copy[trackId] = lanes;
+      copy[trackId] = Object.freeze(lanes) as unknown as Record<string, AutomationPoint[]>;
     }
-    return copy;
+    return Object.freeze(copy) as unknown as ProjectAutomation;
   }
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
   private openingNeedsGesture=false;
