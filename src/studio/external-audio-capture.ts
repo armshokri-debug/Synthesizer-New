@@ -55,6 +55,7 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
     processorOptions: { pooled: true }
   });
   let closed = false, stopping = false, requestedEnd: number | undefined;
+  let firstReceipt = -1, finalFrames = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resolveReady!: (value: ExternalAudioCapture) => void, rejectReady!: (error: Error) => void;
   let resolveTake!: (value: ExternalAudioTake) => void, rejectTake!: (error: Error) => void;
@@ -95,12 +96,12 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
     }
     requestedEnd = endFrame; stopping = true; clearTimeout(timer);
     timer = setTimeout(() => fail(Error("Audio input stop acknowledgement missing")), 2000);
-    try { node.port.postMessage("stop"); } catch (error) { fail(error); }
+    try { node.port.postMessage(endFrame === undefined ? "stop" : { type: "stopAt", frame: endFrame }); } catch (error) { fail(error); }
     return finished;
   };
   const handle: ExternalAudioCapture = {
-    get firstFrame() { return capture.firstFrame!; },
-    get frames() { return capture.frames; },
+    get firstFrame() { return firstReceipt; },
+    get frames() { return closed ? finalFrames : capture.frames; },
     finished, stop, cancel
   };
   node.onprocessorerror = () => fail(Error("Audio input processor failed"));
@@ -110,13 +111,13 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
     try {
       if (data?.error) throw Error(String(data.error));
       if (data && Number.isFinite(data.start)) {
-        capture.begin(data.frame); clearTimeout(timer); resolveReady(handle);
+        capture.begin(data.frame); firstReceipt = data.frame; clearTimeout(timer); resolveReady(handle);
       }
       if (data?.l) {
         if (!capture.full) capture.append(data);
         if (capture.full && !stopping) {
           void stop(capture.firstFrame! + capture.frames);
-        } else if (data.pooled && !stopping) {
+        } else if (data.pooled && !capture.full) {
           const left = new Float32Array(8192), right = new Float32Array(8192);
           node.port.postMessage({ type: "buffer", left, right }, [left.buffer, right.buffer]);
         }
@@ -128,7 +129,7 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
         const result = capture.window(firstFrame, endFrame);
         const wav = encodeWav(result.chunks, result.frames, ctx.sampleRate);
         const take = { wav, sampleRate: ctx.sampleRate, firstFrame, endFrame, frames: result.frames };
-        cleanup(); resolveTake(take);
+        finalFrames = take.frames; cleanup(); resolveTake(take);
       }
     } catch (error) { fail(error); }
   };

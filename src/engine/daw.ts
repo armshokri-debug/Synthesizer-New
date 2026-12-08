@@ -363,12 +363,20 @@ class SY1Recorder extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.on = true; this.n = 0; this.first = true;
-    this.nextFrame = null; this.chunkFrame = 0;
+    this.nextFrame = null; this.chunkFrame = 0; this.stopFrame = null;
     this.pooled = options?.processorOptions?.pooled === true;
     this.pool = this.pooled ? Array.from({length: 8}, () => [new Float32Array(8192), new Float32Array(8192)]) : [];
     this.l = new Float32Array(8192); this.r = new Float32Array(8192);
     this.port.onmessage = (e) => {
       if (e.data === "stop") { this.flush(true); this.on = false; this.port.postMessage({ done: true }); }
+      else if (this.on && e.data?.type === "stopAt") {
+        const frame = e.data.frame;
+        if (!Number.isSafeInteger(frame) || frame < 0) {
+          this.on = false; this.port.postMessage({error:"Invalid WAV stop frame"});
+        } else if (this.nextFrame !== null && frame <= this.nextFrame) {
+          this.flush(true); this.on = false; this.port.postMessage({done:true});
+        } else this.stopFrame = frame;
+      }
       else if(this.pooled && this.on && e.data?.type === "buffer" &&
           e.data.left?.length === 8192 && e.data.right?.length === 8192 && this.pool.length < 8)
         this.pool.push([e.data.left,e.data.right]);
@@ -405,13 +413,16 @@ class SY1Recorder extends AudioWorkletProcessor {
       this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely"});
       return false;
     }
-    this.nextFrame = frame + len;
+    const captureLen = this.stopFrame === null ? len : Math.max(0, Math.min(len, this.stopFrame - frame));
+    const reachedStop = this.stopFrame !== null && frame + captureLen >= this.stopFrame;
+    this.nextFrame = frame + captureLen;
     if (this.first) { this.first = false; this.port.postMessage({ start: currentTime, frame }); }
-    for (let i = 0; i < len; i++) {
+    for (let i = 0; i < captureLen; i++) {
       if (!this.n) this.chunkFrame = frame + i;
       this.l[this.n] = L ? L[i] : 0; this.r[this.n] = R ? R[i] : 0; this.n++;
-      if (this.n === this.l.length) { this.flush(); if (!this.on) return false; }
+      if (this.n === this.l.length) { this.flush(reachedStop && i === captureLen - 1); if (!this.on) return false; }
     }
+    if (reachedStop) { this.flush(true); this.on = false; this.port.postMessage({done:true}); return false; }
     if (this.n >= 8064) this.flush();
     return this.on;
   }

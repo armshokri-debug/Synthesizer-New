@@ -47,3 +47,25 @@ for (const pooled of [false, true]) {
     expect(messages.at(-1).error).toContain("discontinuity");
   });
 }
+
+for (const pooled of [false, true]) {
+  test("recorder stopAt waits for an exact future sample: pooled=" + pooled, () => {
+    const messages: any[] = [];
+    let Processor: any;
+    const context = {
+      Float32Array, currentFrame: 1000, currentTime: 1000 / 48000, sampleRate: 48000,
+      AudioWorkletProcessor: class { port = { postMessage: (data: any) => messages.push(data), onmessage: (_e: any) => {} }; },
+      registerProcessor: (_name: string, ctor: any) => { Processor = ctor; }
+    };
+    runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js", import.meta.url), "utf8"), context);
+    const recorder = new Processor({ processorOptions: { pooled } });
+    const input = [[new Float32Array(128).fill(.25), new Float32Array(128).fill(-.5)]];
+    expect(recorder.process(input)).toBe(true);
+    recorder.port.onmessage({data:{type:"stopAt",frame:1167}});
+    expect(messages.some(m=>m.done)).toBe(false);
+    context.currentFrame=1128;context.currentTime=1128/48000;
+    expect(recorder.process(input)).toBe(false);
+    expect(validateCaptureChunk(messages.find(m=>m.l),1000)?.count).toBe(167);
+    expect(messages.at(-1).done).toBe(true);
+  });
+}

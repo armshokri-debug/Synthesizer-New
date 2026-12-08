@@ -32,7 +32,9 @@ function draw(asset: AudioAsset, saved: boolean) {
   const audio = document.createElement("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = url;
   audio.addEventListener("play", () => { for (const other of list.querySelectorAll("audio")) if (other !== audio) other.pause(); });
   const download = document.createElement("a"); download.href = url; download.download = asset.id + ".wav"; download.textContent = "Download WAV";
-  row.append(title, meta, canvas, audio, download); list.prepend(row);
+  const play = document.createElement("button"); play.textContent = "Play take";
+  play.onclick = () => { void audio.play().catch(e => message("Playback failed: " + String(e))); };
+  row.append(title, meta, canvas, audio, play, download); list.prepend(row);
 }
 async function load() {
   record.disabled = true;
