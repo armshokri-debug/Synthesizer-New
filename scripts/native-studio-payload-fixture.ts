@@ -26,16 +26,24 @@ try {
   const region=tracks[0].getRegions(engine.getTotalTicks())[0];
   tracks[0].setRegions([{...region,loop:true,offset:2,length:1920,sourceLength:480}]);
   engine.setLoopRange(1,2);
+  engine.replaceProjectAutomation({
+    [tracks[0].id]:{
+      volume:[{tick:0,value:.2,curve:"linear"},{tick:48,value:.8,curve:"stepped"},{tick:96,value:.5,curve:"stepped"}],
+      pan:[{tick:0,value:-.25,curve:"linear"},{tick:96,value:.25,curve:"stepped"}]
+    }
+  },engine.projectSession.getGeneration());
   tracks[1].setParam('oriental','on');tracks[1].setTrackCustomTuning([0,15,0,-20,0,0,0,0,0,0,0,0]);
   mapCcToParam(MACRO_BASE,'cutoff');
   mapCcToParam(MACRO_BASE+15,'volume');
   mapCcToParam(MACRO_BASE+1,'tuning'); // intentionally unsupported: tuning requires retuning active notes
-  const payload=engine.exportNativePlayback();
+  const payload=engine.exportNativePlayback({automationRenderer:true});
   assert.deepEqual(payload.tracks.map(t=>t.nativePatch.macros.map(m=>m.slot)),[[],[],[0,15],[]]);
   assert.equal(payload.tracks[2].nativePatch.macros[0].key,'cutoff');
   assert.equal(payload.tracks[2].nativePatch.macros[0].log,true);
   const project=engine.exportProject();
   assert.equal(payload.focusedTrackIndex,2);
+  assert.equal(payload.editableProject.version,2);
+  assert.deepEqual(payload.tracks[0].automation,payload.editableProject.automation[tracks[0].id]);
   assert.equal(payload.tracks[1].midiChannel,2);
   assert.deepEqual(payload.tracks.map(t=>t.events),project.tracks.map(t=>t.events));
   assert.deepEqual(payload.tracks.map(t=>t.nativePatch.machine),machines);
@@ -53,6 +61,10 @@ try {
   writeFileSync(process.argv[2],JSON.stringify(payload));
   const sent:{name:string,args:any}[]=[];
   let connected=true;
+  // The Node fixture loader has no Vite import.meta.env; emulate the
+  // candidate bundle's explicit native-renderer capability for this bridge.
+  const exportNativePlayback=engine.exportNativePlayback.bind(engine);
+  engine.exportNativePlayback=()=>exportNativePlayback({automationRenderer:true});
   const control=createNativeStudioControl(engine,(name,args)=>{
     if(!connected)return false;
     sent.push({name,args:JSON.parse(JSON.stringify(args))});return true;

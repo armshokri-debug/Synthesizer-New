@@ -29,6 +29,41 @@ inline bool decodeStudioMixer(const juce::var& payload,size_t expectedCount,rebu
   if(!next.valid())return false;out=next;return true;
 }
 
+// Decode immutable mixer lanes on the control thread. The native renderer
+// accepts volume/pan until instrument and FX parameter queues have native parity.
+inline bool decodeStudioAutomationLane(const juce::var& raw,double lo,double hi,
+                                       rebuild::StudioAutomationLane& out) {
+  if(raw.isVoid()){out.clear();return true;}
+  if(!raw.isArray()||raw.size()>int(rebuild::studioAutomationLaneLimit))return false;
+  rebuild::StudioAutomationLane next;next.reserve(static_cast<size_t>(raw.size()));
+  for(const auto& item:*raw.getArray()) {
+    if(!item.isObject())return false;
+    const auto number=[](const juce::var& v,double minimum,double maximum,double& dst){
+      if(!v.isDouble()&&!v.isInt()&&!v.isInt64())return false;
+      dst=double(v);return std::isfinite(dst)&&dst>=minimum&&dst<=maximum;
+    };
+    double tick=0,value=0;
+    if(!number(item.getProperty("tick",{}),0,512*4*rebuild::StudioPlayback::ppq,tick)||
+       std::floor(tick)!=tick||!number(item.getProperty("value",{}),lo,hi,value))return false;
+    const auto curve=item.getProperty("curve","linear").toString();
+    if(curve!="linear"&&curve!="stepped")return false;
+    next.push_back({static_cast<int64_t>(tick),value,curve=="stepped"});
+  }
+  if(!rebuild::validStudioAutomation(next,lo,hi))return false;
+  out=std::move(next);return true;
+}
+inline bool decodeStudioAutomation(const juce::var& raw,rebuild::StudioPlaybackTrack& track) {
+  if(raw.isVoid())return true;
+  if(!raw.isObject())return false;
+  const auto& properties=raw.getDynamicObject()->getProperties();
+  for(int i=0;i<properties.size();++i) {
+    const auto key=properties.getName(i).toString();
+    if(key!="volume"&&key!="pan")return false;
+  }
+  return decodeStudioAutomationLane(raw.getProperty("volume",{}),0,1,track.volumeAutomation)&&
+         decodeStudioAutomationLane(raw.getProperty("pan",{}),-1,1,track.panAutomation);
+}
+
 // Optional full editable V12 document. Legacy prepared sessions without it
 // remain readable. Check the shared render fields before accepting a document;
 // the original TypeScript project validator validates region source coordinates
@@ -37,8 +72,14 @@ inline bool validStudioEditableProject(const juce::var& session) {
   const auto doc=session.getProperty("editableProject",{});
   if(doc.isVoid())return true;
   if(!doc.isObject()||doc.getProperty("format",{}).toString()!="sy1-studio-project"||
-     doc.getProperty("version",{}).toString()!="1"||
+     (doc.getProperty("version",{}).toString()!="1"&&doc.getProperty("version",{}).toString()!="2")||
      !doc.getProperty("id",{}).isString()||doc.getProperty("id",{}).toString().isEmpty())return false;
+  const auto projectAutomation=doc.getProperty("automation",{});
+  const auto documentVersion=doc.getProperty("version",{}).toString();
+  if((!projectAutomation.isVoid()&&!projectAutomation.isObject())||
+     (documentVersion=="1"&&!projectAutomation.isVoid())||
+     (documentVersion=="2"&&!projectAutomation.isObject()))return false;
+  size_t automationPoints=0;
   const auto renderTracks=session.getProperty("tracks",{}), editTracks=doc.getProperty("tracks",{});
   if(!renderTracks.isArray()||!editTracks.isArray()||renderTracks.size()<1||
      renderTracks.size()>int(rebuild::StudioPlayback::maxLiveTracks)||renderTracks.size()!=editTracks.size())return false;
@@ -55,6 +96,19 @@ inline bool validStudioEditableProject(const juce::var& session) {
     if(!et.isObject()||!rt.isObject()||id.isEmpty()||id.length()>64||ids.contains(id)||
        rt.getProperty("trackId",{}).toString()!=id)return false;
     ids.add(id);
+    const auto expectedAutomation=projectAutomation.isObject()?projectAutomation.getProperty(id,{}):juce::var{};
+    const auto actualAutomation=rt.getProperty("automation",{});
+    if(expectedAutomation.isVoid()) {
+      if(!actualAutomation.isVoid())return false;
+    } else {
+      if(!expectedAutomation.isObject()||!actualAutomation.isObject()||
+         juce::JSON::toString(expectedAutomation,true)!=juce::JSON::toString(actualAutomation,true))return false;
+      rebuild::StudioPlaybackTrack decoded;
+      if(!decodeStudioAutomation(actualAutomation,decoded))return false;
+      const auto points=decoded.volumeAutomation.size()+decoded.panAutomation.size();
+      if(points>rebuild::studioAutomationProjectLimit-automationPoints)return false;
+      automationPoints+=points;
+    }
     for(const auto* key:{"volume","pan","mute","solo","midiChannel"})
       if(rt.getProperty(key,{})!=et.getProperty(key,{}))return false;
     const auto patch=rt.getProperty("nativePatch",{});
@@ -65,6 +119,12 @@ inline bool validStudioEditableProject(const juce::var& session) {
     const auto regions=et.getProperty("regions",{});
     if(!regions.isVoid()&&!regions.isArray())return false;
   }
+  if(projectAutomation.isObject()) {
+    const auto& properties=projectAutomation.getDynamicObject()->getProperties();
+    for(int i=0;i<properties.size();++i)
+      if(!ids.contains(properties.getName(i).toString()))return false;
+  }
+  if(documentVersion=="2"&&!automationPoints)return false;
   return true;
 }
 
@@ -278,6 +338,7 @@ inline std::unique_ptr<rebuild::StudioPlayback> prepareStudioPlayback(
     if(!decodePatch(raw.getProperty("nativePatch",{}),patch))return {};
     rebuild::StudioPlaybackTrack track;
     if(!numeric(raw.getProperty("volume",{}),0,1,track.volume)||!numeric(raw.getProperty("pan",{}),-1,1,track.pan))return {};
+    if(!decodeStudioAutomation(raw.getProperty("automation",{}),track))return {};
     const auto mute=raw.getProperty("mute",false),solo=raw.getProperty("solo",false);
     if(!mute.isBool()||!solo.isBool())return {};
     track.mute=bool(mute);track.solo=bool(solo);

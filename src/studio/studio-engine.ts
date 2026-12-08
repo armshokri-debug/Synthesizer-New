@@ -872,9 +872,13 @@ export class SY1StudioEngine {
   private nativeCountInBeat=0;
   acceptNativeTransport(tick:number,playing:boolean,recording:boolean,countInBeat=0):void {
     if(!this.nativeSession)return;
-    const changed=this.playing!==playing||this.recording!==recording||(!playing&&this.playheadTick!==tick);
+    const wasRecording=this.recording;
+    const changed=this.playing!==playing||wasRecording!==recording||(!playing&&this.playheadTick!==tick);
     this.nativeCountInBeat=playing&&Number.isInteger(countInBeat)&&countInBeat>=1&&countInBeat<=4?countInBeat:0;
     this.playheadTick=Math.max(0,Math.min(this.getTotalTicks(),tick));this.playing=playing;this.recording=recording;
+    if(!wasRecording&&recording)this.beginAutomationCapture();
+    else if(wasRecording&&!recording)this.finishAutomationCapture();
+    if(recording&&playing)this.advanceAutomationLatch(this.playheadTick);
     if(changed)this.notify();
   }
   private playing = false;
@@ -1820,10 +1824,12 @@ export class SY1StudioEngine {
    * automation; the shared WASM and native renderers still refuse it. */
   private assertLocalAutomationRenderer(): void {
     if (!hasProjectAutomation(this.projectAutomation)) return;
-    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
-    if (this.sharedTransportActive() || this.nativeSession) {
-      throw Error("Automation renderer is not enabled for the shared/native renderer in this candidate.");
-    }
+    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+      throw Error("Instrument/FX automation renderer is not enabled.");
+    const sharedEnabled=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
+    const nativeEnabled=!!this.nativeSession&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+    if((this.sharedTransportActive()&&!sharedEnabled)||(this.nativeSession&&!nativeEnabled))
+      throw Error("Automation renderer is not enabled for this shared/native candidate.");
   }
 
   async play(countInSeconds = 0): Promise<void> {
@@ -1909,8 +1915,8 @@ export class SY1StudioEngine {
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
     const sharedAutomationCandidate=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
     const recordingAutomation=this.automationRecordModeValue==="touch"||this.automationRecordModeValue==="latch";
-    if(this.nativeSession&&recordingAutomation)
-      throw Error("Native Touch/Latch automation recording is not enabled.");
+    if(this.nativeSession&&recordingAutomation&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE!=="1")
+      throw Error("Native Touch/Latch automation recording is not enabled in this build.");
     if(this.sharedTransportActive()&&recordingAutomation&&!sharedAutomationCandidate)
       throw Error("Shared Touch/Latch automation recording is not enabled in this renderer.");
     if(sharedAutomationCandidate){
@@ -3247,8 +3253,9 @@ export class SY1StudioEngine {
    * complete; never send a partial project or silently fall back to web audio.
    * The current native endpoint consumes host PPQ, not the Studio loop clock.
    */
-  exportNativePlayback() {
-    requireAutomationRenderer(this.projectAutomation);
+  exportNativePlayback(options: {automationRenderer?: boolean} = {}) {
+    const automationEnabled=options.automationRenderer??import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+    requireAutomationRenderer(this.projectAutomation,automationEnabled);
     const project = this.exportProject();
     return preparedPlayback(project, data => {
       const track = this.getTrack(data.id);
@@ -3745,7 +3752,7 @@ export class SY1StudioEngine {
   async bounceSharedArrangementWav() {
     // The candidate is built with a fresh, matching automation ABI. Older
     // checked-in binaries remain gated until the release qualification.
-    if(import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION!=="1")requireAutomationRenderer(this.projectAutomation);
+    requireAutomationRenderer(this.projectAutomation,import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1");
     if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
     const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;

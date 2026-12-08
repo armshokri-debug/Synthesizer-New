@@ -1,7 +1,7 @@
 import {describe,expect,test} from "bun:test";
 import {createStudioEngine} from "../src/studio/studio-engine";
 import {validateStudioProject,parseStudioProjectJson,serializeStudioProject} from "../src/studio/project-io";
-import {validateProjectAutomation} from "../src/studio/automation-project";
+import {validateProjectAutomation,requireAutomationRenderer} from "../src/studio/automation-project";
 
 function fails(fn:()=>unknown):boolean {try{fn();return false;}catch{return true;}}
 function fixture() {
@@ -32,6 +32,21 @@ describe("automation project persistence boundary",()=>{
       {[id]:{unrecognized:automation[id].volume}},
       {[id]:{volume:[]}}
     ])expect(validateStudioProject({...project,version:2,automation:bad}).ok).toBe(false);
+    engine.dispose();
+  });
+  test("native candidate accepts mixer lanes but refuses unsupported renderer parameters",()=>{
+    const {engine,project,automation}=fixture();
+    const snapshot=validateProjectAutomation(automation,project.tracks,project.bars*1920);
+    expect(fails(()=>requireAutomationRenderer(snapshot))).toBe(true);
+    expect(fails(()=>requireAutomationRenderer(snapshot,true))).toBe(false);
+    const unsupported=validateProjectAutomation({[project.tracks[0].id]:{
+      "instrument:cutoff":[{tick:0,value:100,curve:"linear" as const}]
+    }},project.tracks,project.bars*1920);
+    expect(fails(()=>requireAutomationRenderer(unsupported,true))).toBe(true);
+    engine.replaceProjectAutomation(automation,engine.projectSession.getGeneration());
+    const payload=engine.exportNativePlayback({automationRenderer:true});
+    expect(payload.editableProject.version).toBe(2);
+    expect(payload.tracks[0].automation).toEqual(automation[project.tracks[0].id]);
     engine.dispose();
   });
   test("validated snapshots are immutable and independent from caller data",()=>{
