@@ -38,6 +38,7 @@ jobs:
           bash native/web/build.sh public/shared-studio
           node native/web/automation-wasm-test.mjs public/shared-studio/studio.wasm
           node native/web/automation-adapter-test.mjs public/shared-studio
+          npm run test:wasm
       - run: npm run build:studio
         env:
           VITE_MOWJ_SHARED_AUTOMATION: '1'

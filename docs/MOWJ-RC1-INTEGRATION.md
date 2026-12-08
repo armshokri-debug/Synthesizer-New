@@ -20,3 +20,6 @@ All enabled workflows must finish successfully on the same SHA. Existing suites 
 7. Automation editor/legacy offline PCM and browser gestures.
 
 The candidate stays opt-in. Do not promote it based on an earlier branch's green result. No Pages publish, merge to Main, hardware claims or release authorization. Physical iPad/Ableton testing, sustained zero-dropout/deadline qualification and full preset parity remain separate. Review any failed or skipped gates before requesting release approval.
+
+## RC1 gate correction
+Run 48123762963 passed lint, all 321 unit tests and controls, then rejected the V2 fixture against the pinned pre-automation WASM. Preserve fail-closed ABI validation. The shared regression now explicitly generates a genuine V1 project, while the default native host fixture continues to exercise V2. Run the same V1 regression against freshly built automation WASM in addition to existing V2 ABI/adapter/browser PCM probes. No renderer or DSP behavior is changed. Fresh exact-head CI is required.
