@@ -12,7 +12,7 @@ export interface MidiInputInfo {
   name: string;
 }
 
-export type MidiInputInterceptor = (cmd: number, d1: number, d2: number, channel: number) => boolean;
+export type MidiInputInterceptor = (cmd: number, d1: number, d2: number, channel: number, receivedAtMs?: number) => boolean;
 let inputInterceptor: MidiInputInterceptor | null = null;
 
 export function setMidiInputInterceptor(fn: MidiInputInterceptor | null): void {
@@ -134,6 +134,12 @@ export function selectLearnParam(paramKey: string): void {
   cc.selectLearnParam(paramKey);
 }
 
+/** Web MIDI event time in the performance clock domain; never invent one. */
+export function readMidiInputTimestamp(event: {timeStamp?: unknown}): number | undefined {
+  const t=event.timeStamp;
+  return typeof t==="number" && Number.isFinite(t) && t>=0 ? t : undefined;
+}
+
 // Allocation-free MIDI message handler
 function handleMidiMessage(e: any): void {
   const data = e.data;
@@ -166,7 +172,7 @@ function dispatchMidi(e: any, data: any): void {
 
   if (inputInterceptor) {
     if (activityBlinkCallback) activityBlinkCallback();
-    if (inputInterceptor(cmd, d1, d2, ch)) return;
+    if (inputInterceptor(cmd, d1, d2, ch, readMidiInputTimestamp(e))) return;
   }
 
   const selectedChannel = cc.getMidiChannel();
