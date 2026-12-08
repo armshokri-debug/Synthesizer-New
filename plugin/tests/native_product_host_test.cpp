@@ -9,6 +9,7 @@
 #include <ctime>
 #include <thread>
 #include <atomic>
+#include <vector>
 
 namespace {
 using namespace Steinberg;
@@ -467,7 +468,7 @@ void nativeStudioAutomationBridge() {
     auto reference=sy1::product::prepareStudioPlayback(rate,baseline);
     auto candidate=sy1::product::prepareStudioPlayback(rate,automated);
     assert(reference&&candidate&&reference->trackCount()==1&&candidate->trackCount()==1);
-    const int frames=4096;
+    const int frames=8192;
     std::vector<float> baseL(frames),baseR(frames),autoL(frames),autoR(frames);
     for(int start=0;start<frames;start+=block) {
       const int n=std::min(block,frames-start);
