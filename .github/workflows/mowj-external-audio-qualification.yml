@@ -1,7 +1,7 @@
 name: External audio recording qualification
 on:
   push:
-    branches: [dev/validate-audio-track-assets]
+    branches: [dev/validate-audio-track-assets, dev/validate-mixer-audio]
   workflow_dispatch:
 permissions:
   contents: read
