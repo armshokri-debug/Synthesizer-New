@@ -250,4 +250,35 @@ static void arpCapture(double rate){
  std::printf("PASS actual ABI ARP trace 11 synths, 3 divisions, %.0f Hz; exact note gates and no raw key duplication\\n",rate);
 }
 
-int main(){for(double r:{44100.,48000.}){arpCapture(r);outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+static void automationAbi(double rate){
+ assert(sy1_web_init(rate));
+ assert(!sy1_web_automation_point(0,0,0,.2,0));
+ const int length=int(rate*.1);
+ assert(sy1_web_frozen_begin(length,120,.5,0,0,0));
+ std::fill_n(sy1_web_frozen_left(),length,.25f);
+ std::fill_n(sy1_web_frozen_right(),length,-.125f);
+ assert(sy1_web_frozen_commit());
+ assert(sy1_web_automation_point(0,0,0,.2,0));
+ assert(!sy1_web_automation_point(0,0,0,.2,0));
+ assert(!sy1_web_automation_point(0,1,0,2,0));
+ assert(!sy1_web_automation_point(0,2,0,.5,0));
+ assert(!sy1_web_automation_point(0,0,1,.5,2));
+ assert(sy1_web_automation_point(0,0,48,.8,1));
+ assert(sy1_web_automation_point(0,1,0,0,1));
+ assert(sy1_web_ready(0,0));
+ assert(!sy1_web_automation_point(0,0,96,.4,1));
+ assert(sy1_web_transport_end(0,120,1,0,0,0,.2));
+ for(int pos=0;pos<length;){
+   const int n=std::min(128,length-pos);
+   rt=true;assert(sy1_web_render_clocked(n,0));
+   for(int j=0;j<n;++j){
+     const double gain=.2+.6*std::min(1.,(pos+j)*20./rate);
+     assert(std::abs(sy1_web_left()[j]-.25*gain)<1e-7);
+     assert(std::abs(sy1_web_right()[j]+.125*gain)<1e-7);
+   }
+   rt=false;pos+=n;
+ }
+ sy1_web_destroy();
+ std::printf("PASS: automation ABI setup rejection and analytical PCM at %.0f Hz\n",rate);
+}
+int main(){for(double r:{44100.,48000.}){automationAbi(r);arpCapture(r);outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}

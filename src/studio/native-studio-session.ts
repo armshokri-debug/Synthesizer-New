@@ -9,7 +9,7 @@ import { STUDIO_MACRO_KEYS } from './studio-macro-keys';
 // edit is published at the current beat; a mixer edit uses the separate mailbox.
 export function createNativeStudioSession(engine:SY1StudioEngine, control:ReturnType<typeof createNativeStudioControl>,
   send:(name:string,args:unknown)=>boolean, error:(message:string)=>void) {
-  let open=false, graphKey='', mixerKey='', pending=false, suppress=false, rejected=false, beat=0, playing=false;
+  let open=false, graphKey='', mixerKey='', automationKey='', pending=false, suppress=false, rejected=false, beat=0, playing=false;
   let held=new Set<number>();
   let previewId:string|null=null;
   let unsubscribeMapping:(()=>void)|null=null;
@@ -17,14 +17,14 @@ export function createNativeStudioSession(engine:SY1StudioEngine, control:Return
   const keys=()=>{
     const p=engine.exportProject();
     const graph=JSON.stringify({...p,macroMapping:STUDIO_MACRO_KEYS.map(getParamMacro),savedAt:0,masterTrimDb:0,tracks:p.tracks.map(t=>({...t,volume:0,pan:0,mute:false,solo:false,livePattern:engine.isLiveDrumEnabled(t.id)}))});
-    return {graph,mixer:JSON.stringify(engine.exportNativeMixer())};
+    return {graph,mixer:JSON.stringify(engine.exportNativeMixer()),automation:JSON.stringify(p.automation??{})};
   };
   const clamp=(at:number,run:boolean)=>{
     const p=engine.exportProject(),first=p.loopEnabled?(p.loopStartBar-1)*4:0,last=(p.loopEnabled?p.loopEndBar:p.bars)*4;
     return !Number.isFinite(at)||at<first||at>last||(at===last&&(run||p.loopEnabled))?first:at;
   };
   const prepare=(at:number,run:boolean,continuePlayback=false)=>{
-    const k=keys();beat=clamp(at,run);control.prepareLocal(beat,run,undefined,continuePlayback);graphKey=k.graph;mixerKey=k.mixer;
+    const k=keys();beat=clamp(at,run);control.prepareLocal(beat,run,undefined,continuePlayback);graphKey=k.graph;mixerKey=k.mixer;automationKey=k.automation;
     if(!continuePlayback)held.clear();
   };
   const publishPreview=(id:string)=>{
@@ -86,12 +86,31 @@ export function createNativeStudioSession(engine:SY1StudioEngine, control:Return
     frame(raw:unknown){if(previewId!==null||!open||!raw||typeof raw!=='object')return;const f=raw as {beat?:number;playing?:boolean;preview?:boolean;countInBeat?:number};if(f.preview===true||typeof f.beat!=='number'||!Number.isFinite(f.beat)||typeof f.playing!=='boolean')return;
       // Only the native audio callback reports actual transport position.
       if(!control.isLocalPrepared()){beat=f.beat;playing=false;engine.acceptNativeTransport(beat*STUDIO_PPQ,false,control.isCapturing());changed();return;}
-      beat=f.beat;playing=f.playing;suppress=true;try{engine.acceptNativeTransport(beat*STUDIO_PPQ,playing,control.isCapturing(),f.countInBeat??0);}finally{suppress=false;}
+      beat=f.beat;playing=f.playing;
+      const wasRecording=engine.isRecording();
+      suppress=true;try{engine.acceptNativeTransport(beat*STUDIO_PPQ,playing,control.isCapturing(),f.countInBeat??0);}finally{suppress=false;}
+      // The stop receipt commits the JS-side Touch/Latch lanes while the
+      // transport callback is suppressed; publish the new native graph once
+      // after that authoritative transition, never on every audio frame.
+      if(wasRecording&&!engine.isRecording())changed();
     },
     adoptRecordedGraph(){
       const state=keys();
+      // Native MIDI receipts mean the recorded events are already present in
+      // the live graph, so they can normally be adopted without a rebuild.
+      // Touch/Latch commits are different: those new automation lanes exist
+      // only in the JS project until a fresh native payload is prepared.
+      beat=engine.getCurrentTick()/STUDIO_PPQ;
+      playing=engine.getTransportSnapshot().playing;
+      if(state.automation!==automationKey){
+        // Keep the old graph key so the queued change handler performs one
+        // generation-safe prepare after the capture receipt has closed.
+        changed();
+        return;
+      }
       graphKey=state.graph;
       mixerKey=state.mixer;
+      automationKey=state.automation;
     },
     audioFrame(raw:unknown){engine.acceptNativeAudioFrame(raw);},
     reject(){engine.cancelNativeAudioTake();previewId=null;rejected=true;playing=false;held.clear();engine.acceptNativeTransport(beat*STUDIO_PPQ,false,false);},

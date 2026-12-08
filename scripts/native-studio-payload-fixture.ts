@@ -7,6 +7,10 @@ import {mapCcToParam, removeParamMapping, MACRO_BASE} from '../src/engine/cc-map
 import {STUDIO_MACRO_KEYS,studioMacroSupported} from '../src/studio/studio-macro-keys';
 import {SYNTH_PARAMS,PARAM_CHOICES} from '../src/engine/params';
 import {createNativeStudioControl} from '../src/studio/native-studio-control';
+// The pinned, pre-automation WASM must exercise an actual V1 project.
+// Native host fixtures retain the default V2 automation coverage.
+const legacy=process.argv[3]==='--legacy';
+assert.ok(process.argv[3]===undefined||legacy,'Unknown fixture mode');
 const engine=new SY1StudioEngine({isolatedTempo:true,initialBpm:120});
 try {
   engine.addTrack();engine.addTrack();
@@ -26,16 +30,29 @@ try {
   const region=tracks[0].getRegions(engine.getTotalTicks())[0];
   tracks[0].setRegions([{...region,loop:true,offset:2,length:1920,sourceLength:480}]);
   engine.setLoopRange(1,2);
+  if(!legacy) engine.replaceProjectAutomation({
+    [tracks[0].id]:{
+      volume:[{tick:0,value:.2,curve:"linear"},{tick:48,value:.8,curve:"stepped"},{tick:96,value:.5,curve:"stepped"}],
+      pan:[{tick:0,value:-.25,curve:"linear"},{tick:96,value:.25,curve:"stepped"}]
+    }
+  },engine.projectSession.getGeneration());
   tracks[1].setParam('oriental','on');tracks[1].setTrackCustomTuning([0,15,0,-20,0,0,0,0,0,0,0,0]);
   mapCcToParam(MACRO_BASE,'cutoff');
   mapCcToParam(MACRO_BASE+15,'volume');
   mapCcToParam(MACRO_BASE+1,'tuning'); // intentionally unsupported: tuning requires retuning active notes
-  const payload=engine.exportNativePlayback();
+  const payload=engine.exportNativePlayback({automationRenderer:true});
   assert.deepEqual(payload.tracks.map(t=>t.nativePatch.macros.map(m=>m.slot)),[[],[],[0,15],[]]);
   assert.equal(payload.tracks[2].nativePatch.macros[0].key,'cutoff');
   assert.equal(payload.tracks[2].nativePatch.macros[0].log,true);
   const project=engine.exportProject();
   assert.equal(payload.focusedTrackIndex,2);
+  assert.equal(payload.editableProject.version,legacy?1:2);
+  if(legacy){
+    assert.equal(payload.editableProject.automation,undefined);
+    assert.ok(payload.tracks.every(t=>t.automation===undefined));
+  }else{
+    assert.deepEqual(payload.tracks[0].automation,payload.editableProject.automation[tracks[0].id]);
+  }
   assert.equal(payload.tracks[1].midiChannel,2);
   assert.deepEqual(payload.tracks.map(t=>t.events),project.tracks.map(t=>t.events));
   assert.deepEqual(payload.tracks.map(t=>t.nativePatch.machine),machines);
@@ -53,6 +70,10 @@ try {
   writeFileSync(process.argv[2],JSON.stringify(payload));
   const sent:{name:string,args:any}[]=[];
   let connected=true;
+  // The Node fixture loader has no Vite import.meta.env; emulate the
+  // candidate bundle's explicit native-renderer capability for this bridge.
+  const exportNativePlayback=engine.exportNativePlayback.bind(engine);
+  engine.exportNativePlayback=()=>exportNativePlayback({automationRenderer:true});
   const control=createNativeStudioControl(engine,(name,args)=>{
     if(!connected)return false;
     sent.push({name,args:JSON.parse(JSON.stringify(args))});return true;
@@ -116,5 +137,5 @@ try {
   console.log(`PASS: ${count} engine-specific macro bindings across six engine families`);
   console.log("PASS: private local prepare, play, invalid seek and stop dispatch");
   console.log('PASS: editable regions, explicit bridge commands, mixer deduplication, unavailable transport and silent hydration');
-  console.log('PASS: real V12 Studio project export, edited regions, four machine patches, custom tuning, vector path, drum bank, focus/channel and mixer');
+  console.log(`PASS: real Studio ${legacy?'V1 legacy':'V2 automation'} project export, edited regions, four machine patches, custom tuning, vector path, drum bank, focus/channel and mixer`);
 } finally {engine.dispose();}

@@ -1,4 +1,5 @@
-import {normalizeMasterTrimDb} from "./types";
+import {normalizeMasterTrimDb, STUDIO_TICKS_PER_BAR, STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
+import {validateProjectAutomation, hasProjectAutomation, type ProjectAutomation} from "./automation-project";
 import { STUDIO_DRUM_BANK_KEY, normalizeTrackDrumBank } from "./track-drum-patterns";
 import { STUDIO_TUNING_KEY, normalizeStudioTuning } from "./track-tuning";
 /**
@@ -195,10 +196,10 @@ function validateProjectWithTrackLimit(raw: unknown, maxTracks: number): Project
   if (!Number.isInteger(version) || version < 1) {
     return { ok: false, error: "Invalid project version." };
   }
-  if (version > STUDIO_PROJECT_VERSION) {
+  if (version > STUDIO_AUTOMATION_PROJECT_VERSION) {
     return {
       ok: false,
-      error: `Project version ${version} is newer than supported version ${STUDIO_PROJECT_VERSION}.`
+      error: `Project version ${version} is newer than supported version ${STUDIO_AUTOMATION_PROJECT_VERSION}.`
     };
   }
 
@@ -370,6 +371,17 @@ function validateProjectWithTrackLimit(raw: unknown, maxTracks: number): Project
     });
   }
 
+  let automation: ProjectAutomation | undefined;
+  if (raw.automation !== undefined || version === STUDIO_AUTOMATION_PROJECT_VERSION) {
+    if (version !== STUDIO_AUTOMATION_PROJECT_VERSION)
+      return {ok:false,error:"Automation requires project version 2."};
+    try {
+      automation=validateProjectAutomation(raw.automation,tracks,bars*STUDIO_TICKS_PER_BAR);
+      if(!hasProjectAutomation(automation)) return {ok:false,error:"Version 2 requires non-empty automation."};
+    } catch(error) {
+      return {ok:false,error:String(error)};
+    }
+  }
   const loopEnabled = raw.loopEnabled !== undefined ? Boolean(raw.loopEnabled) : true;
   const rawLoopStart = Number(raw.loopStartBar ?? 1);
   const rawLoopEnd = Number(raw.loopEndBar ?? bars);
@@ -402,7 +414,8 @@ function validateProjectWithTrackLimit(raw: unknown, maxTracks: number): Project
     ok: true,
     project: {
       format: STUDIO_PROJECT_FORMAT,
-      version: STUDIO_PROJECT_VERSION,
+      version: automation ? STUDIO_AUTOMATION_PROJECT_VERSION : STUDIO_PROJECT_VERSION,
+      ...(automation ? {automation} : {}),
       id,
       name: sanitizeProjectName(raw.name),
       savedAt,

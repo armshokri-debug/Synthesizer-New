@@ -1,3 +1,9 @@
+import { ProjectSession } from "./project-session";
+import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
+import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
+import { mixerParamDefs, type AutomationPoint } from "./automation/model";
+import { AutomationRecorder, type AutomationRecordMode, type RecordedSpan } from "./automation/recording";
+import { applyAutomationWindow, cancelAutomationWindow, type AutomationParamLike } from "./automation/param-scheduler";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
 import { STUDIO_MACRO_KEYS, studioMacroSupported } from "./studio-macro-keys";
@@ -21,7 +27,7 @@ import {
   unlockAudio
 } from "../engine/bus";
 import { encodeWav, ensureRecorderWorklet, RECORDER_MAX_SECONDS } from "../engine/daw";
-import { trimCaptureWindow } from "./recording-window";
+import { trimCaptureWindow, validateCaptureChunk } from "./recording-window";
 import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-transport";
@@ -107,8 +113,10 @@ interface LiveRecorderSession {
   frames: number;
   bpm: number;
   firstFrame: number | null;
+  captureFault?: string;
   startAt: number | null;
   cancelReady?: () => void;
+  scheduled?: boolean;
 }
 
 export interface ScheduledDispatchRecord {
@@ -210,6 +218,296 @@ export class SY1StudioEngine {
   private sharedTransport: SharedStudioTransport | null = null;
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
+  private projectMutation=false;
+  readonly projectSession = new ProjectSession();
+  private projectAutomation: ProjectAutomation | undefined;
+  /** Stopped-only, generation-checked transaction. Renderer activation is a separate gate. */
+  replaceProjectAutomation(raw: unknown, generation: number): void {
+    if(generation!==this.projectSession.getGeneration() || this.projectMutation ||
+       this.playing || this.recording || this.preparingRecord || this.finalizingRecord ||
+       this.sharedPreparing || this.sharedStopping) throw Error("Automation edit superseded or transport active.");
+    const checked=validateProjectAutomation(raw,this.tracks,this.getTotalTicks());
+    this.projectAutomation=hasProjectAutomation(checked)?checked:undefined;
+    this.notify();
+  }
+
+  getProjectAutomation(): ProjectAutomation | undefined {
+    return this.projectAutomation;
+  }
+
+  /* Generation-safe automation editing: one lane per atomic, undoable edit.
+   * The full persisted map is re-validated on every transaction, nothing is
+   * mutated during playback (the commit refuses while the transport runs),
+   * and history is cleared whenever a project is created, loaded or replaced,
+   * so undo never crosses a project boundary. */
+
+  private automationHistory: { before: ProjectAutomation | undefined; after: ProjectAutomation | undefined; generation: number }[] = [];
+  private automationFuture: { before: ProjectAutomation | undefined; after: ProjectAutomation | undefined; generation: number }[] = [];
+
+  canAutomationUndo(): boolean { return this.automationHistory.length > 0; }
+  canAutomationRedo(): boolean { return this.automationFuture.length > 0; }
+
+  /** Atomically replace one lane; other lanes and other tracks are untouched.
+   * History snapshots are deep copies, so no later transaction can alias them. */
+  applyAutomationEdit(trackId: string, paramId: string, points: readonly AutomationPoint[], generation: number): void {
+    if (generation !== this.projectSession.getGeneration() || this.projectMutation) {
+      throw Error("Automation edit superseded by a project change.");
+    }
+    const before = this.projectAutomation;
+    const lanes: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
+    if (before) {
+      for (const [existingTrack, params] of Object.entries(before)) {
+        const copy: Record<string, AutomationPoint[]> = Object.create(null);
+        for (const [param, lanePoints] of Object.entries(params)) copy[param] = [...lanePoints];
+        lanes[existingTrack] = copy;
+      }
+    }
+    const trackLanes = lanes[trackId] ?? (lanes[trackId] = Object.create(null));
+    if(points.length)trackLanes[paramId] = [...points];
+    else delete trackLanes[paramId];
+    if(!Object.keys(trackLanes).length)delete lanes[trackId];
+    // Commit through the validated transaction (also refuses while playing).
+    this.replaceProjectAutomation(lanes, generation);
+    this.automationHistory.push({
+      before: this.cloneAutomationSnapshot(before),
+      after: this.cloneAutomationSnapshot(this.projectAutomation),
+      generation
+    });
+    this.trimAutomationHistory();
+    this.automationFuture = [];
+  }
+
+  automationUndo(generation: number): void {
+    const entry = this.automationHistory.at(-1);
+    if (!entry) return;
+    if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
+      throw Error("Automation undo superseded by a project change.");
+    }
+    this.replaceProjectAutomation(this.cloneAutomationSnapshot(entry.before), generation);
+    this.automationHistory.pop();
+    this.automationFuture.push({
+      before: this.cloneAutomationSnapshot(entry.before),
+      after: this.cloneAutomationSnapshot(entry.after),
+      generation: entry.generation
+    });
+  }
+
+  automationRedo(generation: number): void {
+    const entry = this.automationFuture.at(-1);
+    if (!entry) return;
+    if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
+      throw Error("Automation redo superseded by a project change.");
+    }
+    this.replaceProjectAutomation(this.cloneAutomationSnapshot(entry.after), generation);
+    this.automationFuture.pop();
+    this.automationHistory.push({
+      before: this.cloneAutomationSnapshot(entry.before),
+      after: this.cloneAutomationSnapshot(entry.after),
+      generation: entry.generation
+    });
+  }
+
+  private trimAutomationHistory():void {
+    const bytes=(value:ProjectAutomation|undefined)=>{
+      let size=64;
+      for(const lanes of Object.values(value??{}))for(const points of Object.values(lanes))size+=128+64*points.length;
+      return size;
+    };
+    let retained=this.automationHistory.reduce((total,entry)=>total+bytes(entry.before)+bytes(entry.after),0);
+    while(this.automationHistory.length>64||retained>8*1024*1024){
+      const dropped=this.automationHistory.shift();
+      if(!dropped)break;
+      retained-=bytes(dropped.before)+bytes(dropped.after);
+    }
+  }
+  private resetAutomationHistory(): void {
+    this.automationHistory = [];
+    this.automationFuture = [];
+  }
+
+  /* ------------------------------------------------ Touch/Latch capture ----
+   * Mixer fader/pan gestures feed the recorder while the transport records;
+   * spans commit once at the stop boundary through the same validated,
+   * undoable transaction as manual edits, replacing exactly their recorded
+   * window (loop overwrite semantics: a recorded pass replaces the ticks it
+   * covered and preserves everything outside it). */
+
+  private automationRecorder: AutomationRecorder | null = null;
+  private automationRecordModeValue: "off" | AutomationRecordMode = "off";
+  private automationCaptureActive = false;
+  private automationOpenGestures = new Set<string>();
+
+  getAutomationRecordMode(): "off" | AutomationRecordMode {
+    return this.automationRecordModeValue;
+  }
+
+  setAutomationRecordMode(mode: "off" | AutomationRecordMode): void {
+    if(mode===this.automationRecordModeValue)return;
+    this.automationRecordPointerUp();
+    this.advanceAutomationLatch(this.getCurrentTick());
+    this.automationRecordModeValue=mode;
+    const recorder=this.automationRecorder;
+    if(recorder){
+      recorder.setMode(mode==="off"?"read":mode);
+      this.commitAutomationSpans(recorder.drainCompleted());
+    }
+  }
+
+  getAutomationHistorySize(): number {
+    return this.automationHistory.length;
+  }
+
+  private ensureAutomationRecorder(): AutomationRecorder {
+    if (!this.automationRecorder) this.automationRecorder = new AutomationRecorder();
+    return this.automationRecorder;
+  }
+
+  /** Open the capture session (called by record() when the transport records). */
+  beginAutomationCapture(): void {
+    this.automationOpenGestures.clear();
+    this.automationCaptureActive = true;
+    if (this.automationRecordModeValue !== "off") this.ensureAutomationRecorder().setMode(this.automationRecordModeValue);
+  }
+
+  /** Feed one mixer control value; begins the gesture for a new scope. */
+  automationRecordGesture(trackId: string, paramId: "volume" | "pan", value: number): void {
+    if (!this.automationCaptureActive || this.automationRecordModeValue === "off" || this.automationRecordModeValue === "read") return;
+    const def = mixerParamDefs().find(item => item.id === paramId);
+    const track = this.getTrack(trackId);
+    if (!def || !track) return;
+    const recorder = this.ensureAutomationRecorder();
+    if (this.loopEnabled) recorder.setLoopWindow(this.getLoopStartTick(), this.getLoopEndTick());
+    else recorder.clearLoopWindow();
+    const scope = `${trackId}\u0000${paramId}`;
+    if (!this.automationOpenGestures.has(scope)) {
+      this.automationOpenGestures.add(scope);
+      recorder.beginTouch(trackId, paramId, def, this.getCurrentTick(), value);
+    } else {
+      recorder.moveTouch(trackId, paramId, this.getCurrentTick(), value);
+    }
+  }
+
+  /** End every open gesture at its track's current control value. */
+  automationRecordPointerUp(): void {
+    if (!this.automationRecorder || !this.automationOpenGestures.size) return;
+    const tick = this.getCurrentTick();
+    for (const scope of this.automationOpenGestures) {
+      const sep = scope.indexOf("\u0000");
+      const trackId = scope.slice(0, sep), paramId = scope.slice(sep + 1) as "volume" | "pan";
+      const track = this.getTrack(trackId);
+      this.automationRecorder.endTouch(trackId, paramId, tick, track ? (paramId === "volume" ? track.volume : track.pan) : 0);
+    }
+    this.automationOpenGestures.clear();
+  }
+
+  /** Advance a released Latch control with the transport's authoritative tick. */
+  private advanceAutomationLatch(tick: number): void {
+    if(!this.automationCaptureActive||this.automationRecordModeValue!=="latch"||!this.automationRecorder)return;
+    const scope=this.automationRecorder.heldScope();
+    if(!scope)return;
+    if(this.loopEnabled)this.automationRecorder.setLoopWindow(this.getLoopStartTick(),this.getLoopEndTick());
+    else this.automationRecorder.clearLoopWindow();
+    this.automationRecorder.latchTick(scope.trackId,scope.paramId,tick);
+  }
+
+  /** Commit completed spans through one validated, undoable history transaction. */
+  private commitAutomationSpans(spans: readonly RecordedSpan[]): void {
+    if(!spans.length)return;
+    const before=this.projectAutomation;
+    const merged=this.mergedAutomationSnapshot(spans);
+    const checked=validateProjectAutomation(merged,this.tracks,this.getTotalTicks());
+    this.projectAutomation=hasProjectAutomation(checked)?checked:undefined;
+    this.automationHistory.push({
+      before:this.cloneAutomationSnapshot(before),
+      after:this.cloneAutomationSnapshot(this.projectAutomation),
+      generation:this.projectSession.getGeneration()
+    });
+    this.trimAutomationHistory();
+    this.automationFuture=[];
+    this.notify();
+  }
+
+  /** Commit every completed capture span once, at the stop boundary. */
+  finishAutomationCapture(): void {
+    this.automationRecordPointerUp();
+    this.advanceAutomationLatch(this.getCurrentTick());
+    this.automationCaptureActive=false;
+    const recorder=this.automationRecorder;
+    if(!recorder)return;
+    recorder.release();
+    this.commitAutomationSpans(recorder.drainCompleted());
+  }
+
+  /** Overlay recorded spans onto the persisted map: only their windows change. */
+  private mergedAutomationSnapshot(spans: readonly RecordedSpan[]): unknown {
+    const lanes: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
+    if (this.projectAutomation) {
+      for (const [trackId, params] of Object.entries(this.projectAutomation)) {
+        const copy: Record<string, AutomationPoint[]> = Object.create(null);
+        for (const [paramId, points] of Object.entries(params)) copy[paramId] = [...points];
+        lanes[trackId] = copy;
+      }
+    }
+    for (const span of spans) {
+      if (!span.points.length) continue;
+      const trackLanes = lanes[span.trackId] ?? (lanes[span.trackId] = Object.create(null));
+      const existing = trackLanes[span.paramId] ?? [];
+      const first = span.points[0].tick;
+      const last = span.points[span.points.length - 1].tick;
+      const outside = existing.filter(point => point.tick < first || point.tick > last);
+      // The persisted contract requires strictly increasing ticks.
+      trackLanes[span.paramId] = [...outside, ...span.points.map(point => ({ ...point }))]
+        .sort((a, b) => a.tick - b.tick);
+    }
+    return lanes;
+  }
+
+  /** Deep copy of a validated automation map (validator output is frozen). */
+  private cloneAutomationSnapshot(value: ProjectAutomation | undefined): ProjectAutomation {
+    if (!value) return Object.freeze(Object.create(null)) as ProjectAutomation;
+    const copy: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
+    for (const [trackId, params] of Object.entries(value)) {
+      const lanes: Record<string, AutomationPoint[]> = Object.create(null);
+      for (const [paramId, points] of Object.entries(params)) lanes[paramId] = points.map(point => ({ ...point }));
+      copy[trackId] = Object.freeze(lanes) as unknown as Record<string, AutomationPoint[]>;
+    }
+    return Object.freeze(copy) as unknown as ProjectAutomation;
+  }
+  private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
+  private openingNeedsGesture=false;
+  getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
+    if(this.projectMutation)return "loading";
+    if(this.openingPreparation==="preparing"&&!this.playing&&!this.recording&&!this.sharedPreparing){
+      return !this.openingNeedsGesture&&getAudioCtxIfAny()?.state==="running"?"preparing":"activation";
+    }
+    return this.openingPreparation;
+  }
+  isProjectMutationPending():boolean{return this.projectMutation;}
+  private beginProjectMutation(){
+    if(this.projectMutation)throw Error("A project is already loading.");
+    if(this.recording||this.preparingRecord||this.finalizingRecord)throw Error("Stop recording before switching projects.");
+    this.projectMutation=true;
+    this.projectSession.invalidate();
+    this.openingPreparation="idle";
+    this.clearSharedStandby();
+    this.notifyTransportState();
+  }
+  private finishProjectMutation(){
+    this.projectMutation=false;
+    if(this.active&&this.sharedTransportActive()){
+      this.openingPreparation="preparing";
+      this.prepareInitialSharedContext();
+      this.openingNeedsGesture=getAudioCtxIfAny()?.state!=="running";
+      this.scheduleSharedStandby(0);
+    }
+    this.notifyTransportState();
+  }
+  private completeOpeningPreparation(ok:boolean){
+    if(this.openingPreparation!=="preparing")return;
+    this.openingPreparation=ok?"prepared":"retry";
+    this.openingNeedsGesture=false;
+    this.notifyTransportState();
+  }
   private sharedWorkerWarmup:AbortController|null=null;
   // Only a new, never-activated context may prepare while suspended.
   // OS interruption of an already used context follows the normal cleanup.
@@ -248,25 +546,34 @@ export class SY1StudioEngine {
     const old=this.sharedStandby;this.sharedStandby=null;old?.transport.dispose();
   }
   private scheduleSharedStandby(delay=80){
-    if(!this.sharedTransportActive()||!this.active||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
+    if(!this.sharedTransportActive()||!this.active||this.projectMutation||this.playing||this.recording||this.sharedPreparing||this.sharedTransport)return;
     if(this.sharedStandbyTimer!==null)clearTimeout(this.sharedStandbyTimer);
     this.sharedStandbyTimer=setTimeout(()=>{
       this.sharedStandbyTimer=null;
       const ctx=getAudioCtxIfAny();
       if(!ctx||(ctx.state!=="running"&&!(ctx.state==="suspended"&&ctx===this.initialSharedContext))||
-         document.hidden||!this.active||this.playing||this.recording||this.preparingRecord||
+         document.hidden||!this.active||this.projectMutation||this.playing||this.recording||this.preparingRecord||
          this.sharedTransport||this.sharedPreparing||this.sharedStopping||this.sharedDrumPreview||
-         this.liveHeldTracksByMidi.size)return;
-      let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
-      try{project=this.exportSharedPlayback();}catch{return;}
-      const tick=this.playheadTick>=this.getTotalTicks()?0:this.playheadTick;
+         this.liveHeldTracksByMidi.size){
+        // A live audition or interruption must not trap the UI in an
+        // unfinishable loading state. The next trusted transport gesture
+        // still uses the normal, qualified on-demand start path.
+        this.completeOpeningPreparation(false);return;
+      }
       const previous=this.sharedStandby;
       if(previous&&!previous.ready)return;
+      let project:ReturnType<SY1StudioEngine["exportSharedPlayback"]>;
+      const preparationCurrent=this.projectSession.capture();
+      try{project=this.exportSharedPlayback();}catch{this.completeOpeningPreparation(false);return;}
+      const startTick = () => this.playheadTick >= this.getTotalTicks() ? 0 : this.playheadTick;
+      const tick = startTick();
+      const isPreparedForCurrentRequest = () => preparationCurrent() && tick === startTick();
       if(previous?.context===ctx){
         const same=previous.transport.matchesPrepared(project,tick);
         const renewal=previous.transport.initialRenewalDelay();
         if(same&&(renewal===null||renewal>0)){
           if(renewal!==null)this.scheduleSharedStandby(Math.max(80,renewal));
+          this.completeOpeningPreparation(true);
           return;
         }
         previous.ready=false;
@@ -275,10 +582,12 @@ export class SY1StudioEngine {
             const valid=same?await previous.transport.renewInitialStandby(project,tick):
               await previous.transport.refreshStandby(project,tick);
             if(valid&&this.sharedStandby===previous){
-              previous.ready=true;this.scheduleSharedStandby();return;
+              previous.ready=true;
+              if(isPreparedForCurrentRequest())this.completeOpeningPreparation(true);
+              this.scheduleSharedStandby();return;
             }
           }catch{}
-          if(this.sharedStandby===previous){this.clearSharedStandby();this.scheduleSharedStandby();}
+          if(this.sharedStandby===previous){this.clearSharedStandby();this.completeOpeningPreparation(false);this.scheduleSharedStandby();}
         })();
         return;
       }
@@ -292,9 +601,19 @@ export class SY1StudioEngine {
           // After the playback renderer is ready, warm the recorder without
           // putting its module registration on the ordinary Play path.
           if(!this.sharedPreparing&&!this.preparingRecord)void ensureRecorderWorklet(ctx);
+          // An edit may have happened while the worker was preparing. The
+          // readiness label must not certify a stale arrangement.
+          if(this.openingPreparation==="preparing"){
+            // Reuse the just-exported immutable snapshot if no project
+            // notifications occurred. Play still checks the exact current
+            // workload independently; this only avoids a duplicate export
+            // in the completion notification.
+            if(isPreparedForCurrentRequest()&&transport.matchesPrepared(project,tick))
+              this.completeOpeningPreparation(true);
+          }
           this.scheduleSharedStandby();
         }
-      }).catch(()=>{if(this.sharedStandby===entry)this.clearSharedStandby();});
+      }).catch(()=>{if(this.sharedStandby===entry){this.clearSharedStandby();this.completeOpeningPreparation(false);}});
     },delay);
   }
   private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
@@ -308,7 +627,7 @@ export class SY1StudioEngine {
     if(this.sharedPreparing)return "play";
     return null;
   }
-  private notifyTransportState():void{this.stateListeners.forEach(cb=>cb());}
+  private notifyTransportState():void{this.stateListeners.forEach(cb=>cb("transport"));}
   private sharedRecordingCycle = 0;
   private sharedArpOpen=new Map<string,Set<number>>();
   private sharedDrumRecordOrigin: number | null = null;
@@ -359,6 +678,7 @@ export class SY1StudioEngine {
       if(observedStartFrame!==transport.startFrame){observedStartFrame=transport.startFrame;started=false;}
       if(position.frame<transport.startFrame&&this.countInEnd===null)return;
       this.playheadTick = position.beat * STUDIO_PPQ;
+      this.advanceAutomationLatch(this.playheadTick);
       this.captureSharedDrumPosition(position);
       if (position.playing) {
         started = true;
@@ -394,6 +714,7 @@ export class SY1StudioEngine {
     const mark=trace?(label:string)=>trace.main.push({label,ms:performance.now()-requestedAt}):undefined;
     if (!this.sharedStopping && (this.playing || this.finalizingRecord || this.sharedPreparing)) return;
     const epoch = this.transportEpoch;
+    const generation = this.projectSession.getGeneration();
     // Resume in the Play gesture, including Play while a Stop receipt is in flight.
     // WebKit can require transient activation even for an existing context.
     mark?.("unlockRequested");
@@ -404,7 +725,8 @@ export class SY1StudioEngine {
     // Begin registration at unlock, before waiting for a stop or graph prep.
     this.preloadSharedWorklet(context);
     if(this.sharedStopping)await this.sharedStopping;
-    if(epoch!==this.transportEpoch || this.playing || this.finalizingRecord ||
+    if(epoch!==this.transportEpoch || generation!==this.projectSession.getGeneration() ||
+       this.projectMutation || this.playing || this.finalizingRecord ||
        this.sharedPreparing || this.sharedStopping) return;
     this.stopDrumPreview();
     this.allNotesOff();
@@ -466,7 +788,7 @@ export class SY1StudioEngine {
         if (epoch !== this.transportEpoch) return;
         // The graph and its capacity check are complete. Do not collect silent
         // PCM or run the recorder during expensive graph preparation.
-        if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output))
+        if (this.recording && this.sharedCaptureMix && !await this.startLiveMixRecorder(context, transport.output, true))
           throw Error("Shared Studio WAV capture unavailable");
       },requestedAt,requestedEpoch,trace);
       if (epoch !== this.transportEpoch) return;
@@ -485,14 +807,22 @@ export class SY1StudioEngine {
       }
       if (this.recording) {
         this.recordingStartAt = startAt;
-        if (this.recorder) this.recorder.startAt = startAt;
+        if (this.recorder) {
+          const rec=this.recorder;
+          if(rec.captureFault)throw Error(rec.captureFault);
+          rec.startAt=startAt;
+          if(rec.scheduled)rec.node.port.postMessage({type:"startAt",frame:transport.startFrame});
+        }
         this.sharedDrumTake=transport.createDrumTake();
       }
     } catch (reason) {
       if (this.sharedTransport === transport) this.sharedError(reason);
     } finally {
-      if (epoch === this.transportEpoch) this.sharedPreparing = false;
-      this.notify();
+      if (epoch === this.transportEpoch) {
+        this.sharedPreparing = false;
+        this.completeOpeningPreparation(this.playing);
+        this.notify();
+      }
     }
   }
 
@@ -548,9 +878,13 @@ export class SY1StudioEngine {
   private nativeCountInBeat=0;
   acceptNativeTransport(tick:number,playing:boolean,recording:boolean,countInBeat=0):void {
     if(!this.nativeSession)return;
-    const changed=this.playing!==playing||this.recording!==recording||(!playing&&this.playheadTick!==tick);
+    const wasRecording=this.recording;
+    const changed=this.playing!==playing||wasRecording!==recording||(!playing&&this.playheadTick!==tick);
     this.nativeCountInBeat=playing&&Number.isInteger(countInBeat)&&countInBeat>=1&&countInBeat<=4?countInBeat:0;
     this.playheadTick=Math.max(0,Math.min(this.getTotalTicks(),tick));this.playing=playing;this.recording=recording;
+    if(!wasRecording&&recording)this.beginAutomationCapture();
+    else if(wasRecording&&!recording)this.finishAutomationCapture();
+    if(recording&&playing)this.advanceAutomationLatch(this.playheadTick);
     if(changed)this.notify();
   }
   private playing = false;
@@ -653,7 +987,7 @@ export class SY1StudioEngine {
   private clockNowOverride: (() => number) | null;
   private isolatedTempo: boolean;
   private masterMeterBuf: Float32Array | null = null;
-  private stateListeners = new Set<() => void>();
+  private stateListeners = new Set<(kind?:"transport") => void>();
   private keyHighlightListener: (() => void) | null = null;
   private dispatchObserver: ((rec: ScheduledDispatchRecord) => void) | null = null;
 
@@ -703,7 +1037,7 @@ export class SY1StudioEngine {
   }
 
   // -------------------------------------------------------------- listeners ----
-  onChange(cb: () => void): () => void {
+  onChange(cb: (kind?:"transport") => void): () => void {
     this.stateListeners.add(cb);
     return () => this.stateListeners.delete(cb);
   }
@@ -735,6 +1069,7 @@ export class SY1StudioEngine {
 
   private notify(): void {
     if (this.sharedDrumBatch) return;
+    this.projectSession.changed();
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
     this.scheduleSharedStandby();
     this.stateListeners.forEach((cb) => cb());
@@ -748,7 +1083,7 @@ export class SY1StudioEngine {
   setActive(on: boolean): void {
     if (this.active === on) return;
     this.active = on;
-    if(!on){this.initialSharedContext=null;this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
+    if(!on){this.openingPreparation="idle";this.initialSharedContext=null;this.cancelSharedWorkerWarmup();this.clearSharedStandby();}
     if (this.nativeSession) {
       try { if(on)this.nativeSession.activate();else this.nativeSession.deactivate(); } catch(e){this.active=!on;this.nativeSession.error(e);return;}
       this.playing=false;this.recording=false;this.notify();return;
@@ -757,8 +1092,10 @@ export class SY1StudioEngine {
       if (this.sharedTransportActive()) {
         // Prepare the renderer and its one context while the project opens.
         // Do not call resume or schedule transport before a trusted gesture.
+        this.openingPreparation="preparing";
         this.prewarmSharedResources();
         this.prepareInitialSharedContext();
+        this.openingNeedsGesture=getAudioCtxIfAny()?.state!=="running";
       }
       // If a saved project was hydrated while Studio was closed, sync its BPM to central tempo now
       if (this.hasRestoredBpmPending && !this.isolatedTempo) {
@@ -770,6 +1107,7 @@ export class SY1StudioEngine {
       this.allNotesOff();
     }
     this.notify();
+    if(on&&this.sharedTransportActive())this.scheduleSharedStandby(0);
   }
 
   isActive(): boolean {
@@ -1246,6 +1584,7 @@ export class SY1StudioEngine {
     this.fallbackFiniteScores();
     const next = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(Number(bars) || 8)));
     if (next === this.bars) return;
+    if(this.projectAutomation)validateProjectAutomation(this.projectAutomation,this.tracks,next*STUDIO_TICKS_PER_BAR);
     const prevLoopWasFull = this.loopStartBar === 1 && this.loopEndBar === this.bars;
     this.bars = next;
     if (prevLoopWasFull || this.loopEndBar > next) {
@@ -1405,9 +1744,12 @@ export class SY1StudioEngine {
 
   seekToTick(tick: number): void {
     if(this.sharedTransport){
-      if (!this.recording && !this.sharedPreparing) void this.sharedTransport.seek(Math.max(0, Math.min(this.getTotalTicks() - 1, Math.round(tick))))
-        .then(next => { if (next !== null) { this.playheadTick = next; this.notify(); } })
-        .catch(reason => this.sharedError(reason));
+      const transport = this.sharedTransport;
+      const generation = this.projectSession.getGeneration();
+      const current = () => this.sharedTransport === transport && this.projectSession.getGeneration() === generation;
+      if (!this.recording && !this.sharedPreparing) void transport.seek(Math.max(0, Math.min(this.getTotalTicks() - 1, Math.round(tick))))
+        .then(next => { if (current() && next !== null) { this.playheadTick = next; this.notifyTransportState(); } })
+        .catch(reason => { if (current()) this.sharedError(reason); });
       return;
     }
     if(this.nativeSession){try{this.nativeSession.seek(tick);}catch(e){this.nativeSession.error(e);}return;}
@@ -1434,7 +1776,8 @@ export class SY1StudioEngine {
       this.cursorAudioTime = startAt;
       this.cursorTick = clamped;
     }
-    this.notify();
+    this.scheduleSharedStandby();
+    this.notifyTransportState();
   }
 
   seekToBar(bar1Indexed: number): void {
@@ -1442,7 +1785,67 @@ export class SY1StudioEngine {
     this.seekToTick((b - 1) * STUDIO_TICKS_PER_BAR);
   }
 
+  /* ----------------------------------------------------------- Automation renderer ----
+   * Mixer volume/pan automation is rendered by the audio graph itself: the
+   * scheduler writes the persisted lane onto each track's own AudioParam
+   * timeline for the same segment windows the MIDI scheduler uses, so the
+   * audio thread interpolates sample-aligned ramps. The main thread plans one
+   * bounded window per scheduler step, never per block or per sample, and the
+   * persisted map is only ever read during playback. The shared WASM renderer
+   * bakes per-track gain into the prepared project, so automation there
+   * remains explicitly refused until the worklet contract grows ramp inputs.
+   */
+
+  private automationLane(trackId: string, paramId: "volume" | "pan"): readonly import("./automation/model").AutomationPoint[] {
+    const lanes = this.projectAutomation?.[trackId];
+    const points = lanes?.[paramId];
+    return points ?? [];
+  }
+
+  private scheduleAutomationSegment(segStartTick: number, segEndTick: number, segStartAudio: number, secPerTick: number): void {
+    if (!this.projectAutomation) return;
+    const [volumeDef, panDef] = mixerParamDefs();
+    for (const track of this.tracks) {
+      for (const [paramId, def] of [["volume", volumeDef], ["pan", panDef]] as const) {
+        const points = this.automationLane(track.id, paramId);
+        if (!points.length) continue;
+        const param = track.automationParam(paramId);
+        if (!param) continue;
+        applyAutomationWindow(param as unknown as AutomationParamLike, points, def,
+          { startTick: segStartTick, endTick: Math.min(segEndTick, this.getTotalTicks()), startAudio: segStartAudio, secPerTick });
+      }
+    }
+  }
+
+  private cancelTrackAutomation(nowAudio: number): void {
+    for (const track of this.tracks) {
+      const gain = track.automationParam("volume");
+      if (gain) cancelAutomationWindow(gain as unknown as AutomationParamLike, track.volume, nowAudio);
+      const pan = track.automationParam("pan");
+      if (pan) cancelAutomationWindow(pan as unknown as AutomationParamLike, track.pan, nowAudio);
+    }
+  }
+
+  /** Playback/bounce gate: the local Web Audio renderer applies volume/pan
+   * automation; the shared WASM and native renderers still refuse it. */
+  private assertLocalAutomationRenderer(): void {
+    if (!hasProjectAutomation(this.projectAutomation)) return;
+    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+      throw Error("Instrument/FX automation renderer is not enabled.");
+    const sharedEnabled=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
+    const nativeEnabled=!!this.nativeSession&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+    if((this.sharedTransportActive()&&!sharedEnabled)||(this.nativeSession&&!nativeEnabled))
+      throw Error("Automation renderer is not enabled for this shared/native candidate.");
+  }
+
   async play(countInSeconds = 0): Promise<void> {
+    // Only freshly built, independently qualified shared candidates may
+    // play mixer lanes. Native and unsupported instrument/FX lanes stay gated.
+    if(this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1"){
+      if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+        throw Error("Instrument/FX automation renderer is not enabled.");
+    }else this.assertLocalAutomationRenderer();
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if (this.sharedTransportActive()) {
       if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
       const operation=this.playShared(countInSeconds);
@@ -1516,6 +1919,17 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
+    const sharedAutomationCandidate=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
+    const recordingAutomation=this.automationRecordModeValue==="touch"||this.automationRecordModeValue==="latch";
+    if(this.nativeSession&&recordingAutomation&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE!=="1")
+      throw Error("Native Touch/Latch automation recording is not enabled in this build.");
+    if(this.sharedTransportActive()&&recordingAutomation&&!sharedAutomationCandidate)
+      throw Error("Shared Touch/Latch automation recording is not enabled in this renderer.");
+    if(sharedAutomationCandidate){
+      if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+        throw Error("Instrument/FX automation recording is not enabled.");
+    }else this.assertLocalAutomationRenderer();
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
       if(this.recording||this.preparingRecord)return;
@@ -1603,7 +2017,7 @@ export class SY1StudioEngine {
       if (!this.clockNowOverride && !options.midiOnly && (!shared || this.sharedTransport)) {
         const source = this.sharedTransport?.output;
         const ready=await this.startLiveMixRecorder(source?.context as AudioContext | undefined, source);
-        if(epoch!==this.transportEpoch){await this.stopLiveMixRecorder();return;}
+        if(epoch!==this.transportEpoch)return;
         if(shared&&!ready)throw Error("Shared Studio WAV capture unavailable; recording did not start.");
       }
       // Ensure at least one track is armed; if none armed, arm the focused track
@@ -1631,6 +2045,7 @@ export class SY1StudioEngine {
         track.beginRegionTake(total, track.armed ? this.recordingMode : "overdub");
       }
       this.recording = true;
+      this.beginAutomationCapture();
       this.recordingStartAt = this.playing
         ? Math.max(this.nowAudioTime(), this.pendingLoopWrap ? -Infinity : this.anchorAudioTime) : null;
       if(this.recorder)this.recorder.startAt=this.recordingStartAt;
@@ -1678,19 +2093,25 @@ export class SY1StudioEngine {
   }
 
   async togglePlayback(): Promise<void> {
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.sharedPreparing&&!this.sharedStopping){await this.pause();return;}
     if (this.sharedStopping || !this.getTransportSnapshot().playing) await this.play();
     else await this.pause();
   }
 
   async toggleRecording(options: { midiOnly?: boolean; patternTrackId?:string } = {}):Promise<void>{
+    if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.recording||this.preparingRecord){await this.pause();return;}
     if(this.sharedTransportActive()){
       unlockAudio();
       const epoch=this.transportEpoch;
+      const generation=this.projectSession.getGeneration();
+      const current=()=>epoch===this.transportEpoch &&
+        generation===this.projectSession.getGeneration() && !this.projectMutation;
       if(this.sharedStopping)await this.sharedStopping;
+      if(!current())return;
       if(this.sharedPreparing&&this.sharedPlayOperation)await this.sharedPlayOperation;
-      if(epoch!==this.transportEpoch)return;
+      if(!current())return;
       if(this.finalizingRecord||this.preparingFiniteScores||this.sharedPreparing)
         throw Error("The previous transport command is still finishing.");
     }
@@ -1759,6 +2180,8 @@ export class SY1StudioEngine {
 
     const now = this.nowAudioTime();
     const stopTick = wasPlaying ? Math.round(this.getCurrentTick(now)) : this.playheadTick;
+    // Hand the mixer params back to manual control at the stop boundary.
+    if (hasProjectAutomation(this.projectAutomation)) this.cancelTrackAutomation(now);
 
     if (wasRecording) {
       this.closeLiveRecordedNotes(stopTick);
@@ -1773,6 +2196,8 @@ export class SY1StudioEngine {
       this.finalizingRecord = true;
     }
 
+    this.finishAutomationCapture();
+
     this.playing = false;
     this.sharedTransport = null;
     this.pendingLoopWrap = null;
@@ -1781,27 +2206,29 @@ export class SY1StudioEngine {
     this.cursorTick = this.playheadTick;
     this.releasePlaybackNotes(0);
     this.allNotesOff();
+    // Seal the PCM receipt before retiring its source graph. The exact pause
+    // acknowledgement is the recording boundary, not the later JS callback.
+    const captureFinalization = this.recorder ? this.stopLiveMixRecorder(stopAt) : null;
     if(shared){
       let retained=false;
-      if(position&&!wasRecording&&this.active&&!this.preparingRecord&&shared.output.context.state==="running"){
+      if(position&&!wasRecording&&!captureFinalization&&this.active&&!this.preparingRecord&&shared.output.context.state==="running"){
         try{retained=await shared.parkForReuse(this.playheadTick);}catch{}
       }
       if(retained&&this.active){
         this.sharedStandby={transport:shared,ready:true,context:shared.output.context as AudioContext,pending:Promise.resolve()};
-      }else shared.dispose();
+      }else if(!captureFinalization) shared.dispose();
     }
 
     if (wasPlaying || wasRecording) {
       this.notify();
       this.notifyKeys();
     }
-    if (wasRecording) {
-      try { await this.stopLiveMixRecorder(stopAt); }
-      finally { this.finalizingRecord = false; this.notify(); }
-    }else if(this.recorder){
-      // Stop can cancel a Record whose PCM recorder has been connected but
-      // whose first render receipt has not arrived yet.
-      await this.stopLiveMixRecorder(stopAt);
+    try {
+      // Also handles cancellation during preparation, before MIDI capture starts.
+      if(captureFinalization) await captureFinalization;
+    } finally {
+      if(captureFinalization && shared) shared.dispose();
+      if(wasRecording){this.finalizingRecord = false; this.notify();}
     }
   }
 
@@ -1876,6 +2303,7 @@ export class SY1StudioEngine {
     this.scheduledTransportDrums=this.scheduledTransportDrums.filter(h=>h.at>nowAudioTime);
     this.flushDrumCapture(nowAudioTime);
     this.finishRecordingLoopBoundary(nowAudioTime);
+    this.advanceAutomationLatch(this.getCurrentTick(nowAudioTime));
     this.metronome.schedule(this.masterBus?.ctx || null, nowAudioTime, this.anchorAudioTime, this.anchorTick / STUDIO_PPQ,
       this.bpm, this.clickEnabled, this.countInStart, this.countInEnd !== null && nowAudioTime < this.countInEnd ? this.countInEnd : null);
     this.dispatchRecordingStart(nowAudioTime);
@@ -1938,6 +2366,7 @@ export class SY1StudioEngine {
       if (this.loopEnabled && segStartTick < loopEnd && segEndTickRaw >= loopEnd) {
         // Dispatch up to loopEnd (exclusive)
         this.scheduleSegment(segStartTick, loopEnd, segStartAudio, secPerTick);
+        this.scheduleAutomationSegment(segStartTick, loopEnd, segStartAudio, secPerTick);
         const loopEndAudio = segStartAudio + (loopEnd - segStartTick) * secPerTick;
 
         // Close any playback-held notes cleanly at the exact loop boundary
@@ -1956,6 +2385,7 @@ export class SY1StudioEngine {
 
       if (!this.loopEnabled && segEndTickRaw >= totalTicks) {
         this.scheduleSegment(segStartTick, totalTicks, segStartAudio, secPerTick);
+        this.scheduleAutomationSegment(segStartTick, totalTicks, segStartAudio, secPerTick);
         const endAudio = segStartAudio + (totalTicks - segStartTick) * secPerTick;
         this.releasePlaybackNotes(endAudio);
         this.cursorAudioTime = endAudio;
@@ -1967,6 +2397,7 @@ export class SY1StudioEngine {
       }
 
       this.scheduleSegment(segStartTick, segEndTickRaw, segStartAudio, secPerTick);
+      this.scheduleAutomationSegment(segStartTick, segEndTickRaw, segStartAudio, secPerTick);
       this.cursorAudioTime = windowEnd;
       this.cursorTick = segEndTickRaw;
     }
@@ -2436,6 +2867,7 @@ export class SY1StudioEngine {
   }
 
   liveNoteOn(midi: number, velocity = 0.85, midiChannel = 0): void {
+    if(this.projectMutation)return;
     if(this.nativeSession){try{this.nativeSession.noteOn(midi,velocity);}catch(e){this.nativeSession.error(e);}this.notifyKeys();return;}
     if (!this.sharedTransport && !this.clockNowOverride) this.prepareAudioSync();
     const m = Math.max(0, Math.min(127, Math.round(midi)));
@@ -2571,7 +3003,7 @@ export class SY1StudioEngine {
   }
 
   // ------------------------------------------------------- live WAV recorder ---
-  private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap): Promise<boolean> {
+  private async startLiveMixRecorder(ctx = getAudioCtxIfAny(), source: AudioNode | undefined = this.masterBus?.tap, scheduled = false): Promise<boolean> {
     if (this.recorder || !ctx || !source || source.context !== ctx) return false;
     const epoch=this.transportEpoch;
     const shared=this.sharedTransportActive();
@@ -2587,7 +3019,7 @@ export class SY1StudioEngine {
       channelCount: 2,
       channelCountMode: "explicit",
       channelInterpretation: "speakers",
-      processorOptions: { pooled: this.sharedTransportActive() }
+      processorOptions: { pooled: this.sharedTransportActive(), scheduled }
     });
     const sink = ctx.createGain();
     sink.gain.value = 0;
@@ -2601,6 +3033,7 @@ export class SY1StudioEngine {
       frames: 0,
       bpm: this.bpm,
       firstFrame:null,
+      scheduled,
       startAt:null
     };
 
@@ -2610,6 +3043,7 @@ export class SY1StudioEngine {
     rec.cancelReady=()=>settleReady?.(false);
     const fault=(reason:string)=>{
       settleReady?.(false);
+      rec.captureFault ??= reason;
       if(this.recorder!==rec)return;
       this.liveRecWarning=reason;
       if(!shared||rec.startAt!==null){
@@ -2620,22 +3054,35 @@ export class SY1StudioEngine {
     node.onprocessorerror=()=>fault("Studio WAV processor failed");
     node.port.onmessage = (e) => {
       const d = e.data;
+      if(d?.ready===true && scheduled){settleReady?.(true);return;}
       if(d && Number.isFinite(d.start)){
-        rec.firstFrame=Math.round(d.start*ctx.sampleRate);
+        if(rec.firstFrame!==null || !Number.isSafeInteger(d.frame) || d.frame<0){
+          fault("Invalid WAV capture start frame");return;
+        }
+        if(scheduled && (rec.startAt===null || d.frame!==Math.round(rec.startAt*ctx.sampleRate))){
+          fault("WAV capture did not start at the scheduled renderer frame");return;
+        }
+        rec.firstFrame=d.frame;
         settleReady?.(true);
       }
-      if (d?.error && this.recorder === rec) {
-        fault(String(d.error));
+      if (d?.error) {
+        const clock = Number.isSafeInteger(d.expectedFrame) && Number.isSafeInteger(d.actualFrame)
+          ? ` [expected=${d.expectedFrame}, actual=${d.actualFrame}, delta=${d.actualFrame-d.expectedFrame}, quantum=${d.quantum}, rate=${ctx.sampleRate}, previousTime=${d.previousTime}, actualTime=${d.actualTime}]`
+          : "";
+        fault(String(d.error) + clock);
         return;
       }
       if (d && d.l) {
-        const count = d.count ?? d.l.length;
-        rec.chunks[0].push(d.l.subarray(0, count));
-        rec.chunks[1].push(d.r.subarray(0, count));
+        if(rec.captureFault)return;
+        const chunk=validateCaptureChunk(d,rec.firstFrame===null?null:rec.firstFrame+rec.frames);
+        if(!chunk){fault("Invalid or discontinuous WAV capture chunk");return;}
+        const {count,left,right}=chunk;
+        rec.chunks[0].push(left);
+        rec.chunks[1].push(right);
         rec.frames += count;
         // Replacement buffers are allocated on the main thread, never in the
         // rendering callback. The transferred capture stays owned by the take.
-        if (d.pooled && this.recorder === rec) {
+        if (d.pooled && !rec.captureFault) {
           const left = new Float32Array(d.l.length), right = new Float32Array(d.r.length);
           rec.node.port.postMessage({ type: "buffer", left, right }, [left.buffer, right.buffer]);
         }
@@ -2690,48 +3137,59 @@ export class SY1StudioEngine {
     this.recorder = null;
     rec.cancelReady?.();
     rec.node.onprocessorerror=null;
-
     return new Promise((resolve) => {
       let finished = false;
-      const finish = () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const rate = rec.ctx.sampleRate;
+      const endFrame = Math.round(endAt * rate);
+      const finish = (acknowledged = false) => {
         if (finished) return;
-        finished = true;
-        try { rec.node.port.onmessage = null; } catch (e) {}
-        try { rec.source.disconnect(rec.node); } catch (e) {}
-        try { rec.node.disconnect(); rec.sink.disconnect(); } catch (e) {}
-        const rate=rec.ctx.sampleRate;
-        const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
-          ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),Math.round(endAt*rate))
-          : {chunks:[[],[]],frames:0,missingFrames:0};
-        if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
-        if (trimmed.frames > 0) {
-          const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
-          this.lastLiveTake = {
-            wav,
-            sampleRate: rec.ctx.sampleRate,
-            durationSec: trimmed.frames / rate,
-            frames: trimmed.frames,
-            bpm: rec.bpm,
-            kind: "live",
-            createdAt: Date.now()
-          };
-        }
-        // Release raw Float32 capture chunks immediately so multi-megabyte buffers can be GC'd
-        rec.chunks[0].length = 0;
-        rec.chunks[1].length = 0;
-        resolve();
-      };
-      const prev = rec.node.port.onmessage;
-      const timer = setTimeout(finish, 400);
-      rec.node.port.onmessage = (e) => {
-        if (prev) (prev as any).call(rec.node.port, e);
-        if (e.data && e.data.done) {
-          clearTimeout(timer);
-          finish();
+        finished = true; clearTimeout(timer);
+        try {
+          rec.node.port.onmessage = null;
+          rec.node.port.onmessageerror = null;
+          try { rec.source.disconnect(rec.node); } catch {}
+          try { rec.node.disconnect(); } catch {}
+          try { rec.sink.disconnect(); } catch {}
+          try { rec.node.port.close(); } catch {}
+          const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
+            ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),endFrame)
+            : {chunks:[[],[]],frames:0,missingFrames:0};
+          if(rec.captureFault)this.liveRecWarning=rec.captureFault;
+          if(!acknowledged&&!rec.captureFault&&rec.startAt!==null)this.liveRecWarning="WAV recorder stop acknowledgement missing; partial capture retained";
+          if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
+          if (trimmed.frames > 0) {
+            const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
+            this.lastLiveTake = {
+              wav, sampleRate:rate, durationSec:trimmed.frames/rate, frames:trimmed.frames,
+              bpm:rec.bpm, kind:"live", createdAt:Date.now()
+            };
+          }
+        } catch(error) {
+          this.liveRecWarning="WAV finalization failed: "+String(error);
+        } finally {
+          rec.chunks[0].length=0; rec.chunks[1].length=0;
+          resolve();
         }
       };
-      try{rec.node.port.postMessage("stop");}
-      catch{clearTimeout(timer);finish();}
+      // A reported processor fault is terminal; its preceding PCM messages
+      // have already arrived in port order. Never wait for a dead processor.
+      if(rec.captureFault){finish();return;}
+      const prev=rec.node.port.onmessage;
+      rec.node.port.onmessage=(event)=>{
+        if(prev)(prev as any).call(rec.node.port,event);
+        if(event.data?.error || rec.captureFault)finish();
+        else if(event.data?.done)finish(true);
+      };
+      rec.node.port.onmessageerror=()=>{rec.captureFault="Invalid WAV recorder finalization message";finish();};
+      rec.node.onprocessorerror=()=>{rec.captureFault="Studio WAV processor failed during finalization";finish();};
+      // Keep recycling the existing buffers until the frame-domain stop ACK.
+      // No extra capture is counted: trimCaptureWindow enforces [start,end).
+      timer=setTimeout(()=>finish(),2000);
+      try {
+        rec.node.port.postMessage(rec.startAt!==null&&Number.isSafeInteger(endFrame)&&endFrame>=0
+          ? {type:"stopAt",frame:endFrame} : "stop");
+      } catch {finish();}
     });
   }
 
@@ -2763,7 +3221,8 @@ export class SY1StudioEngine {
   exportProject(): StudioProjectData {
     return {
       format: STUDIO_PROJECT_FORMAT,
-      version: STUDIO_PROJECT_VERSION,
+      version: this.projectAutomation ? STUDIO_AUTOMATION_PROJECT_VERSION : STUDIO_PROJECT_VERSION,
+      ...(this.projectAutomation ? {automation:structuredClone(this.projectAutomation)} : {}),
       id: this.projectId,
       name: this.projectName,
       savedAt: Date.now(),
@@ -2805,7 +3264,9 @@ export class SY1StudioEngine {
    * complete; never send a partial project or silently fall back to web audio.
    * The current native endpoint consumes host PPQ, not the Studio loop clock.
    */
-  exportNativePlayback() {
+  exportNativePlayback(options: {automationRenderer?: boolean} = {}) {
+    const automationEnabled=options.automationRenderer??import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE==="1";
+    requireAutomationRenderer(this.projectAutomation,automationEnabled);
     const project = this.exportProject();
     return preparedPlayback(project, data => {
       const track = this.getTrack(data.id);
@@ -2907,9 +3368,8 @@ export class SY1StudioEngine {
     machineId?: string;
     presetId?: string;
   } = {}): Promise<StudioProjectData> {
-    if (this.recording || this.preparingRecord) {
-      throw new Error("Stop recording before creating a new project.");
-    }
+    this.beginProjectMutation();
+    try{
     await this.stop();
     this.clearSharedStandby();
     this.liveDrums.clear();
@@ -2926,8 +3386,11 @@ export class SY1StudioEngine {
 
     let nextId = createProjectId();
     while (nextId === this.projectId) nextId = createProjectId();
+    this.projectSession.invalidate();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(opts.name ?? "Untitled Project");
+    this.projectAutomation=undefined;
+    this.resetAutomationHistory();
     this.applyMasterTrim(import.meta.env?.MODE==="candidate" ? -6 : 0);
     const nextBpm = Math.max(40, Math.min(240, Math.round(opts.bpm ?? 110)));
     const nextBars = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(opts.bars ?? 8)));
@@ -2968,6 +3431,7 @@ export class SY1StudioEngine {
     this.notify();
     this.notifyKeys();
     return this.exportProject();
+    }finally{this.finishProjectMutation();}
   }
 
   /**
@@ -2976,13 +3440,16 @@ export class SY1StudioEngine {
    * Never alters or overwrites the original project ID in storage.
    */
   duplicateCurrentProject(newName?: string): StudioProjectData {
+    if(this.projectMutation)throw Error("A project is already loading.");
     if (this.recording || this.preparingRecord) {
       throw new Error("Stop recording before duplicating the project.");
     }
     let nextId = createProjectId();
     while (nextId === this.projectId) nextId = createProjectId();
+    this.projectSession.invalidate();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(newName || `${this.projectName} Copy`);
+    this.resetAutomationHistory();
     this.notify();
     return this.exportProject();
   }
@@ -3000,8 +3467,25 @@ export class SY1StudioEngine {
       throw new Error(check.error);
     }
     const proj = check.project;
-
-    await this.stop();
+    this.beginProjectMutation();
+    try{
+    // Construct the entire validated replacement before releasing the old
+    // tracks. No half-rebuilt project may be visible to the transport.
+    const rebuilt: SY1TrackEngine[] = [];
+    try{
+      for (const td of proj.tracks) {
+        const track = new SY1TrackEngine({
+          id: td.id,name: td.name,machineId: td.machineId || "sy1",
+          presetId: td.presetId,volume: td.volume,pan: td.pan,midiChannel: td.midiChannel
+        });
+        rebuilt.push(track);
+        track.loadPatchSnapshot({ ...td.patch }, td.presetId, td.presetName, td.machineId || "sy1");
+        track.mute=td.mute;track.solo=td.solo;track.armed=td.armed;track.freezeMode=td.freezeMode;
+        if(td.regions)track.setRegions(td.regions,td.events);else track.setEvents(td.events);
+        track.syncTempo(proj.bpm);
+      }
+      await this.stop();
+    }catch(error){for(const track of rebuilt)track.dispose();throw error;}
     this.clearSharedStandby();
     this.liveDrums.clear();
     for (const old of this.tracks) {
@@ -3017,6 +3501,8 @@ export class SY1StudioEngine {
 
     this.projectId = proj.id;
     this.projectName = proj.name;
+    this.projectAutomation=proj.automation;
+    this.resetAutomationHistory();
     this.applyMasterTrim(normalizeMasterTrimDb(proj.masterTrimDb));
     this.bars = proj.bars;
     this.loopEnabled = proj.loopEnabled;
@@ -3038,37 +3524,16 @@ export class SY1StudioEngine {
       }
     }
 
-    const rebuilt: SY1TrackEngine[] = [];
-    for (const td of proj.tracks) {
-      const track = new SY1TrackEngine({
-        id: td.id,
-        name: td.name,
-        machineId: td.machineId || "sy1",
-        presetId: td.presetId,
-        volume: td.volume,
-        pan: td.pan,
-        midiChannel: td.midiChannel
-      });
-      track.loadPatchSnapshot({ ...td.patch }, td.presetId, td.presetName, td.machineId || "sy1");
-      track.mute = td.mute;
-      track.solo = td.solo;
-      track.armed = td.armed;
-      track.freezeMode = td.freezeMode;
-      if (td.regions) track.setRegions(td.regions, td.events);
-      else track.setEvents(td.events);
-      track.syncTempo(proj.bpm);
-      track.onChange(() => this.notify());
-      rebuilt.push(track);
-    }
+    for(const track of rebuilt)track.onChange(()=>this.notify());
 
     this.tracks = rebuilt;
+    this.focusedTrackId = rebuilt.some((t) => t.id === proj.focusedTrackId)
+      ? proj.focusedTrackId
+      : rebuilt[0].id;
     this.regions.reset();
     this.setRecordingSettings(
       proj.recordingSettings || { metronome: false, countIn: false, clickVolume: 0.25, mode: "overdub" }
     );
-    this.focusedTrackId = rebuilt.some((t) => t.id === proj.focusedTrackId)
-      ? proj.focusedTrackId
-      : rebuilt[0].id;
     this.recomputeAudibility();
 
     // If audio is already live on a shared AudioContext, re-attach restored tracks immediately
@@ -3080,6 +3545,7 @@ export class SY1StudioEngine {
     this.notify();
     this.notifyKeys();
     return proj;
+    }finally{this.finishProjectMutation();}
   }
 
   // --------------------------------------------------- MIDI & WAV exports -----
@@ -3161,6 +3627,24 @@ export class SY1StudioEngine {
       clone.syncTempo(this.bpm);
       clone.setAudible(true);
       await clone.attachAudio(offline, destination);
+
+      // Renderer-owned automation in the offline render: the same AudioParam
+      // ramps the live graph plays, anchored at the pre-roll boundary so
+      // bar 1 is sample-aligned with playback.
+      if (this.projectAutomation) {
+        const [volumeDef, panDef] = mixerParamDefs();
+        for (const [paramId, def] of [["volume", volumeDef], ["pan", panDef]] as const) {
+          const points = this.automationLane(src.id, paramId);
+          if (!points.length) continue;
+          const param = clone.automationParam(paramId);
+          if (!param) continue;
+          // Match the static graph during pre-roll as well; no discontinuity
+          // when the first audible sample reaches the fader.
+          param.value=points[0].value;
+          applyAutomationWindow(param as unknown as AutomationParamLike, points, def,
+            { startTick: 0, endTick, startAudio: preRollSec, secPerTick });
+        }
+      }
 
       const evs = src.events
         .filter((e) => e.tick >= 0 && e.tick < endTick)
@@ -3277,6 +3761,10 @@ export class SY1StudioEngine {
    * isolated SY-1 AudioWorklet tracks and identical FX + StudioMasterBus.
    */
   async bounceSharedArrangementWav() {
+    // The candidate is built with a fresh, matching automation ABI. Older
+    // checked-in binaries remain gated until the release qualification.
+    requireAutomationRenderer(this.projectAutomation,import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1");
+    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
     const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;
     const rate=getAudioCtxIfAny()?.sampleRate??48000;
@@ -3291,6 +3779,7 @@ export class SY1StudioEngine {
     bars?: number;
     tailSec?: number;
   } = {}): Promise<StudioTake> {
+    this.assertLocalAutomationRenderer();
     if(this.nativeSession)throw Error("Native WAV bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));
@@ -3330,6 +3819,7 @@ export class SY1StudioEngine {
     includeMuted?: boolean;
     onProgress?: (done: number, total: number, trackName: string) => void;
   } = {}): Promise<StudioStemTake[]> {
+    this.assertLocalAutomationRenderer();
     if(this.nativeSession)throw Error("Native stem bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));

@@ -3,6 +3,7 @@
 #include "studio_clock.hpp"
 #include "studio_capture.hpp"
 #include "studio_macro.hpp"
+#include "studio_automation.hpp"
 #include <memory>
 #include <atomic>
 #include <vector>
@@ -56,6 +57,7 @@ struct StudioPlaybackTrack {
   StudioMacroBlock::Values macroValues{};
   DrumPattern pattern{};
   double swing=0, accent=.5;
+  StudioAutomationLane volumeAutomation,panAutomation;
 };
 struct StudioLiveEvent {
   int offset=0;
@@ -144,6 +146,9 @@ class StudioPlayback {
     if (count_ >= maxTracks || bool(track.engine)==bool(track.frozen) || track.events.size()>maxEventsPerTrack ||
         !std::isfinite(track.volume) || !std::isfinite(track.pan) ||
         track.volume<0 || track.volume>1 || track.pan< -1 || track.pan>1 || track.midiChannel>16) return false;
+    const auto automationPoints=track.volumeAutomation.size()+track.panAutomation.size();
+    if(!validStudioAutomation(track.volumeAutomation,0,1)||!validStudioAutomation(track.panAutomation,-1,1)||
+       automationPoints>studioAutomationProjectLimit-automationPoints_)return false;
     if((track.livePattern||track.patternOverdub) && (!track.engine || (track.pattern.length!=12&&track.pattern.length!=16) || !std::isfinite(track.swing)||!std::isfinite(track.accent))) return false;
     if((track.livePattern&&!track.events.empty()) || (track.patternOverdub&&(track.livePattern||track.events.empty())))return false;
     if(track.frozen) {
@@ -181,6 +186,7 @@ class StudioPlayback {
     // Panning coefficients are independent of sample position and gain.
     // Prime the cache outside the audio callback; refresh only when pan changes.
     panCoefficients_[count_].set(track.pan);
+    automationPoints_+=automationPoints;
     tracks_[count_++]=std::move(track);
     return true;
   }
@@ -217,6 +223,16 @@ class StudioPlayback {
   }
   void replaceScore(size_t index,std::vector<StudioEvent>& score) noexcept {
     tracks_[index].events.swap(score);
+  }
+  // Setup only: ABI callers populate committed tracks before publication.
+  // Never call from the renderer or modify a published lane.
+  bool appendAutomationPoint(size_t index,bool pan,StudioAutomationPoint point) {
+    if(index>=count_||playing_||automationPoints_>=studioAutomationProjectLimit)return false;
+    auto& lane=pan?tracks_[index].panAutomation:tracks_[index].volumeAutomation;
+    if(lane.size()>=studioAutomationLaneLimit||point.tick<0||point.tick>512*4*ppq||
+       (!lane.empty()&&point.tick<=lane.back().tick)||!std::isfinite(point.value)||
+       point.value<(pan?-1.:0.)||point.value>1.)return false;
+    lane.push_back(point);++automationPoints_;return true;
   }
   size_t trackCount() const noexcept { return count_; }
   size_t liveTrackCount() const noexcept { return liveCount_; }
@@ -429,15 +445,50 @@ class StudioPlayback {
                              gain*(pan>0?s:0.f),gain*(pan<0?s:1.f)};
       if(!mixReady_[i]){mixCurrent_[i]=target;mixReady_[i]=true;}
       auto& current=mixCurrent_[i];
+      const bool automated=playing&&(!track.volumeAutomation.empty()||!track.panAutomation.empty());
+      const double ticksPerFrame=playing?bpm_*ppq/(rate_*60):0.;
+      const double startTick=anchor_*ppq+double(elapsed_)*ticksPerFrame;
+      StudioAutomationCursor volumeLane(track.volumeAutomation,startTick,track.volume);
+      StudioAutomationCursor panLane(track.panAutomation,startTick,track.pan);
+      const float audibleTarget=(solo?!track.solo:track.mute)?0.f:1.f;
+      auto& gate=automationGate_[i];
+      if(!automationGateReady_[i]){gate=audibleTarget;automationGateReady_[i]=true;}
+      PanCoefficients dynamicPan=coefficients;
+      const auto mixAutomated=[&](int offset,float l,float r) noexcept {
+        // Use the same clock anchor as timeline MIDI, independent of callback
+        // partitioning. Preserve static mix arithmetic and pan law.
+        const double tick=anchor_*ppq+double(elapsed_+offset)*ticksPerFrame;
+        const double p=panLane.value(tick);
+        if(dynamicPan.pan!=p)dynamicPan.set(p);
+        if(gate!=audibleTarget){
+          const auto next=gate+(audibleTarget-gate)*smooth_;
+          gate=std::abs(gate-audibleTarget)<1e-6f||next==gate?audibleTarget:next;
+        }
+        const float g=static_cast<float>(volumeLane.value(tick)*master_)*gate;
+        const auto dc=dynamicPan.c,ds=dynamicPan.s;
+        current={g*(p>0?dc:1.f),g*(p<0?dc:0.f),g*(p>0?ds:0.f),g*(p<0?ds:1.f)};
+        left[offset]+=g*(p<0?l+r*dc:p>0?l*dc:l);
+        right[offset]+=g*(p<0?r*ds:p>0?r+l*ds:r);
+      };
       // Cached tracks consume neither synth voices nor effect processing.
       // Use the same anchored sample clock as live tracks, including seeks.
       if(track.frozen) {
         if(!playing && current==target)continue;
-        if(current==target&&gain==0)continue;
+        if(!automated&&current==target&&gain==0)continue;
         const auto& f=*track.frozen;
         const auto* frozenLeft=f.channel(false);
         const auto* frozenRight=f.channel(true);
         const auto first=frozenFirst;
+        if(automated){
+          for(int j=0;j<frames;++j){
+            const auto at=first+j;
+            if(at<0||uint64_t(at)>=f.frames()){mixAutomated(j,0,0);continue;}
+            const auto offset=f.offset(int(at),pageBank_);
+            if(offset<0){pageMiss_=true;break;}
+            mixAutomated(j,frozenLeft[offset],frozenRight[offset]);
+          }
+          continue;
+        }
         if(playing&&current==target&&first>=0){
           if(uint64_t(first)>=f.frames())continue;
           const int length=int(std::min<size_t>(frames,f.frames()-size_t(first)));
@@ -553,7 +604,9 @@ class StudioPlayback {
         }
         dispatchUntil(n);
         applyThrough(n-1);renderBefore(n);
-        if(current==target) {
+        if(automated){
+          for(int j=0;j<n;++j)mixAutomated(start+j,scratchL_[j],scratchR_[j]);
+        } else if(current==target) {
           // Keep the previous static mixing arithmetic exactly.
           if(gain!=0)for(int j=0;j<n;++j){
             const float l=scratchL_[j],r=scratchR_[j];
@@ -742,6 +795,9 @@ class StudioPlayback {
   std::array<PanCoefficients,maxTracks> panCoefficients_{};
   std::array<MixMatrix,maxTracks> mixCurrent_{};
   std::array<bool,maxTracks> mixReady_{};
+  std::array<float,maxTracks> automationGate_{};
+  std::array<bool,maxTracks> automationGateReady_{};
+  size_t automationPoints_=0;
   std::array<bool,17> liveChannels_{};
   int64_t elapsed_=0;
   bool playing_=false;

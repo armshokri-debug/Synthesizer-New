@@ -1,0 +1,20 @@
+name: Native automation core qualification (no deployment)
+on:
+  push:
+    branches: [dev/automation-native-core, integration/mowj-studio-rc1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native playback PCM, mixer, capture and allocation regression
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O3 -ffp-contract=off -pthread native/rebuild/tests/studio_playback_test.cpp -o "$RUNNER_TEMP/studio-playback-test"
+          "$RUNNER_TEMP/studio-playback-test"
