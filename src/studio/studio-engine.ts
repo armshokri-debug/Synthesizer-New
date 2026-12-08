@@ -253,7 +253,7 @@ export class SY1StudioEngine {
       throw Error("Automation edit superseded by a project change.");
     }
     const before = this.projectAutomation;
-    const lanes: Record<string, Record<string, AutomationPoint[]>> = {};
+    const lanes: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
     if (before) {
       for (const [existingTrack, params] of Object.entries(before)) {
         const copy: Record<string, AutomationPoint[]> = Object.create(null);
@@ -262,7 +262,9 @@ export class SY1StudioEngine {
       }
     }
     const trackLanes = lanes[trackId] ?? (lanes[trackId] = Object.create(null));
-    trackLanes[paramId] = [...points];
+    if(points.length)trackLanes[paramId] = [...points];
+    else delete trackLanes[paramId];
+    if(!Object.keys(trackLanes).length)delete lanes[trackId];
     // Commit through the validated transaction (also refuses while playing).
     this.replaceProjectAutomation(lanes, generation);
     this.automationHistory.push({
@@ -1784,6 +1786,7 @@ export class SY1StudioEngine {
    * automation; the shared WASM and native renderers still refuse it. */
   private assertLocalAutomationRenderer(): void {
     if (!hasProjectAutomation(this.projectAutomation)) return;
+    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
     if (this.sharedTransportActive() || this.nativeSession) {
       throw Error("Automation renderer is not enabled for the shared/native renderer in this candidate.");
     }
@@ -3379,6 +3382,7 @@ export class SY1StudioEngine {
     this.projectSession.invalidate();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(newName || `${this.projectName} Copy`);
+    this.resetAutomationHistory();
     this.notify();
     return this.exportProject();
   }

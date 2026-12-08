@@ -50,9 +50,10 @@ export function planAutomationWindow(
   if (!points.length || !(window.endTick > window.startTick) || !(window.secPerTick > 0)) return ops;
   const timeOf = (tick: number) => window.startAudio + (tick - window.startTick) * window.secPerTick;
   let previous: AutomationPoint | null = null;
+  let following: AutomationPoint | null = null;
   for (const point of points) {
     if (point.tick <= window.startTick) { previous = point; continue; }
-    if (point.tick > window.endTick) break;
+    if (point.tick > window.endTick) { following=point; break; }
     const time = timeOf(point.tick);
     if (!previous) {
       ops.push({ kind: "set", time, value: point.value });
@@ -73,8 +74,8 @@ export function planAutomationWindow(
     const endTime = timeOf(window.endTick);
     const last = ops[ops.length - 1];
     if (!last || last.time < endTime - 1e-9) {
-      const holdValue = evaluateLane(points, def, Math.max(window.startTick, window.endTick - 1e-6)).value;
-      ops.push({ kind: "set", time: endTime, value: holdValue });
+      const holdValue = evaluateLane(points, def, window.endTick).value;
+      ops.push({ kind: previous.curve==="linear" && following ? "ramp" : "set", time: endTime, value: holdValue });
     }
   }
   return ops;
@@ -86,7 +87,7 @@ export function automationWindowAnchor(
   def: AutomationParamDef,
   window: ScheduleWindow
 ): number {
-  return evaluateLane(points, def, window.startTick - 1e-6).value;
+  return evaluateLane(points, def, window.startTick).value;
 }
 
 export interface AutomationParamLike {
@@ -100,22 +101,25 @@ export interface AutomationParamLike {
  * the opening value, then submit the planned operations in time order.
  * Bounded, idempotent per window and allocation-free beyond the op list.
  */
+const scheduledEnd=new WeakMap<AutomationParamLike,number>();
 export function applyAutomationWindow(
   param: AutomationParamLike,
   points: readonly AutomationPoint[],
   def: AutomationParamDef,
   window: ScheduleWindow
 ): void {
-  param.cancelScheduledValues(window.startAudio);
+  if(Math.abs((scheduledEnd.get(param)??-Infinity)-window.startAudio)>1e-8)param.cancelScheduledValues(window.startAudio);
   param.setValueAtTime(automationWindowAnchor(points, def, window), window.startAudio);
   for (const op of planAutomationWindow(points, def, window)) {
     if (op.kind === "set") param.setValueAtTime(op.value, op.time);
     else param.linearRampToValueAtTime(op.value, op.time);
   }
+  scheduledEnd.set(param,window.startAudio+(window.endTick-window.startTick)*window.secPerTick);
 }
 
 /** Re-assert the static control value (stop/seek/manual override hand-back). */
 export function cancelAutomationWindow(param: AutomationParamLike, staticValue: number, now: number): void {
+  scheduledEnd.delete(param);
   param.cancelScheduledValues(now);
   param.setValueAtTime(staticValue, now);
 }

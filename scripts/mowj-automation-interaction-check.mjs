@@ -55,8 +55,11 @@ try{
   await delay(80);
   check(laneOf('volume')[0].curve==='stepped','double-tap toggled the curve to stepped');
   // Select and press Delete: the point is removed from the engine.
-  moved.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:7,pointerType:'mouse',button:0,clientX:mr.left+7,clientY:mr.top+7,isPrimary:true}));
-  document.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',code:'Delete',bubbles:true}));
+  const selected=document.querySelector('#st-auto-dock [data-auto-point="'+laneOf('volume')[0].tick+'"]');
+  const sr=selected.getBoundingClientRect();
+  tap(selected,sr.left+sr.width/2,sr.top+sr.height/2);
+  document.body.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:7,pointerType:'mouse',button:0,clientX:sr.left+sr.width/2,clientY:sr.top+sr.height/2,isPrimary:true}));
+  selected.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',code:'Delete',bubbles:true}));
   await delay(80);
   check(laneOf('volume').length===0,'Delete removed the selected point');
   // The dock Undo button restores the deleted point (atomic history).

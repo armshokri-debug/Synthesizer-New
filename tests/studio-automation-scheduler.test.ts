@@ -21,18 +21,18 @@ describe("automation renderer scheduling — planning", () => {
     // Points inside the window: 960 only. The ramp starts implicitly from the
     // opening anchor (the mid-segment value at tick 480); a trailing hold
     // keeps the last value until the window end.
-    expect(ops.map(op => op.kind)).toEqual(["ramp", "set"]);
+    expect(ops.map(op => op.kind)).toEqual(["ramp", "ramp"]);
     const [ramp, hold] = ops;
     expect(ramp.kind).toBe("ramp");
     if (ramp.kind !== "ramp") return;
     expect(ramp.time).toBeCloseTo(1 + (960 - 480) / 480, 10);
     expect(ramp.value).toBe(0.8);
-    expect(hold.kind).toBe("set");
-    if (hold.kind !== "set") return;
+    expect(hold.kind).toBe("ramp");
+    if (hold.kind !== "ramp") return;
     expect(hold.time).toBeCloseTo(1 + (1440 - 480) / 480, 10);
     // The hold continues the lane's own interpolation to the window end —
     // a partial window never clamps to the last scheduled point.
-    expect(hold.value).toBeCloseTo(0.8 + (0.4 - 0.8) * (479.999999 / 960), 9);
+    expect(hold.value).toBeCloseTo(0.8 + (0.4 - 0.8) * (480 / 960), 9);
   });
 
   test("a linear segment continues exactly across consecutive scheduling windows", () => {
@@ -47,10 +47,10 @@ describe("automation renderer scheduling — planning", () => {
     // Window 1 ramps toward 0.8 and holds the exact mid-segment value at 960;
     // window 2 opens with that same value, so the seam is sample-continuous.
     const firstHold = first[first.length - 1];
-    expect(firstHold.kind).toBe("set");
-    if (firstHold.kind !== "set") return;
+    expect(firstHold.kind).toBe("ramp");
+    if (firstHold.kind !== "ramp") return;
     expect(firstHold.time).toBeCloseTo(960 / 480, 10);
-    expect(firstHold.value).toBeCloseTo(0.2 + (0.8 - 0.2) * (959.999999 / 1920), 9);
+    expect(firstHold.value).toBeCloseTo(0.2 + (0.8 - 0.2) * (960 / 1920), 9);
     expect(automationWindowAnchor(points, volume,
       { startTick: 960, endTick: 1920, startAudio: 2, secPerTick: 1 / 480 }))
       .toBeCloseTo(firstHold.value, 9);
@@ -149,7 +149,7 @@ describe("automation renderer scheduling — planning", () => {
 
   test("the window anchor is the lane value just before the window start", () => {
     expect(automationWindowAnchor(linear, volume, { startTick: 480, endTick: 960, startAudio: 0, secPerTick: 1 }))
-      .toBeCloseTo(0.2 + (0.8 - 0.2) * (479.999999 / 960), 6);
+      .toBeCloseTo(0.2 + (0.8 - 0.2) * (480 / 960), 6);
     expect(automationWindowAnchor(linear, volume, { startTick: 0, endTick: 480, startAudio: 0, secPerTick: 1 })).toBe(0.2);
   });
 });
@@ -175,9 +175,9 @@ describe("automation renderer scheduling — application", () => {
     expect(events[1].kind).toBe("set");
     if (events[1].kind !== "set") return;
     expect(events[1].time).toBe(1);
-    expect(events[1].value).toBeCloseTo(0.2 + (0.8 - 0.2) * (479.999999 / 960), 9);
+    expect(events[1].value).toBeCloseTo(0.2 + (0.8 - 0.2) * (480 / 960), 9);
     const ramp = events.filter(event => event.kind === "ramp");
-    expect(ramp.length).toBe(1);
+    expect(ramp.length).toBe(2);
     expect(ramp[0].time).toBeCloseTo(1 + (960 - 480) / 480, 10);
     expect(ramp[0].value).toBe(0.8);
     // Times are non-decreasing across the submitted event list.
@@ -208,4 +208,14 @@ describe("automation renderer scheduling — application", () => {
     expect(ramp.length).toBe(1);
     expect(ramp[0].value).toBe(1);
   });
+});
+
+test("adjacent windows preserve the preceding ramp endpoint and exact stepped anchor",()=>{
+  const {param,events}=recordingParam();
+  const points:AutomationPoint[]=[{tick:0,value:.2,curve:"linear"},{tick:960,value:.8,curve:"stepped"},{tick:1920,value:.3,curve:"linear"}];
+  applyAutomationWindow(param,points,volume,{startTick:0,endTick:480,startAudio:0,secPerTick:1/480});
+  applyAutomationWindow(param,points,volume,{startTick:480,endTick:960,startAudio:1,secPerTick:1/480});
+  expect(events.filter(e=>e.kind==="cancel").length).toBe(1);
+  expect(events.find(e=>e.kind==="ramp"&&e.time===1)?.value).toBeCloseTo(.5,10);
+  expect(automationWindowAnchor(points,volume,{startTick:1920,endTick:2400,startAudio:4,secPerTick:1/480})).toBe(.3);
 });

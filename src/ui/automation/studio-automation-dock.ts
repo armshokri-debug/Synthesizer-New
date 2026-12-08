@@ -33,7 +33,7 @@ export function renderStudioAutomationHtml(trackId: string, color: string): stri
       points,
       totalTicks,
       color,
-      selectedTicks: [],
+      selectedTicks: selectedScope?.generation===generation && selectedScope.trackId===trackId && selectedScope.paramId===def.id && selectedTick!==null ? [selectedTick] : [],
       grid: 120
     };
     lanes.push(renderAutomationLaneHtml(spec));
@@ -58,6 +58,7 @@ export function ensureStudioAutomationDock(): void {
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("pointermove", onPointerMove, true);
   document.addEventListener("pointerup", onPointerUp, true);
+  document.addEventListener("pointercancel", onPointerCancel, true);
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("dblclick", onDblClick, true);
 }
@@ -78,6 +79,7 @@ interface DockDrag {
 
 let drag: DockDrag | null = null;
 let selectedTick: number | null = null;
+let selectedScope: {trackId:string;paramId:string;generation:number} | null = null;
 
 function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: string; paramId: string; totalTicks: number; def: AutomationParamDef } | null {
   if (!(target instanceof Element)) return null;
@@ -133,6 +135,8 @@ function onPointerDown(event: PointerEvent): void {
   const pointEl = target.closest<HTMLElement>("[data-auto-point]");
   const tick = pointEl ? Math.round(Number(pointEl.dataset.autoPoint)) : -1;
   selectedTick = tick >= 0 ? tick : null;
+  selectedScope = tick >= 0 ? {trackId:lane.trackId,paramId:lane.paramId,generation:currentGeneration()} : null;
+  if(pointEl)pointEl.focus({preventScroll:true});
   drag = {
     body: lane.body,
     trackId: lane.trackId,
@@ -147,6 +151,7 @@ function onPointerDown(event: PointerEvent): void {
     def: lane.def
   };
   if (pointEl) event.preventDefault();
+  try { lane.body.setPointerCapture(event.pointerId); } catch {}
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -172,15 +177,17 @@ function onPointerUp(event: PointerEvent): void {
   if (current.generation !== currentGeneration()) return;
   try {
     if (current.originTick >= 0) {
-      const deltaTick = preview ? Math.round(Number(preview.split(":")[0])) : 0;
-      const deltaValue = preview ? Number(preview.split(":")[1]) : 0;
-      if (!Number.isFinite(deltaTick) || !Number.isFinite(deltaValue) || (!deltaTick && !deltaValue)) return;
-      const moved = lanePoints(current.trackId, current.paramId).map(point =>
-        point.tick === current.originTick
-          ? { ...point, tick: Math.max(0, Math.min(current.totalTicks, point.tick + deltaTick)), value: point.value + deltaValue }
-          : point);
-      commitLane(current.trackId, current.paramId, moved);
-      selectedTick = null;
+      if (!current.active || !preview) return;
+      const position=lanePositionFromEvent(current.body,{totalTicks:current.totalTicks,param:current.def,grid:120},event.clientX,event.clientY);
+      const points=lanePoints(current.trackId,current.paramId);
+      const original=points.find(point=>point.tick===current.originTick);
+      if(!original)return;
+      const tick=Math.max(0,Math.min(current.totalTicks,position.tick));
+      const moved=points.filter(point=>point.tick!==current.originTick&&point.tick!==tick);
+      moved.push({...original,tick,value:position.value});
+      moved.sort((a,b)=>a.tick-b.tick);
+      commitLane(current.trackId,current.paramId,moved);
+      selectedTick=tick;
     } else {
       // Single tap on the lane body: create the point where the gesture ended.
       const position = lanePositionFromEvent(current.body,
@@ -197,9 +204,19 @@ function onPointerUp(event: PointerEvent): void {
   }
 }
 
+function onPointerCancel(event:PointerEvent):void {
+  if(!drag||drag.pointer!==event.pointerId)return;
+  drag.body.classList.remove("is-editing");
+  delete drag.body.dataset.autoPreview;
+  drag=null;
+}
+
 function onKeyDown(event: KeyboardEvent): void {
+  if(event.key==="Escape"&&drag){onPointerCancel({pointerId:drag.pointer} as PointerEvent);return;}
   const lane = dockLaneOf(event.target);
-  if (!lane || selectedTick === null) return;
+  if (!lane || selectedTick === null || !selectedScope ||
+      selectedScope.generation!==currentGeneration() ||
+      lane.trackId!==selectedScope.trackId || lane.paramId!==selectedScope.paramId) return;
   const key = event.key;
   if (key !== "Delete" && key !== "Backspace") return;
   event.preventDefault();
