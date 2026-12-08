@@ -21,7 +21,7 @@ try{
     let off=12;let data=null,depth=24;
     while(off+8<=view.byteLength){const id=String.fromCharCode(view.getUint8(off),view.getUint8(off+1),view.getUint8(off+2),view.getUint8(off+3));
       const size=view.getUint32(off+4,true);
-      if(id==='fmt '){depth=view.getUint16(off+24,true);}
+      if(id==='fmt '){depth=view.getUint16(off+22,true);}
       if(id==='data'){data={start:off+8,size};break;}
       off+=8+size+(size%2);}
     if(!data)throw Error('no data chunk');
@@ -48,7 +48,7 @@ try{
   const ramped=await e.bounceArrangementWav();
   const rampedBytes=await decode(ramped);
   const q1=rms(rampedBytes,0,.25),q4=rms(rampedBytes,.75,1);
-  if(!(q4>q1*3))throw Error('ramp envelope did not rise: q1='+q1.toFixed(5)+' q4='+q4.toFixed(5));
+  if(!(q4>q1*3))throw Error('ramp envelope did not rise: q1='+q1.toFixed(6)+' q4='+q4.toFixed(6)+' depth-probe frames='+ramped.frames+' bytes='+rampedBytes.length+' peak='+(rms(rampedBytes,.49,.51)*1e6).toFixed(2));
   // 2) A constant automation lane renders exactly like the static fader value.
   e.replaceProjectAutomation({[id]:{volume:[{tick:0,value:.5,curve:'stepped'}]}},e.projectSession.getGeneration());
   const constant=await decode(await e.bounceArrangementWav());
