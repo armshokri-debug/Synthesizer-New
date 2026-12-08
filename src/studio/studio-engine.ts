@@ -378,7 +378,7 @@ export class SY1StudioEngine {
   }
 
   /** Commit every completed capture span once, at the stop boundary. */
-  private finishAutomationCapture(): void {
+  finishAutomationCapture(): void {
     this.automationRecordPointerUp();
     this.automationCaptureActive = false;
     const recorder = this.automationRecorder;
