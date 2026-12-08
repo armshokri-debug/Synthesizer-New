@@ -34,6 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/typescript" --no-save --no-audit --no-fund typescript@5.9.3
           git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
           curl --fail --location --retry 3 https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip -o "$RUNNER_TEMP/pluginval.zip"
           ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP/pluginval"
@@ -52,7 +53,7 @@ jobs:
             echo "JUCE_DIR=$RUNNER_TEMP/JUCE"
             echo "SY1_PLUGINVAL=$pluginval"
             echo "SY1_VST3_VALIDATOR=$validator"
-            echo "SY1_TYPESCRIPT_PATH=$GITHUB_WORKSPACE/node_modules/typescript/lib/typescript.js"
+            echo "SY1_TYPESCRIPT_PATH=$RUNNER_TEMP/typescript/node_modules/typescript/lib/typescript.js"
             echo "SY1_REUSE_NODE_MODULES_FROM=$GITHUB_WORKSPACE"
             echo "SY1_BUILD_DIR=$RUNNER_TEMP/SY1-Product-Validation-$SY1_ARCH"
           } >> "$GITHUB_ENV"
