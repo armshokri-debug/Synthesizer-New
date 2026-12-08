@@ -272,7 +272,7 @@ export class SY1StudioEngine {
       after: this.cloneAutomationSnapshot(this.projectAutomation),
       generation
     });
-    if (this.automationHistory.length > 64) this.automationHistory.shift();
+    this.trimAutomationHistory();
     this.automationFuture = [];
   }
 
@@ -306,6 +306,19 @@ export class SY1StudioEngine {
     });
   }
 
+  private trimAutomationHistory():void {
+    const bytes=(value:ProjectAutomation|undefined)=>{
+      let size=64;
+      for(const lanes of Object.values(value??{}))for(const points of Object.values(lanes))size+=128+64*points.length;
+      return size;
+    };
+    let retained=this.automationHistory.reduce((total,entry)=>total+bytes(entry.before)+bytes(entry.after),0);
+    while(this.automationHistory.length>64||retained>8*1024*1024){
+      const dropped=this.automationHistory.shift();
+      if(!dropped)break;
+      retained-=bytes(dropped.before)+bytes(dropped.after);
+    }
+  }
   private resetAutomationHistory(): void {
     this.automationHistory = [];
     this.automationFuture = [];
@@ -399,7 +412,7 @@ export class SY1StudioEngine {
       after: this.cloneAutomationSnapshot(this.projectAutomation),
       generation: this.projectSession.getGeneration()
     });
-    if (this.automationHistory.length > 64) this.automationHistory.shift();
+    this.trimAutomationHistory();
     this.automationFuture = [];
     this.notify();
   }
@@ -3571,6 +3584,9 @@ export class SY1StudioEngine {
           if (!points.length) continue;
           const param = clone.automationParam(paramId);
           if (!param) continue;
+          // Match the static graph during pre-roll as well; no discontinuity
+          // when the first audible sample reaches the fader.
+          param.value=points[0].value;
           applyAutomationWindow(param as unknown as AutomationParamLike, points, def,
             { startTick: 0, endTick, startAudio: preRollSec, secPerTick });
         }

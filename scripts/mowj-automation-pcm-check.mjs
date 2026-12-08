@@ -49,7 +49,17 @@ try{
   await e.loadProject({...base,bars:8,tracks:[{...legacyTrack,armed:false,events:phrase}],focusedTrackId:first.id});
   e.setBars(8);e.setBpm(120);e.setLoopEnabled(false);e.setTrackVolume(first.id,1);
   const id=e.getTracks()[0].id,total=e.getTotalTicks();
-  e.setTrackMachine(id,'yazd');
+  // A stochastic pad (drift, unison, chorus and reverb) is not an
+  // equivalence reference. Use a single dry sine with fixed envelope.
+  e.setTrackMachine(id,'sy1');
+  for(const [key,value] of Object.entries({
+    osc1Wave:'sine',osc1Oct:0,osc2Wave:'sine',osc2Oct:0,osc2Detune:0,oscMix:0,
+    sub:0,noise:0,unison:1,uniDetune:0,uniWidth:0,drift:0,cutoff:12000,res:.7,
+    envAmt:0,filterDrive:0,aA:.01,aD:.05,aS:1,aR:.05,velSens:0,
+    lfoDepth:0,drive:0,delayMix:0,revMix:0,chorusMix:0,arpOn:'off',hold:'off',glide:0,
+    polyMode:'poly'
+  }))e.setTrackParam(id,key,value);
+  e.setTrackPan(id,0);
   // Offline reference first: the same fixture without automation must render
   // audibly, proving the offline renderer itself before any envelope claim.
   e.setTrackVolume(id,1);
@@ -72,12 +82,16 @@ try{
   e.replaceProjectAutomation({},e.projectSession.getGeneration());
   e.setTrackVolume(id,.5);
   const plain=await decode(await e.bounceArrangementWav());
-  const rc=rms(constant,0,1),rp=rms(plain,0,1);
+  const repeated=await decode(await e.bounceArrangementWav());
+  const rc=rms(constant,0,1),rp=rms(plain,0,1),repeatRms=rms(repeated,0,1);
+  if(!(rp>.001&&Math.abs(repeatRms/rp-1)<.01))throw Error('static reference not repeatable: '+JSON.stringify({rp,repeatRms,rc}));
+  if(!(rc>.001))throw Error('constant automation silent');
   if(!(Math.abs(rc/rp-1)<.02))throw Error('constant automation != static fader: '+rc.toFixed(5)+' vs '+rp.toFixed(5));
-  return {refPeak,refQ1,refQ4,q1,q4,ratio,rc,rp,faults};
+  return {refPeak,refQ1,refQ4,q1,q4,ratio,rc,rp,repeatRms,faults};
  })()`);
  assert.ok(result.ratio>3,'rising envelope ratio '+result.ratio);
  assert.ok(Math.abs(result.rc/result.rp-1)<.02);
+ assert.ok(Math.abs(result.repeatRms/result.rp-1)<.01);
  assert.deepEqual(result.faults,[]);
  console.log('PASS browser automation PCM (offline bounce envelope + constant-lane equivalence)',JSON.stringify(result));
 }finally{if(chrome.exitCode===null&&chrome.signalCode===null){await Promise.race([cdp?.send('Browser.close').catch(()=>{}),exited,sleep(1500)]);if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();}await exited;cdp?.close();await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
