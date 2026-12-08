@@ -15,8 +15,7 @@ import { studioEngine } from "../../studio/studio-engine";
 import {
   formatAutoValue, lanePositionFromEvent, renderAutomationLaneHtml, type AutoLaneSpec
 } from "./lane-render";
-import { mixerParamDefs } from "../../studio/automation/model";
-import type { AutomationPoint } from "../../studio/automation/model";
+import { mixerParamDefs, type AutomationParamDef, type AutomationPoint } from "../../studio/automation/model";
 import { escapeHtml } from "../../engine/params";
 
 export function renderStudioAutomationHtml(trackId: string, color: string): string {
@@ -74,13 +73,13 @@ interface DockDrag {
   pointer: number;
   generation: number;
   totalTicks: number;
-  def: (typeof mixerParamDefs)[number];
+  def: AutomationParamDef;
 }
 
 let drag: DockDrag | null = null;
 let selectedTick: number | null = null;
 
-function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: string; paramId: string; totalTicks: number; def: (typeof mixerParamDefs)[number] } | null {
+function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: string; paramId: string; totalTicks: number; def: AutomationParamDef } | null {
   if (!(target instanceof Element)) return null;
   const body = target.closest<HTMLElement>("[data-auto-body]");
   if (!body || !body.closest("#st-auto-dock")) return null;
@@ -155,7 +154,8 @@ function onPointerMove(event: PointerEvent): void {
   const dist = Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY);
   if (!drag.active && dist > 4) drag.active = true;
   if (!drag.active) return;
-  const position = lanePositionFromEvent(drag.body, drag, event.clientX, event.clientY);
+  const position = lanePositionFromEvent(drag.body,
+    { totalTicks: drag.totalTicks, param: drag.def, grid: 120 }, event.clientX, event.clientY);
   drag.body.dataset.autoPreview = `${position.tick}:${position.value.toFixed(4)}`;
   drag.body.classList.add("is-editing");
   event.preventDefault();
@@ -183,7 +183,8 @@ function onPointerUp(event: PointerEvent): void {
       selectedTick = null;
     } else {
       // Single tap on the lane body: create the point where the gesture ended.
-      const position = lanePositionFromEvent(current.body, current, event.clientX, event.clientY);
+      const position = lanePositionFromEvent(current.body,
+        { totalTicks: current.totalTicks, param: current.def, grid: 120 }, event.clientX, event.clientY);
       const points = lanePoints(current.trackId, current.paramId).filter(point => point.tick !== position.tick);
       points.push({ tick: position.tick, value: position.value, curve: "linear" });
       points.sort((a, b) => a.tick - b.tick);

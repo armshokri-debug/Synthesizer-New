@@ -64,4 +64,39 @@ describe("automation project persistence boundary",()=>{
     expect(engine.exportProject().automation).toEqual(automation);
     engine.dispose();
   });
+  test("lane edits are atomic, undoable and generation-safe",async()=>{
+    const {engine,project,id,automation}=fixture();
+    const generation=engine.projectSession.getGeneration();
+    engine.replaceProjectAutomation(automation,generation);
+    expect(engine.getProjectAutomation()).toEqual(automation);
+    // One lane replacement preserves the other lane and outside points.
+    engine.applyAutomationEdit(id,"pan",[{tick:480,value:.25,curve:"linear"}],generation);
+    const after=engine.getProjectAutomation()!;
+    expect(after[id].volume).toEqual(automation[id].volume);
+    expect(after[id].pan.map(p=>p.tick)).toEqual([480]);
+    // Undo restores the exact previous map; redo re-applies the lane edit.
+    expect(engine.canAutomationUndo()).toBe(true);
+    engine.automationUndo(generation);
+    expect(engine.getProjectAutomation()).toEqual(automation);
+    expect(engine.canAutomationRedo()).toBe(true);
+    engine.automationRedo(generation);
+    expect(engine.getProjectAutomation()!.pan.length).toBe(1);
+    // A stale generation is refused for edit, undo and redo alike.
+    let rejected=false;try{engine.applyAutomationEdit(id,"volume",[{tick:0,value:.5,curve:"linear"}],generation+1);}catch{rejected=true;}
+    expect(rejected).toBe(true);
+    rejected=false;try{engine.automationUndo(generation+1);}catch{rejected=true;}
+    expect(rejected).toBe(true);
+    rejected=false;try{engine.automationRedo(generation+1);}catch{rejected=true;}
+    expect(rejected).toBe(true);
+    // Invalid lane data cannot enter the persisted project.
+    rejected=false;try{engine.applyAutomationEdit(id,"volume",[{tick:0,value:2,curve:"linear"}],generation);}catch{rejected=true;}
+    expect(rejected).toBe(true);
+    expect(engine.getProjectAutomation()!.volume).toEqual(automation[id].volume);
+    // History clears across project boundaries.
+    engine.automationUndo(generation);
+    await engine.createNewProject();
+    expect(engine.canAutomationUndo()).toBe(false);
+    expect(engine.canAutomationRedo()).toBe(false);
+    engine.dispose();
+  });
 });
