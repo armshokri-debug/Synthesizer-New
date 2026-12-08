@@ -15,8 +15,9 @@ try{
  const result=await cdp.evaluate(`(async()=>{
   await SY1_STUDIO.ready;const e=SY1_STUDIO.engine;
   const faults=[];window.addEventListener('sy1-studio-take-error',ev=>faults.push(ev.detail));
-  const rms=(bytes,from,to)=>{
-    const view=new DataView(bytes);
+  const rms=(rawBytes,from,to)=>{
+    const bytes=rawBytes instanceof Uint8Array?rawBytes:new Uint8Array(rawBytes);
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     let off=12;let data=null,depth=24;
     while(off+8<=view.byteLength){const id=String.fromCharCode(view.getUint8(off),view.getUint8(off+1),view.getUint8(off+2),view.getUint8(off+3));
       const size=view.getUint32(off+4,true);
