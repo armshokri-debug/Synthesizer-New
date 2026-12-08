@@ -49,9 +49,13 @@ export function ensureMixerInteractions(): void {
   document.addEventListener("click", onDocClick, true);
   document.addEventListener("scroll", onDocScroll, true);
   document.addEventListener("touchend", onTouchEnd, { passive: true });
-  document.addEventListener("pointerup", () => {
-    if (studioEngine.getAutomationRecordMode() !== "off") studioEngine.automationRecordPointerUp();
-  }, true);
+  const finishAutomationGesture = () => studioEngine.automationRecordPointerUp();
+  document.addEventListener("pointerup", finishAutomationGesture, true);
+  document.addEventListener("pointercancel", finishAutomationGesture, true);
+  window.addEventListener("blur", finishAutomationGesture);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) finishAutomationGesture();
+  });
   bodyObserver = new MutationObserver(scheduleRestore);
   bodyObserver.observe(document.body, { childList: true, subtree: true });
 }
@@ -86,14 +90,16 @@ function onDocInput(event: Event): void {
     root.querySelectorAll<HTMLInputElement>(`input[data-st-db-edit="${cssEscape(trackId)}"]`).forEach((box) => {
       box.value = fmtDb(vol);
     });
-    if (studioEngine.isRecording() && studioEngine.getAutomationRecordMode() !== "off") {
+    const mode=studioEngine.getAutomationRecordMode();
+    if (studioEngine.isRecording() && (mode==="touch"||mode==="latch")) {
       studioEngine.automationRecordGesture(trackId, "volume", vol);
     }
   } else if (range === "pan" && trackId) {
     const pan = Number(el.value);
     if (!Number.isFinite(pan)) return;
     el.setAttribute("aria-valuetext", fmtPanSpoken(pan));
-    if (studioEngine.isRecording() && studioEngine.getAutomationRecordMode() !== "off") {
+    const mode=studioEngine.getAutomationRecordMode();
+    if (studioEngine.isRecording() && (mode==="touch"||mode==="latch")) {
       studioEngine.automationRecordGesture(trackId, "pan", pan);
     }
   } else if (el.hasAttribute("data-st-master-vol")) {
