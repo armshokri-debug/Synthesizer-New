@@ -36,8 +36,10 @@ export type ScheduledAutomationOp =
  * - For each point P in (startTick, endTick], the transition from the previous
  *   point A is applied at P's time: A linear → ramp to P; A stepped → set P.
  * - The first point of the lane applies as a set.
- * - A trailing hold is emitted when the window ends after the last applied
- *   change so no ramp from a previous window can bleed past its target.
+ * - A trailing hold is emitted at the evaluated lane value at the window end,
+ *   so a linear segment that continues past the window keeps ramping across
+ *   the seam exactly (partial windows never clamp to the last point), and a
+ *   stepped hold persists unchanged.
  */
 export function planAutomationWindow(
   points: readonly AutomationPoint[],
@@ -65,11 +67,14 @@ export function planAutomationWindow(
     previous = point;
   }
   if (previous) {
-    // Hold the last applied value to the end of the window.
+    // Hold to the end of the window at the lane's evaluated value there: a
+    // linear segment whose successor lies beyond the window must keep its
+    // mid-ramp value across the seam, while a stepped hold is unchanged.
     const endTime = timeOf(window.endTick);
     const last = ops[ops.length - 1];
     if (!last || last.time < endTime - 1e-9) {
-      ops.push({ kind: "set", time: endTime, value: previous.value });
+      const holdValue = evaluateLane(points, def, Math.max(window.startTick, window.endTick - 1e-6)).value;
+      ops.push({ kind: "set", time: endTime, value: holdValue });
     }
   }
   return ops;

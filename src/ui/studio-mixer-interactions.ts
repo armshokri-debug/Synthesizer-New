@@ -49,6 +49,9 @@ export function ensureMixerInteractions(): void {
   document.addEventListener("click", onDocClick, true);
   document.addEventListener("scroll", onDocScroll, true);
   document.addEventListener("touchend", onTouchEnd, { passive: true });
+  document.addEventListener("pointerup", () => {
+    if (studioEngine.getAutomationRecordMode() !== "off") studioEngine.automationRecordPointerUp();
+  }, true);
   bodyObserver = new MutationObserver(scheduleRestore);
   bodyObserver.observe(document.body, { childList: true, subtree: true });
 }
@@ -83,10 +86,16 @@ function onDocInput(event: Event): void {
     root.querySelectorAll<HTMLInputElement>(`input[data-st-db-edit="${cssEscape(trackId)}"]`).forEach((box) => {
       box.value = fmtDb(vol);
     });
+    if (studioEngine.isRecording() && studioEngine.getAutomationRecordMode() !== "off") {
+      studioEngine.automationRecordGesture(trackId, "volume", vol);
+    }
   } else if (range === "pan" && trackId) {
     const pan = Number(el.value);
     if (!Number.isFinite(pan)) return;
     el.setAttribute("aria-valuetext", fmtPanSpoken(pan));
+    if (studioEngine.isRecording() && studioEngine.getAutomationRecordMode() !== "off") {
+      studioEngine.automationRecordGesture(trackId, "pan", pan);
+    }
   } else if (el.hasAttribute("data-st-master-vol")) {
     const vol = Number(el.value);
     if (!Number.isFinite(vol)) return;

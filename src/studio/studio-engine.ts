@@ -2,6 +2,7 @@ import { ProjectSession } from "./project-session";
 import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
 import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
 import { mixerParamDefs, type AutomationPoint } from "./automation/model";
+import { AutomationRecorder, type AutomationRecordMode, type RecordedSpan } from "./automation/recording";
 import { applyAutomationWindow, cancelAutomationWindow, type AutomationParamLike } from "./automation/param-scheduler";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
@@ -306,6 +307,118 @@ export class SY1StudioEngine {
   private resetAutomationHistory(): void {
     this.automationHistory = [];
     this.automationFuture = [];
+  }
+
+  /* ------------------------------------------------ Touch/Latch capture ----
+   * Mixer fader/pan gestures feed the recorder while the transport records;
+   * spans commit once at the stop boundary through the same validated,
+   * undoable transaction as manual edits, replacing exactly their recorded
+   * window (loop overwrite semantics: a recorded pass replaces the ticks it
+   * covered and preserves everything outside it). */
+
+  private automationRecorder: AutomationRecorder | null = null;
+  private automationRecordModeValue: "off" | AutomationRecordMode = "off";
+  private automationCaptureActive = false;
+  private automationOpenGestures = new Set<string>();
+
+  getAutomationRecordMode(): "off" | AutomationRecordMode {
+    return this.automationRecordModeValue;
+  }
+
+  setAutomationRecordMode(mode: "off" | AutomationRecordMode): void {
+    this.automationRecordModeValue = mode;
+    if (mode !== "off") this.ensureAutomationRecorder().setMode(mode);
+  }
+
+  getAutomationHistorySize(): number {
+    return this.automationHistory.length;
+  }
+
+  private ensureAutomationRecorder(): AutomationRecorder {
+    if (!this.automationRecorder) this.automationRecorder = new AutomationRecorder();
+    return this.automationRecorder;
+  }
+
+  /** Open the capture session (called by record() when the transport records). */
+  beginAutomationCapture(): void {
+    this.automationOpenGestures.clear();
+    this.automationCaptureActive = true;
+    if (this.automationRecordModeValue !== "off") this.ensureAutomationRecorder().setMode(this.automationRecordModeValue);
+  }
+
+  /** Feed one mixer control value; begins the gesture for a new scope. */
+  automationRecordGesture(trackId: string, paramId: "volume" | "pan", value: number): void {
+    if (!this.automationCaptureActive || this.automationRecordModeValue === "off") return;
+    const def = mixerParamDefs().find(item => item.id === paramId);
+    const track = this.getTrack(trackId);
+    if (!def || !track) return;
+    const recorder = this.ensureAutomationRecorder();
+    if (this.loopEnabled) recorder.setLoopWindow(this.getLoopStartTick(), this.getLoopEndTick());
+    else recorder.clearLoopWindow();
+    const scope = `${trackId}\u0000${paramId}`;
+    if (!this.automationOpenGestures.has(scope)) {
+      this.automationOpenGestures.add(scope);
+      recorder.beginTouch(trackId, paramId, def, this.getCurrentTick(), value);
+    } else {
+      recorder.moveTouch(trackId, paramId, this.getCurrentTick(), value);
+    }
+  }
+
+  /** End every open gesture at its track's current control value. */
+  automationRecordPointerUp(): void {
+    if (!this.automationRecorder || !this.automationOpenGestures.size) return;
+    const tick = this.getCurrentTick();
+    for (const scope of this.automationOpenGestures) {
+      const sep = scope.indexOf("\u0000");
+      const trackId = scope.slice(0, sep), paramId = scope.slice(sep + 1) as "volume" | "pan";
+      const track = this.getTrack(trackId);
+      this.automationRecorder.endTouch(trackId, paramId, tick, track ? (paramId === "volume" ? track.volume : track.pan) : 0);
+    }
+    this.automationOpenGestures.clear();
+  }
+
+  /** Commit every completed capture span once, at the stop boundary. */
+  private finishAutomationCapture(): void {
+    this.automationRecordPointerUp();
+    this.automationCaptureActive = false;
+    const recorder = this.automationRecorder;
+    if (!recorder) return;
+    const spans = recorder.drainCompleted();
+    if (!spans.length) return;
+    const before = this.projectAutomation;
+    const merged = this.mergedAutomationSnapshot(spans);
+    const checked = validateProjectAutomation(merged, this.tracks, this.getTotalTicks());
+    this.projectAutomation = hasProjectAutomation(checked) ? checked : undefined;
+    this.automationHistory.push({
+      before: this.cloneAutomationSnapshot(before),
+      after: this.cloneAutomationSnapshot(this.projectAutomation),
+      generation: this.projectSession.getGeneration()
+    });
+    if (this.automationHistory.length > 64) this.automationHistory.shift();
+    this.automationFuture = [];
+    this.notify();
+  }
+
+  /** Overlay recorded spans onto the persisted map: only their windows change. */
+  private mergedAutomationSnapshot(spans: readonly RecordedSpan[]): unknown {
+    const lanes: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
+    if (this.projectAutomation) {
+      for (const [trackId, params] of Object.entries(this.projectAutomation)) {
+        const copy: Record<string, AutomationPoint[]> = Object.create(null);
+        for (const [paramId, points] of Object.entries(params)) copy[paramId] = [...points];
+        lanes[trackId] = copy;
+      }
+    }
+    for (const span of spans) {
+      if (!span.points.length) continue;
+      const trackLanes = lanes[span.trackId] ?? (lanes[span.trackId] = Object.create(null));
+      const existing = trackLanes[span.paramId] ?? [];
+      const first = span.points[0].tick;
+      const last = span.points[span.points.length - 1].tick;
+      const outside = existing.filter(point => point.tick < first || point.tick > last);
+      trackLanes[span.paramId] = [...outside, ...span.points.map(point => ({ ...point }))];
+    }
+    return lanes;
   }
 
   /** Deep copy of a validated automation map (validator output is frozen). */
@@ -1747,7 +1860,7 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
-    requireAutomationRenderer(this.projectAutomation);
+    this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
@@ -1864,6 +1977,7 @@ export class SY1StudioEngine {
         track.beginRegionTake(total, track.armed ? this.recordingMode : "overdub");
       }
       this.recording = true;
+      this.beginAutomationCapture();
       this.recordingStartAt = this.playing
         ? Math.max(this.nowAudioTime(), this.pendingLoopWrap ? -Infinity : this.anchorAudioTime) : null;
       if(this.recorder)this.recorder.startAt=this.recordingStartAt;
@@ -2013,6 +2127,8 @@ export class SY1StudioEngine {
       this.recording = false;
       this.finalizingRecord = true;
     }
+
+    this.finishAutomationCapture();
 
     this.playing = false;
     this.sharedTransport = null;

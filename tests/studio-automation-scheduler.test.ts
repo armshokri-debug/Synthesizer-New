@@ -30,7 +30,60 @@ describe("automation renderer scheduling — planning", () => {
     expect(hold.kind).toBe("set");
     if (hold.kind !== "set") return;
     expect(hold.time).toBeCloseTo(1 + (1440 - 480) / 480, 10);
-    expect(hold.value).toBe(0.8);
+    // The hold continues the lane's own interpolation to the window end —
+    // a partial window never clamps to the last scheduled point.
+    expect(hold.value).toBeCloseTo(0.8 + (0.4 - 0.8) * (479.999999 / 960), 9);
+  });
+
+  test("a linear segment continues exactly across consecutive scheduling windows", () => {
+    const points: AutomationPoint[] = [
+      { tick: 0, value: 0.2, curve: "linear" },
+      { tick: 1920, value: 0.8, curve: "linear" }
+    ];
+    const first = planAutomationWindow(points, volume,
+      { startTick: 0, endTick: 960, startAudio: 0, secPerTick: 1 / 480 });
+    const second = planAutomationWindow(points, volume,
+      { startTick: 960, endTick: 1920, startAudio: 2, secPerTick: 1 / 480 });
+    // Window 1 ramps toward 0.8 and holds the exact mid-segment value at 960;
+    // window 2 opens with that same value, so the seam is sample-continuous.
+    const firstHold = first[first.length - 1];
+    expect(firstHold.kind).toBe("set");
+    if (firstHold.kind !== "set") return;
+    expect(firstHold.time).toBeCloseTo(960 / 480, 10);
+    expect(firstHold.value).toBeCloseTo(0.2 + (0.8 - 0.2) * (959.999999 / 1920), 9);
+    expect(automationWindowAnchor(points, volume,
+      { startTick: 960, endTick: 1920, startAudio: 2, secPerTick: 1 / 480 }))
+      .toBeCloseTo(firstHold.value, 9);
+    // Window 2 then ramps to the segment's true target at its exact time.
+    const secondRamp = second.find(op => op.kind === "ramp");
+    expect(secondRamp?.kind).toBe("ramp");
+    if (secondRamp?.kind !== "ramp") return;
+    expect(secondRamp.time).toBeCloseTo(2 + 960 / 480, 9);
+    expect(secondRamp.value).toBe(0.8);
+  });
+
+  test("a stepped hold persists across consecutive scheduling windows", () => {
+    const points: AutomationPoint[] = [
+      { tick: 0, value: 0.5, curve: "linear" },
+      { tick: 480, value: 0.9, curve: "stepped" },
+      { tick: 2400, value: 0.1, curve: "linear" }
+    ];
+    const first = planAutomationWindow(points, volume,
+      { startTick: 240, endTick: 1200, startAudio: 0, secPerTick: 1 / 480 });
+    const second = planAutomationWindow(points, volume,
+      { startTick: 1200, endTick: 1920, startAudio: 3, secPerTick: 1 / 480 });
+    // The stepped 0.9 holds through both windows; window 2's anchor is 0.9.
+    const firstHold = first[first.length - 1];
+    expect(firstHold.kind).toBe("set");
+    if (firstHold.kind !== "set") return;
+    expect(firstHold.value).toBe(0.9);
+    expect(automationWindowAnchor(points, volume,
+      { startTick: 1200, endTick: 1920, startAudio: 3, secPerTick: 1 / 480 })).toBe(0.9);
+    // No ops are planned for a window that contains no lane changes beyond
+    // the opening anchor and the trailing hold.
+    expect(second.map(op => op.kind)).toEqual(["set"]);
+    if (second[0].kind !== "set") return;
+    expect(second[0].value).toBe(0.9);
   });
 
   test("in-window linear pairs ramp between their own exact times", () => {
