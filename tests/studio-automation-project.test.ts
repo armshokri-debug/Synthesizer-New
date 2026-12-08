@@ -88,8 +88,11 @@ describe("automation project persistence boundary",()=>{
     expect(rejected).toBe(true);
     rejected=false;try{engine.automationUndo(generation+1);}catch{rejected=true;}
     expect(rejected).toBe(true);
-    rejected=false;try{engine.automationRedo(generation+1);}catch{rejected=true;}
-    expect(rejected).toBe(true);
+    // Redo with an empty future is a silent no-op (matching the region editor),
+    // so it neither throws nor touches the project.
+    const beforeNoopRedo=engine.getProjectAutomation();
+    engine.automationRedo(generation+1);
+    expect(engine.getProjectAutomation()).toEqual(beforeNoopRedo);
     // Invalid lane data cannot enter the persisted project.
     rejected=false;try{engine.applyAutomationEdit(id,"volume",[{tick:0,value:2,curve:"linear"}],generation);}catch{rejected=true;}
     expect(rejected).toBe(true);
