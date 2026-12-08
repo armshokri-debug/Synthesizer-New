@@ -14,7 +14,9 @@ jobs:
         block: [32, 64, 128, 256]
     steps:
       - uses: actions/checkout@v4
-      - name: Measure current four-live-track engine with and without mixer automation
+        with:
+          fetch-depth: 0
+      - name: Measure paired four-live-track engines with and without mixer automation
         shell: bash
         run: |
           set -euo pipefail
@@ -23,33 +25,41 @@ jobs:
           uname -a > evidence/host.txt
           lscpu >> evidence/host.txt
           c++ --version >> evidence/host.txt
-          c++ -std=c++17 -O3 -ffp-contract=off native/web/studio_abi.cpp native/web/studio_deadline_probe.cpp -o "$RUNNER_TEMP/probe"
+          mkdir "$RUNNER_TEMP/baseline"
+          git archive 9b67ddb24dc79ebc220a16d74ad1740f037813dc native | tar -x -C "$RUNNER_TEMP/baseline"
+          c++ -std=c++17 -O3 -ffp-contract=off "$RUNNER_TEMP/baseline/native/web/studio_abi.cpp" "$RUNNER_TEMP/baseline/native/web/studio_deadline_probe.cpp" -o "$RUNNER_TEMP/probe-before"
+          c++ -std=c++17 -O3 -ffp-contract=off native/web/studio_abi.cpp native/web/studio_deadline_probe.cpp -o "$RUNNER_TEMP/probe-after"
           c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/deadline_clock_control.cpp -o "$RUNNER_TEMP/control"
           "$RUNNER_TEMP/control" | tee evidence/clock-control.log
           failed=0
-          # Counterbalance order on the second measurement. Every failure is
-          # retained; a successful repeat cannot erase an earlier miss.
+          # Counterbalance both workload and revision order. Baseline
+          # failures are recorded, never attributed to the candidate.
           for repeat in 1 2; do
             modes=(static automation)
-            if [[ "$repeat" == 2 ]]; then modes=(automation static); fi
+            revisions=(before after)
+            if [[ "$repeat" == 2 ]]; then modes=(automation static); revisions=(after before); fi
             for mode in "${modes[@]}"; do
               args=()
               if [[ "$mode" == automation ]]; then args+=(--automation); fi
-              status=0
-              log="evidence/$mode-$repeat.log"
-              "$RUNNER_TEMP/probe" 20 --block ${{ matrix.block }} --forensics --require-deadlines "${args[@]}" > "$log" 2>&1 || status=$?
-              grep -E '^WORKLOAD|simulated /|^PCM hash=|^FAIL:' "$log" || true
-              printf '%s repeat=%s status=%s\n' "$mode" "$repeat" "$status" | tee -a evidence/status.txt
-              if [[ "$status" != 0 ]]; then failed=1; fi
-              grep '^PCM hash=' "$log" > "evidence/$mode-$repeat.pcm" || failed=1
-              if [[ "$(wc -l < "evidence/$mode-$repeat.pcm")" != 2 ]]; then failed=1; fi
+              for revision in "${revisions[@]}"; do
+                status=0
+                log="evidence/$revision-$mode-$repeat.log"
+                "$RUNNER_TEMP/probe-$revision" 20 --block ${{ matrix.block }} --forensics --require-deadlines "${args[@]}" > "$log" 2>&1 || status=$?
+                grep -E '^WORKLOAD|simulated /|^PCM hash=|^FAIL:' "$log" || true
+                printf '%s %s repeat=%s status=%s\n' "$revision" "$mode" "$repeat" "$status" | tee -a evidence/status.txt
+                if [[ "$status" -gt 1 || ( "$revision" == after && "$status" != 0 ) ]]; then failed=1; fi
+                grep '^PCM hash=' "$log" > "evidence/$revision-$mode-$repeat.pcm" || failed=1
+                if [[ "$(wc -l < "evidence/$revision-$mode-$repeat.pcm")" != 2 ]]; then failed=1; fi
+              done
+              cmp "evidence/before-$mode-$repeat.pcm" "evidence/after-$mode-$repeat.pcm" || failed=1
             done
           done
-          for mode in static automation; do
-            cmp "evidence/$mode-1.pcm" "evidence/$mode-2.pcm" || failed=1
+          for revision in before after; do
+            for mode in static automation; do
+              cmp "evidence/$revision-$mode-1.pcm" "evidence/$revision-$mode-2.pcm" || failed=1
+            done
+            if cmp -s "evidence/$revision-static-1.pcm" "evidence/$revision-automation-1.pcm"; then failed=1; fi
           done
-          # Automation must really alter the rendered stream.
-          if cmp -s evidence/static-1.pcm evidence/automation-1.pcm; then failed=1; fi
           test "$failed" -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -81,5 +91,36 @@ jobs:
         if: always()
         with:
           name: rc1-dsp-hotspots
+          path: evidence
+          if-no-files-found: error
+  analog-exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exact PCM against protected reference in both render modes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/reference/native/web" evidence
+          git archive 9b67ddb24dc79ebc220a16d74ad1740f037813dc native/dsp | tar -x -C "$RUNNER_TEMP/reference"
+          cp native/web/analog_pcm_probe.cpp "$RUNNER_TEMP/reference/native/web/"
+          for kind in before after; do
+            root="$PWD"
+            if [[ "$kind" == before ]]; then root="$RUNNER_TEMP/reference"; fi
+            c++ -std=c++17 -O3 -ffp-contract=off "$root/native/web/analog_pcm_probe.cpp" -o "$RUNNER_TEMP/analog-$kind"
+            "$RUNNER_TEMP/analog-$kind" "$RUNNER_TEMP/analog-$kind.f32"
+          done
+          cmp "$RUNNER_TEMP/analog-before.f32" "$RUNNER_TEMP/analog-after.f32"
+          sha256sum "$RUNNER_TEMP/"analog-*.f32 | tee evidence/analog-pcm.txt
+          echo 'PASS exact Analog PCM: 3 rates, 4 filters, 3 block sizes, 2 render modes'
+          c++ -std=c++17 -O3 -ffp-contract=off native/web/studio_abi.cpp native/web/studio_abi_test.cpp -o "$RUNNER_TEMP/abi"
+          "$RUNNER_TEMP/abi" | tee evidence/abi.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc1-analog-exact
           path: evidence
           if-no-files-found: error
