@@ -1806,7 +1806,12 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
-    this.assertLocalAutomationRenderer();
+    // Only freshly built, independently qualified shared candidates may
+    // play mixer lanes. Native and unsupported instrument/FX lanes stay gated.
+    if(this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1"){
+      if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
+        throw Error("Instrument/FX automation renderer is not enabled.");
+    }else this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if (this.sharedTransportActive()) {
       if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
@@ -1881,6 +1886,8 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
+    if(this.sharedTransportActive()&&this.automationRecordModeValue!=="off")
+      throw Error("Shared Touch/Latch automation recording is not enabled.");
     this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
