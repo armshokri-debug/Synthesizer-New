@@ -13,7 +13,8 @@ globalThis.fetch=fetchFixture;
 await Promise.all([prepareStudioModules(),prepareStudioModules()]);
 assert.deepEqual(requested,['https://example.org/Synthesizer-New/shared-studio/studio.wasm']);
 class FakeNode {
-  constructor(){
+  constructor(_context,_name,options){
+    this.options=options;
     this.closed=0;this.disconnected=0;this.messages=[];
     this.port={close:()=>this.closed++,postMessage:m=>{
       this.messages.push(m);
@@ -236,3 +237,37 @@ try{
   assert.equal(await renewSession.renewPreparation(replacement.report),false);
 }finally{renewSession.dispose();}
 console.log('PASS suspended readiness and exact workload requalification');
+
+// Mutation during qualification must not change the workload admitted by it.
+let releaseSnapshot,holdSnapshot=true,snapshotProbes=0;
+globalThis.Worker=class{
+  postMessage(m){
+    assert.equal(m.type,'qualify');snapshotProbes++;
+    const finish=()=>this.onmessage?.({data:{id:m.id,type:'qualified',budget:1}});
+    if(holdSnapshot)releaseSnapshot=finish;else queueMicrotask(finish);
+  }
+  terminate(){}
+};
+const snapshotSession=await createScalableStudioSession(ctx,'./shared-studio/',{prepareTables:false,measureCapacity:true});
+try{
+  const editable=structuredClone(project);
+  const pending=snapshotSession.prepare(editable,120,128);
+  assert.equal(snapshotProbes,1);
+  editable.tracks[0].events.push({tick:0,type:'noteOn',midi:60});
+  releaseSnapshot();holdSnapshot=false;
+  const admitted=await pending;
+  assert.deepEqual(admitted.node.options.processorOptions.project.tracks[0].events,[]);
+  const updated=await snapshotSession.prepare(editable,120,128);
+  assert.equal(snapshotProbes,2);
+  assert.deepEqual(updated.node.options.processorOptions.project.tracks[0].events,editable.tracks[0].events);
+}finally{snapshotSession.dispose();}
+// Even explicitly budgeted preparations must not publish after invalidation.
+const explicit=await createScalableStudioSession(ctx,'./shared-studio/',{prepareTables:false});
+try{
+  const pending=explicit.prepare(project,120,128,{maxLive:1});
+  explicit.invalidatePreparation();
+  await assert.rejects(pending,/invalidated/);
+  const replacement=await explicit.prepare(project,120,128,{maxLive:1});
+  assert.equal(replacement.report.liveBudget,1);
+}finally{explicit.dispose();}
+console.log('PASS immutable workload admission and explicit-budget generation invalidation (control only)');
