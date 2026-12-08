@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: native-vst3-automation-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   mac:
     strategy:
