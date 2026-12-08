@@ -37,12 +37,12 @@ jobs:
       - run: npm test
       # The standard web build uses the local Web Audio renderer (automation
       # applies); the candidate build routes playback through the shared WASM
-      # renderer, which still refuses automation explicitly.
+      # renderer, which still refuses automation explicitly. Each build is
+      # served and tested before the next one overwrites dist/.
       - run: npm run build
         env:
           VITE_MOWJ_IPAD_PREVIEW: '0'
           VITE_MOWJ_SHARED_PREPARATION: '0'
-      - run: npm run build:studio
       - name: PCM verification on the local renderer build
         run: |
           set -euo pipefail
@@ -52,6 +52,7 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsSL http://127.0.0.1:4179/ >/dev/null && break; sleep 1; done
           node scripts/mowj-automation-pcm-check.mjs http://127.0.0.1:4179/?studio=1
+      - run: npm run build:studio
       - name: Dock interaction checks on the candidate build
         run: |
           set -euo pipefail
