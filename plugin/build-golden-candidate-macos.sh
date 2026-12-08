@@ -27,7 +27,7 @@ test -f "$SY1_TYPESCRIPT_PATH"
 
 export SY1_ARCH="${SY1_ARCH:-$(uname -m)}"
 case "$SY1_ARCH" in arm64|x86_64) ;; *) echo "Unsupported architecture: $SY1_ARCH" >&2; exit 1 ;; esac
-export SY1_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/SY1-Product-Validation.XXXXXX")"
+export SY1_BUILD_DIR="${SY1_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/SY1-Product-Validation.XXXXXX")}"
 echo "Validation directory: $SY1_BUILD_DIR"
 exec > >(tee "$SY1_BUILD_DIR/validation.log") 2>&1
 cd "$root"

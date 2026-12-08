@@ -375,6 +375,146 @@ void drumOutput() {
 }
 
 
+
+juce::var nativeAutomationProject(bool enabled) {
+  auto project=juce::JSON::parse(R"({"format":"sy1-native-studio-playback","version":1,"masterTrimDb":0,"focusedTrackIndex":0,"tracks":[]})");
+  auto patch=juce::JSON::parse(R"({"machine":"sy1","preset":"","patch":{},"macros":[]})");
+  juce::Array<juce::var> tuning;for(int i=0;i<128;++i)tuning.add(0);
+  patch.getDynamicObject()->setProperty("tuning",tuning);
+  auto events=juce::JSON::parse(R"([{"type":"noteOn","tick":0,"midi":60,"velocity":0.8},{"type":"noteOff","tick":192,"midi":60}])");
+  auto editTrack=juce::JSON::parse(R"({"id":"automation-track","machineId":"sy1","presetId":"","patch":{},"volume":1,"pan":0,"mute":false,"solo":false,"midiChannel":0,"events":[],"regions":[]})");
+  editTrack.getDynamicObject()->setProperty("events",events.clone());
+  auto renderTrack=juce::JSON::parse(R"({"trackId":"automation-track","volume":1,"pan":0,"mute":false,"solo":false,"midiChannel":0,"events":[]})");
+  renderTrack.getDynamicObject()->setProperty("events",events.clone());
+  renderTrack.getDynamicObject()->setProperty("nativePatch",patch);
+  auto doc=juce::JSON::parse(R"({"format":"sy1-studio-project","version":1,"id":"automation-project","focusedTrackId":"automation-track","masterTrimDb":0,"tracks":[]})");
+  juce::Array<juce::var> editTracks;editTracks.add(editTrack);
+  doc.getDynamicObject()->setProperty("tracks",editTracks);
+  if(enabled) {
+    auto lanes=juce::JSON::parse(R"({"volume":[{"tick":0,"value":0.2,"curve":"linear"},{"tick":48,"value":0.8,"curve":"stepped"},{"tick":96,"value":0.5,"curve":"stepped"}],"pan":[{"tick":0,"value":0,"curve":"stepped"}]})");
+    renderTrack.getDynamicObject()->setProperty("automation",lanes.clone());
+    auto map=juce::var(new juce::DynamicObject());
+    map.getDynamicObject()->setProperty("automation-track",lanes.clone());
+    doc.getDynamicObject()->setProperty("version",2);
+    doc.getDynamicObject()->setProperty("automation",map);
+  }
+  juce::Array<juce::var> renderTracks;renderTracks.add(renderTrack);
+  project.getDynamicObject()->setProperty("tracks",renderTracks);
+  project.getDynamicObject()->setProperty("editableProject",doc);
+  return project;
+}
+
+void nativeStudioAutomationBridge() {
+  auto automated=nativeAutomationProject(true),baseline=nativeAutomationProject(false);
+  assert(sy1::product::validStudioEditableProject(automated));
+  assert(sy1::product::validStudioEditableProject(baseline));
+  auto session=automated.clone();
+  juce::var storage(new juce::DynamicObject()),restored;
+  sy1::product::writeStudioSession(storage,session);
+  assert(sy1::product::readStudioSession(storage,restored));
+  assert(juce::JSON::toString(restored,true)==juce::JSON::toString(session,true));
+  auto mixer=juce::JSON::parse(R"({"format":"sy1-native-studio-mixer","version":1,"projectId":"automation-project","masterTrimDb":-3,"tracks":[{"trackId":"automation-track","volume":0.5,"pan":0,"mute":false,"solo":false}]})");
+  sy1::rebuild::StudioMixerState mix;
+  assert(sy1::product::updateStudioSessionMixer(session,mixer,mix));
+  assert(sy1::product::validStudioEditableProject(session));
+  assert(juce::JSON::toString(session.getProperty("tracks",{})[0].getProperty("automation",{}),true)==
+         juce::JSON::toString(automated.getProperty("tracks",{})[0].getProperty("automation",{}),true));
+
+  auto mismatch=automated.clone();
+  auto renderTracks=mismatch.getProperty("tracks",{});
+  auto renderLanes=renderTracks.getArray()->getReference(0).getProperty("automation",{});
+  auto renderVolume=renderLanes.getProperty("volume",{});
+  renderVolume.getArray()->getReference(1).getDynamicObject()->setProperty("value",.9);
+  renderLanes.getDynamicObject()->setProperty("volume",renderVolume);
+  renderTracks.getArray()->getReference(0).getDynamicObject()->setProperty("automation",renderLanes);
+  mismatch.getDynamicObject()->setProperty("tracks",renderTracks);
+  assert(!sy1::product::validStudioEditableProject(mismatch));
+  assert(!sy1::product::prepareStudioPlayback(48000,mismatch));
+
+  auto unsorted=automated.clone();
+  auto unsortedTracks=unsorted.getProperty("tracks",{});
+  auto unsortedLanes=unsortedTracks.getArray()->getReference(0).getProperty("automation",{});
+  auto unsortedVolume=unsortedLanes.getProperty("volume",{});
+  unsortedVolume.getArray()->getReference(1).getDynamicObject()->setProperty("tick",0);
+  unsortedLanes.getDynamicObject()->setProperty("volume",unsortedVolume);
+  unsortedTracks.getArray()->getReference(0).getDynamicObject()->setProperty("automation",unsortedLanes);
+  unsorted.getDynamicObject()->setProperty("tracks",unsortedTracks);
+  auto unsortedDoc=unsorted.getProperty("editableProject",{});
+  auto unsortedMap=unsortedDoc.getProperty("automation",{});
+  unsortedMap.getDynamicObject()->setProperty("automation-track",unsortedLanes);
+  unsortedDoc.getDynamicObject()->setProperty("automation",unsortedMap);
+  unsorted.getDynamicObject()->setProperty("editableProject",unsortedDoc);
+  assert(!sy1::product::validStudioEditableProject(unsorted));
+
+  auto unknown=automated.clone();
+  auto unknownTracks=unknown.getProperty("tracks",{});
+  auto unknownLanes=unknownTracks.getArray()->getReference(0).getProperty("automation",{});
+  unknownLanes.getDynamicObject()->setProperty("instrument:cutoff",juce::Array<juce::var>{});
+  unknownTracks.getArray()->getReference(0).getDynamicObject()->setProperty("automation",unknownLanes);
+  unknown.getDynamicObject()->setProperty("tracks",unknownTracks);
+  auto unknownDoc=unknown.getProperty("editableProject",{});
+  auto unknownMap=unknownDoc.getProperty("automation",{});
+  unknownMap.getDynamicObject()->setProperty("automation-track",unknownLanes);
+  unknownDoc.getDynamicObject()->setProperty("automation",unknownMap);
+  unknown.getDynamicObject()->setProperty("editableProject",unknownDoc);
+  assert(!sy1::product::validStudioEditableProject(unknown));
+
+  auto wrongVersion=automated.clone();
+  wrongVersion.getProperty("editableProject",{}).getDynamicObject()->setProperty("version",1);
+  assert(!sy1::product::validStudioEditableProject(wrongVersion));
+
+  for(double rate:{44100.,48000.})for(int block:{32,64,128,256,257}) {
+    auto reference=sy1::product::prepareStudioPlayback(rate,baseline);
+    auto candidate=sy1::product::prepareStudioPlayback(rate,automated);
+    assert(reference&&candidate&&reference->trackCount()==1&&candidate->trackCount()==1);
+    const int frames=4096;
+    std::vector<float> baseL(frames),baseR(frames),autoL(frames),autoR(frames);
+    for(int start=0;start<frames;start+=block) {
+      const int n=std::min(block,frames-start);
+      const double beat=double(start)*120/(rate*60);
+      reference->render(baseL.data()+start,baseR.data()+start,n,beat,120,true);
+      candidate->render(autoL.data()+start,autoR.data()+start,n,beat,120,true);
+    }
+    bool audible=false;
+    for(int i=0;i<frames;++i) {
+      const double tick=double(i)*960/rate;
+      const double gain=tick<48?.2+.6*tick/48.:tick<96?.8:.5;
+      if(std::abs(baseL[size_t(i)])>1e-7f)audible=true;
+      assert(std::abs(autoL[size_t(i)]-baseL[size_t(i)]*gain)<2e-5);
+      assert(std::abs(autoR[size_t(i)]-baseR[size_t(i)]*gain)<2e-5);
+    }
+    assert(audible);
+  }
+  std::puts("PASS: V2 editable automation state, strict lane validation, session/mixer preservation, native VST3 bridge PCM at 44.1/48 kHz and five block sizes");
+}
+
+void nativeStudioAutomationHost() {
+  auto baseline=nativeAutomationProject(false),automated=nativeAutomationProject(true);
+  SY1Processor reference,candidate;
+  reference.prepareToPlay(48000,64);candidate.prepareToPlay(48000,64);
+  reference.post("nativeStudioPlayback",juce::JSON::toString(baseline,true).toStdString());
+  candidate.post("nativeStudioPlayback",juce::JSON::toString(automated,true).toStdString());
+  assert(reference.engineError().isEmpty()&&candidate.engineError().isEmpty());
+  Playhead refHead,autoHead;reference.setPlayHead(&refHead);candidate.setPlayHead(&autoHead);
+  juce::AudioBuffer<float> refAudio(2,64),autoAudio(2,64);
+  juce::MidiBuffer refMidi,autoMidi;
+  bool audible=false;
+  for(int start=0;start<8192;start+=64) {
+    const double beat=double(start)*120/(48000*60);
+    refHead.beats=autoHead.beats=beat;
+    reference.processBlock(refAudio,refMidi);candidate.processBlock(autoAudio,autoMidi);
+    for(int i=0;i<64;++i) {
+      const double tick=double(start+i)*960/48000;
+      const double gain=tick<48?.2+.6*tick/48.:tick<96?.8:.5;
+      const float base=refAudio.getSample(0,i),actual=autoAudio.getSample(0,i);
+      if(std::abs(base)>1e-7f)audible=true;
+      assert(std::abs(actual-base*gain)<3e-5f);
+    }
+    refMidi.clear();autoMidi.clear();
+  }
+  assert(audible&&reference.engineError().isEmpty()&&candidate.engineError().isEmpty());
+  std::puts("PASS: actual SY-1 VST3 processBlock applies sample-aligned native Studio automation");
+}
 void preparedStudioPlayback() {
   SY1Processor processor;
   processor.prepareToPlay(48000,64);
@@ -693,6 +833,8 @@ int main() {
   liveRestore();
   drumOutput();
   preparedStudioPlayback();
+  nativeStudioAutomationBridge();
+  nativeStudioAutomationHost();
   if(const auto* fixture=std::getenv("SY1_STUDIO_PROJECT_FIXTURE"))
     for(double rate:{44100.,48000.}) {studioPunchIn(rate,fixture);diskCapture(rate,fixture);diskCaptureWithoutEditor(rate,fixture);}
   else std::puts("NOT RUN: disk capture host test (SY1_STUDIO_PROJECT_FIXTURE missing)");
