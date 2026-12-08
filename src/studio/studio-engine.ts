@@ -872,9 +872,13 @@ export class SY1StudioEngine {
   private nativeCountInBeat=0;
   acceptNativeTransport(tick:number,playing:boolean,recording:boolean,countInBeat=0):void {
     if(!this.nativeSession)return;
-    const changed=this.playing!==playing||this.recording!==recording||(!playing&&this.playheadTick!==tick);
+    const wasRecording=this.recording;
+    const changed=this.playing!==playing||wasRecording!==recording||(!playing&&this.playheadTick!==tick);
     this.nativeCountInBeat=playing&&Number.isInteger(countInBeat)&&countInBeat>=1&&countInBeat<=4?countInBeat:0;
     this.playheadTick=Math.max(0,Math.min(this.getTotalTicks(),tick));this.playing=playing;this.recording=recording;
+    if(!wasRecording&&recording)this.beginAutomationCapture();
+    else if(wasRecording&&!recording)this.finishAutomationCapture();
+    if(recording&&playing)this.advanceAutomationLatch(this.playheadTick);
     if(changed)this.notify();
   }
   private playing = false;
@@ -1911,8 +1915,8 @@ export class SY1StudioEngine {
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
     const sharedAutomationCandidate=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
     const recordingAutomation=this.automationRecordModeValue==="touch"||this.automationRecordModeValue==="latch";
-    if(this.nativeSession&&recordingAutomation)
-      throw Error("Native Touch/Latch automation recording is not enabled.");
+    if(this.nativeSession&&recordingAutomation&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE!=="1")
+      throw Error("Native Touch/Latch automation recording is not enabled in this build.");
     if(this.sharedTransportActive()&&recordingAutomation&&!sharedAutomationCandidate)
       throw Error("Shared Touch/Latch automation recording is not enabled in this renderer.");
     if(sharedAutomationCandidate){

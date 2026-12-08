@@ -139,4 +139,43 @@ describe("automation capture — Touch/Latch on mixer gestures", () => {
     expect(engine.getProjectAutomation()?.[trackId]?.pan).toEqual(committed);
     engine.dispose();
   });
+
+  test("native transport transitions open, advance and commit Touch automation", () => {
+    const {engine,trackId}=fixture();
+    engine.setNativeSession({dispose(){}} as unknown as Parameters<typeof engine.setNativeSession>[0]);
+    engine.setAutomationRecordMode("touch");
+    engine.acceptNativeTransport(0,true,true);
+    expect(engine.isRecording()).toBe(true);
+    engine.getTrack(trackId).volume=.4;
+    engine.automationRecordGesture(trackId,"volume",.4);
+    engine.acceptNativeTransport(240,true,true);
+    engine.getTrack(trackId).volume=.8;
+    engine.automationRecordGesture(trackId,"volume",.8);
+    engine.automationRecordPointerUp();
+    engine.acceptNativeTransport(480,false,false);
+    const lane=engine.getProjectAutomation()?.[trackId]?.volume??[];
+    expect(lane.map(point=>point.value)).toEqual([.4,.8]);
+    expect(lane[0].tick).toBe(0);
+    expect(lane[1].tick).toBe(240);
+    expect(engine.isRecording()).toBe(false);
+    engine.dispose();
+  });
+
+  test("native transport advances released Latch until the native stop receipt", () => {
+    const {engine,trackId}=fixture();
+    engine.setNativeSession({dispose(){}} as unknown as Parameters<typeof engine.setNativeSession>[0]);
+    engine.setAutomationRecordMode("latch");
+    engine.acceptNativeTransport(0,true,true);
+    engine.getTrack(trackId).volume=.35;
+    engine.automationRecordGesture(trackId,"volume",.35);
+    engine.automationRecordPointerUp();
+    engine.acceptNativeTransport(240,true,true);
+    engine.acceptNativeTransport(480,true,true);
+    engine.acceptNativeTransport(720,false,false);
+    const lane=engine.getProjectAutomation()?.[trackId]?.volume??[];
+    expect(lane.length).toBeGreaterThanOrEqual(3);
+    expect(lane[lane.length-1]!.tick).toBe(720);
+    expect(lane.every(point=>Math.abs(point.value-.35)<1e-10)).toBe(true);
+    engine.dispose();
+  });
 });
