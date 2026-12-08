@@ -1,7 +1,7 @@
 name: MOWJ automation browser qualification
 on:
   push:
-    branches: [dev/automation-project-session]
+    branches: [dev/validate-automation-pcm-fixture]
     paths:
       - 'src/studio/automation/**'
       - 'src/studio/automation-project.ts'
@@ -16,10 +16,7 @@ on:
 permissions:
   contents: read
 jobs:
-  # Confirmed blocker: renderTracksOffline renders silence in headless
-  # Chromium (reference render at unity gain with notes is zero), so this job
-  # stays red until the offline bounce defect is fixed. It must not be
-  # masked: sample-aligned automation claims need audible PCM evidence.
+  # Audible reference and envelope evidence are mandatory.
   pcm:
     runs-on: ubuntu-latest
     timeout-minutes: 14
@@ -39,7 +36,7 @@ jobs:
         env:
           VITE_MOWJ_IPAD_PREVIEW: '0'
           VITE_MOWJ_SHARED_PREPARATION: '0'
-      - name: Offline-bounce PCM envelope verification (currently failing: silent offline render)
+      - name: Offline-bounce PCM envelope verification
         run: |
           set -euo pipefail
           export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
