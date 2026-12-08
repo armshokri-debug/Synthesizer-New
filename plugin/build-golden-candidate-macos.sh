@@ -21,9 +21,9 @@ for tool in bun cmake ctest npm node xcrun; do
   command -v "$tool" >/dev/null || { echo "Missing local tool: $tool" >&2; exit 1; }
 done
 xcrun --sdk macosx --find clang >/dev/null
-test -x "$SY1_PLUGINVAL"
-if [[ -n "${SY1_VST3_VALIDATOR:-}" ]]; then test -x "$SY1_VST3_VALIDATOR"; fi
-test -f "$SY1_TYPESCRIPT_PATH"
+test -x "$SY1_PLUGINVAL" || { echo "pluginval executable missing: $SY1_PLUGINVAL" >&2; exit 1; }
+if [[ -n "${SY1_VST3_VALIDATOR:-}" ]]; then test -x "$SY1_VST3_VALIDATOR" || { echo "Steinberg validator missing: $SY1_VST3_VALIDATOR" >&2; exit 1; }; fi
+test -f "$SY1_TYPESCRIPT_PATH" || { echo "TypeScript compiler missing: $SY1_TYPESCRIPT_PATH" >&2; exit 1; }
 
 export SY1_ARCH="${SY1_ARCH:-$(uname -m)}"
 case "$SY1_ARCH" in arm64|x86_64) ;; *) echo "Unsupported architecture: $SY1_ARCH" >&2; exit 1 ;; esac

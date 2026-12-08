@@ -37,6 +37,10 @@ jobs:
           git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
           curl --fail --location --retry 3 https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip -o "$RUNNER_TEMP/pluginval.zip"
           ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP/pluginval"
+          pluginval=$(find "$RUNNER_TEMP/pluginval" -type f -name pluginval -print -quit)
+          test -n "$pluginval"
+          test -x "$pluginval"
+          echo "Resolved pluginval executable: $pluginval"
           git clone --depth 1 --branch v3.8.0_build_66 https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/sdk"
           git -C "$RUNNER_TEMP/sdk" submodule update --init --depth 1 --jobs 4 -- base cmake pluginterfaces public.sdk
           printf 'add_subdirectory(validator)\n' > "$RUNNER_TEMP/sdk/public.sdk/samples/vst-hosting/CMakeLists.txt"
@@ -46,7 +50,7 @@ jobs:
           test -x "$validator"
           {
             echo "JUCE_DIR=$RUNNER_TEMP/JUCE"
-            echo "SY1_PLUGINVAL=$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval"
+            echo "SY1_PLUGINVAL=$pluginval"
             echo "SY1_VST3_VALIDATOR=$validator"
             echo "SY1_TYPESCRIPT_PATH=$GITHUB_WORKSPACE/node_modules/typescript/lib/typescript.js"
             echo "SY1_REUSE_NODE_MODULES_FROM=$GITHUB_WORKSPACE"
