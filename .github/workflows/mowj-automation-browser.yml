@@ -39,6 +39,9 @@ jobs:
       # applies); the candidate build routes playback through the shared WASM
       # renderer, which still refuses automation explicitly.
       - run: npm run build
+        env:
+          VITE_MOWJ_IPAD_PREVIEW: '0'
+          VITE_MOWJ_SHARED_PREPARATION: '0'
       - run: npm run build:studio
       - name: PCM verification on the local renderer build
         run: |
