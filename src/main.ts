@@ -14,6 +14,7 @@ import { getAnalogState } from "./engine/analog";
 import "./ui/skins.css";
 import "./ui/keyboard.css";
 import "./ui/studio.css";
+import "./ui/studio-mixer.css";
 import "./ui/yazd-design.css";
 import "./ui/tehran-design.css";
 import "./ui/bushehr-design.css";

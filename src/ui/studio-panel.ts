@@ -1770,7 +1770,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       el.textContent = panStr;
     });
     container.querySelectorAll<HTMLElement>(`[data-st-db-lbl="${trackId}"]`).forEach((el) => {
-      el.textContent = fmtDb(t.volume);
+      if (el instanceof HTMLInputElement) { if (document.activeElement !== el) el.value = fmtDb(t.volume); }
+      else el.textContent = fmtDb(t.volume);
     });
     container.querySelectorAll<HTMLInputElement>(`input[data-st-range="volume"][data-track-id="${trackId}"]`).forEach((inp) => {
       if (document.activeElement !== inp) inp.value = t.volume.toFixed(2);
@@ -3033,7 +3034,8 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       const v = Number(el.value);
       setMasterVolume(v);
       const dbEl = document.getElementById("st-master-db");
-      if (dbEl) dbEl.textContent = fmtDb(v * v);
+      if (dbEl instanceof HTMLInputElement) dbEl.value = fmtDb(v * v);
+      else if (dbEl) dbEl.textContent = fmtDb(v * v);
       container.querySelectorAll<HTMLInputElement>("[data-st-master-vol]").forEach(input => { if (input !== el) input.value = String(v); });
       return;
     }
