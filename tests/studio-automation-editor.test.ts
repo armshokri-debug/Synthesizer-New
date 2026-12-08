@@ -178,3 +178,88 @@ describe("automation editor — memory budget and scale", () => {
     expect(editor.lanePoints("t1", "volume").length).toBeLessThanOrEqual(4096);
   });
 });
+
+describe("automation editor — integrity (phase 4 regressions)", () => {
+  test("mergePoints preserves existing automation outside the recorded span", () => {
+    const editor = editorWith();
+    editor.addPoint("t1", "volume", 0, 0.2);
+    editor.addPoint("t1", "volume", 480, 0.4);
+    editor.addPoint("t1", "volume", 2400, 0.9);
+    const accepted = editor.mergePoints("t1", "volume", [
+      { tick: 960, value: 0.6, curve: "linear" },
+      { tick: 1440, value: 0.7, curve: "stepped" }
+    ]);
+    expect(accepted).toBe(true);
+    const lane = editor.lanePoints("t1", "volume");
+    expect(lane.map(point => point.tick)).toEqual([0, 480, 960, 1440, 2400]);
+    // Outside points are verbatim; inside the window only the recorded values.
+    expect(lane[0]).toEqual({ tick: 0, value: 0.2, curve: "linear" });
+    expect(lane[1]).toEqual({ tick: 480, value: 0.4, curve: "linear" });
+    expect(lane[2]).toEqual({ tick: 960, value: 0.6, curve: "linear" });
+    expect(lane[3]).toEqual({ tick: 1440, value: 0.7, curve: "stepped" });
+    expect(lane[4]).toEqual({ tick: 2400, value: 0.9, curve: "linear" });
+    // One atomic step: undo removes exactly the recorded span, restoring the rest.
+    editor.undo();
+    expect(editor.lanePoints("t1", "volume").length).toBe(3);
+  });
+
+  test("mergePoints replaces existing points inside the recorded window", () => {
+    const editor = editorWith();
+    editor.addPoint("t1", "volume", 480, 0.4);
+    editor.addPoint("t1", "volume", 960, 0.5);
+    editor.mergePoints("t1", "volume", [
+      { tick: 480, value: 0.55, curve: "linear" },
+      { tick: 960, value: 0.75, curve: "linear" }
+    ]);
+    const lane = editor.lanePoints("t1", "volume");
+    expect(lane.length).toBe(2);
+    expect(lane[0].value).toBeCloseTo(0.55, 10);
+    expect(lane[1].value).toBeCloseTo(0.75, 10);
+  });
+
+  test("published lanes are frozen and cannot be mutated in place", () => {
+    const editor = editorWith();
+    editor.addPoint("t1", "volume", 480, 0.5);
+    const lane = editor.lanePoints("t1", "volume");
+    expect(Object.isFrozen(lane)).toBe(true);
+    expect(Object.isFrozen(lane[0])).toBe(true);
+  });
+
+  test("the aggregate project point budget refuses oversized edits", () => {
+    const editor = editorWith(1920 * 512);
+    const lane4096: AutomationPoint[] = [];
+    for (let i = 0; i < 4096; i++) lane4096.push({ tick: i * 120, value: 0.5, curve: "linear" });
+    for (let track = 0; track < 16; track++) {
+      editor.setLane(`track-${track}`, "volume", lane4096.map(point => ({ ...point })));
+    }
+    expect(editor.totalPoints()).toBe(65536);
+    const beforeHistory = editor.historySize();
+    const beforePoints = editor.totalPoints();
+    const rejected = editor.setLane("track-16", "volume", lane4096.map(point => ({ ...point })));
+    expect(rejected).toBe(false);
+    expect(editor.totalPoints()).toBe(beforePoints);
+    expect(editor.historySize()).toBe(beforeHistory);
+    expect(editor.lanePoints("track-16", "volume").length).toBe(0);
+  });
+
+  test("selectPoints replaces the selection exactly", () => {
+    const editor = editorWith();
+    editor.addPoint("t1", "volume", 0, 0.3);
+    editor.addPoint("t1", "volume", 480, 0.5);
+    editor.addPoint("t1", "volume", 960, 0.7);
+    editor.selectPoint("t1", "volume", 0);
+    editor.selectPoint("t1", "volume", 480, true);
+    editor.selectPoints("t1", "volume", [960]);
+    expect(editor.selectedTicks("t1", "volume")).toEqual([960]);
+    expect(editor.selection().length).toBe(1);
+  });
+
+  test("recorded spans merge through mergePoints without losing neighbouring lanes", () => {
+    const editor = editorWith();
+    editor.addPoint("t1", "volume", 0, 0.2);
+    editor.addPoint("t2", "pan", 240, -0.4);
+    editor.mergePoints("t1", "volume", [{ tick: 480, value: 0.6, curve: "linear" }]);
+    expect(editor.lanePoints("t1", "volume").length).toBe(2);
+    expect(editor.lanePoints("t2", "pan")[0].value).toBe(-0.4);
+  });
+});

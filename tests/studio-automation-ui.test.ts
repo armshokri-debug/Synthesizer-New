@@ -3,7 +3,8 @@ import {
   formatAutoValue, laneCurvePath, lanePositionFromEvent, pointPercent,
   renderAutomationLaneHtml, type AutoLaneSpec
 } from "../src/ui/automation/lane-render";
-import { valueLabelFor } from "../src/ui/automation/lane-interactions";
+import { dragDeltas, gestureAborted, valueLabelFor } from "../src/ui/automation/lane-interactions";
+import { AutomationEditor } from "../src/studio/automation/lane-editor";
 import { customParamDef, mixerParamDefs, type AutomationPoint } from "../src/studio/automation/model";
 
 const volume = mixerParamDefs()[0];
@@ -96,5 +97,39 @@ describe("automation lane rendering", () => {
     const outOfRange = lanePositionFromEvent(body, { totalTicks: 1920, param: volume, grid: 120 }, -50, 200);
     expect(outOfRange.tick).toBe(0);
     expect(outOfRange.value).toBe(0);
+  });
+});
+
+describe("automation gesture safety (phase 4 regressions)", () => {
+  test("a gesture that spans a project change aborts and never commits", () => {
+    expect(gestureAborted(7, 7)).toBe(false);
+    expect(gestureAborted(7, 8)).toBe(true);
+  });
+
+  test("drag deltas move the whole selection, or the pressed point alone", () => {
+    expect(dragDeltas([120, 240], 120, 60, -0.1)).toEqual([
+      { tick: 120, deltaTick: 60, deltaValue: -0.1 },
+      { tick: 240, deltaTick: 60, deltaValue: -0.1 }
+    ]);
+    expect(dragDeltas([], 480, -120, 0)).toEqual([{ tick: 480, deltaTick: -120, deltaValue: 0 }]);
+    expect(dragDeltas([], -1, 60, 0)).toEqual([]);
+  });
+
+  test("drag commits clamp moved points inside the arrangement window", () => {
+    const editor = new AutomationEditor({
+      totalTicks: () => 1920,
+      def: () => volume
+    });
+    editor.addPoint("t1", "volume", 0, 0.5);
+    editor.addPoint("t1", "volume", 240, 0.6);
+    editor.selectPoint("t1", "volume", 0);
+    editor.selectPoint("t1", "volume", 240, true);
+    const moving = editor.selectedTicks("t1", "volume");
+    editor.movePoints("t1", "volume", dragDeltas(moving, 0, -480, 0));
+    // Both points clamp to tick 0 and collapse deterministically.
+    expect(editor.lanePoints("t1", "volume").length).toBe(1);
+    // The interaction layer re-selects the moved points at their new ticks.
+    editor.selectPoints("t1", "volume", [0]);
+    expect(editor.selectedTicks("t1", "volume")).toEqual([0]);
   });
 });

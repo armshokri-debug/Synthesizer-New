@@ -42,14 +42,28 @@ owns the wiring below; no engine, persistence or panel behaviour changed here.
 
 - Instantiate one `AutomationRecorder`.
 - Mode selection (`setMode("read" | "touch" | "latch")`) — recommended UI: the
-  track header automation toggle cycles Read → Touch → Latch.
+  track header automation toggle cycles Read → Touch → Latch. Any mode change
+  flushes pending writes into the completed queue.
+- **Ownership is track-scoped**: every gesture call takes `(trackId, paramId)`.
+  Touching another track's parameter releases the held scope and queues its
+  pending points — commit them before the new gesture continues.
 - On a real control gesture (trusted pointer/knob event) while recording:
-  `beginTouch(paramId, def, transportTick, value)` → feed `moveTouch` on every
-  control notification → `endTouch` on release. While latched, call
-  `latchTick(paramId, transportTick)` per transport tick.
-- Every `RecordedSpan` returned is deterministic; commit its points with
-  `editor.setLane(trackId, paramId, span.points)` (one undoable edit). For
-  Touch mode, after release resume reading the lane (readAgain=true).
+  `beginTouch(trackId, paramId, def, transportTick, value)` → feed `moveTouch`
+  on every control notification → `endTouch` on release. While latched, call
+  `latchTick(trackId, paramId, transportTick)` per transport tick.
+- **Commit hand-off**: after any transport stop, mode change, ownership change
+  or gesture end, call `recorder.drainCompleted()` and commit each span with
+  `editor.mergePoints(span.trackId, span.paramId, span.points)` — this replaces
+  only the ticks inside the recorded window and **preserves every existing
+  point outside it** (one atomic, undoable edit per span). Do NOT use
+  `setLane` for recorded spans.
+- **Looped playback**: call `recorder.setLoopWindow(loopStart, loopEnd)` when a
+  loop is active (and `clearLoopWindow()` otherwise). Wrapped transport ticks
+  are recorded with monotonically increasing absolute ticks, so pass-N writes
+  land on the same musical position the lane is evaluated at (wrap with
+  `wrapLoopTick` when evaluating).
+- Both Touch and Latch buffers are hard-bounded (`maxPoints`, default 512,
+  with deterministic thinning); drains keep the queue empty between stops.
 - **Real-time safety for the native/WASM path**: the recorder/editor never run
   on the audio thread. The audio-side integration should receive block-level
   values through the existing control-call queue (same channel the mixer uses),
@@ -69,19 +83,32 @@ undo must not leak, matching the region-editor contract).
 
 - Render lanes with `renderAutomationLaneHtml(spec)` inside the dock (new
   "Automation" dock tab or a toggle under Piano Roll), then call
-  `bindAutomationLanes({ editor, specFor, onChange, onError })` once.
+  `bindAutomationLanes({ editor, specFor, onChange, onError, generation })` once.
 - `specFor(body)` maps `data-auto-body="trackId:paramId"` back to the
   `AutoLaneSpec` (points, param def, total ticks, colour, selection, grid).
+- **`generation()` must return a token that changes whenever the project
+  changes** (project switch, restore, new project). A lane gesture captures it
+  at pointerdown and re-checks it at commit; a changed token aborts the edit
+  with a status message, so a stale gesture can never edit a different project.
 - `onChange` should persist (project autosave hooks already exist in the panel)
-  and re-render the lane only.
+  and re-render the lane only; it is also called after cancelled gestures so
+  the published selection is restored.
 - `onError(message)` mirrors the Studio status line contract.
 - Keyboard/pointer gestures are handled inside the module; no new
   `data-st-action` values are added, so the 93-handler control acceptance
   inventory is unchanged.
+- Single-tap on an empty lane creates a point; dragging a point (or a
+  multi-point selection) commits one undoable move and re-selects the moved
+  points at their new ticks; `pointercancel`/`Escape` never leaves a half
+  gesture.
 
 ## Bounds (verified by tests)
 
 - `MAX_POINTS_PER_LANE = 4096`, deterministic same-tick collapse.
+- **Aggregate project cap `MAX_TOTAL_POINTS = 65536`** across all lanes: an
+  edit that would exceed it is refused and the previous state is kept.
+- Published lanes and their points are `Object.freeze`d (immutable shared
+  data); every write builds fresh arrays before committing.
 - Editor history: 64 entries **and** 1 MB retained-bytes budget.
 - Recorder: default 512 buffered points with thinning, tick spacing 60, value
-  epsilon 0.005.
+  epsilon 0.005; drains clear the completed queue.

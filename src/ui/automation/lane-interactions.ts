@@ -29,6 +29,12 @@ export interface AutoInteractionHost {
   onChange(): void;
   /** Notify (status line) — mirrors the Studio error display contract. */
   onError(message: string): void;
+  /**
+   * Optional project generation token: captured when a gesture starts and
+   * re-checked on commit, so a gesture that outlives a project switch or
+   * restore can never edit the new project. Equal values mean same project.
+   */
+  generation?: () => number;
 }
 
 interface PendingDrag {
@@ -36,13 +42,30 @@ interface PendingDrag {
   spec: AutoLaneSpec;
   originTick: number;
   originValue: number;
-  movedTicks: Set<number>;
+  movedTicks: number[];
   startClientX: number;
   startClientY: number;
   active: boolean;
   pointer: number;
   timer: number;
   touch: boolean;
+  generation: number;
+}
+
+/** A gesture started in one project must not commit into another. */
+export function gestureAborted(startGeneration: number, endGeneration: number): boolean {
+  return startGeneration !== endGeneration;
+}
+
+/** Pure: which points a drag commit should move and by how much. */
+export function dragDeltas(
+  movingTicks: readonly number[],
+  fallbackTick: number,
+  deltaTick: number,
+  deltaValue: number
+): { tick: number; deltaTick: number; deltaValue: number }[] {
+  const ticks = movingTicks.length ? [...movingTicks] : fallbackTick >= 0 ? [fallbackTick] : [];
+  return ticks.map(tick => ({ tick, deltaTick, deltaValue }));
 }
 
 const pending: { drag: PendingDrag | null; lastTap: { key: string; t: number } | null } = {
@@ -95,38 +118,40 @@ function onPointerDown(event: PointerEvent): void {
     const spec = lane.spec;
     const additive = event.shiftKey || event.metaKey || event.ctrlKey;
     ed.selectPoint(spec.trackId, spec.paramId, tick, additive);
-    if (!additive || !event.shiftKey) host?.onChange();
+    host?.onChange();
     pending.drag = {
       body: lane.body,
       spec,
       originTick: tick,
       originValue: pointValue(spec, tick),
-      movedTicks: new Set(ed.selectedTicks(spec.trackId, spec.paramId).map(t => Math.round(t))),
+      movedTicks: ed.selectedTicks(spec.trackId, spec.paramId).map(t => Math.round(t)),
       startClientX: event.clientX,
       startClientY: event.clientY,
       active: false,
       pointer: event.pointerId,
       timer: 0,
-      touch: event.pointerType === "touch"
+      touch: event.pointerType === "touch",
+      generation: host?.generation?.() ?? 0
     };
     event.preventDefault();
     return;
   }
 
-  // Empty body: stage a point creation, activated on pointer-up (single tap)
-  // or as a preview during move. Touch uses a small press threshold.
+  // Empty body: a single tap creates a point at the release position; a drag
+  // creates the point where the gesture ends. Nothing commits until pointerup.
   pending.drag = {
     body: lane.body,
     spec: lane.spec,
     originTick: -1,
     originValue: 0,
-    movedTicks: new Set(),
+    movedTicks: [],
     startClientX: event.clientX,
     startClientY: event.clientY,
     active: false,
     pointer: event.pointerId,
     timer: 0,
-    touch: event.pointerType === "touch"
+    touch: event.pointerType === "touch",
+    generation: host?.generation?.() ?? 0
   };
 }
 
@@ -165,28 +190,31 @@ function onPointerUp(event: PointerEvent): void {
   drag.body.classList.remove("is-editing");
   const preview = drag.body.dataset.autoPreview;
   delete drag.body.dataset.autoPreview;
-  if (!drag.active && drag.originTick >= 0) return; // simple click already selected
-  if (!drag.active && !preview) return;
+
+  // A gesture that started in another project must never edit this one.
+  if (gestureAborted(drag.generation, host?.generation?.() ?? drag.generation)) {
+    host?.onError("Editing cancelled — the project changed during the gesture.");
+    host?.onChange();
+    return;
+  }
 
   try {
     if (drag.originTick >= 0) {
-      if (!preview) return;
-      const [deltaTickRaw, deltaValueRaw] = preview.split(":");
-      const deltaTick = Math.round(Number(deltaTickRaw));
-      const deltaValue = Number(deltaValueRaw);
-      if (!Number.isFinite(deltaTick) || !Number.isFinite(deltaValue) || (deltaTick === 0 && deltaValue === 0)) return;
-      const moving = drag.originTick === 0 && !ed.selectedTicks(drag.spec.trackId, drag.spec.paramId).length
-        ? []
-        : [...drag.movedTicks];
-      const ticks = moving.length ? moving : [drag.originTick];
-      ed.movePoints(drag.spec.trackId, drag.spec.paramId,
-        ticks.map(tick => ({ tick, deltaTick, deltaValue })));
+      // Point drag: commit the relative delta for the pressed selection, then
+      // re-select the moved points at their new ticks so the next gesture works.
+      const deltaTick = preview ? Math.round(Number(preview.split(":")[0])) : 0;
+      const deltaValue = preview ? Number(preview.split(":")[1]) : 0;
+      if (!Number.isFinite(deltaTick) || !Number.isFinite(deltaValue)) return;
+      if (deltaTick === 0 && deltaValue === 0) return;
+      const deltas = dragDeltas(drag.movedTicks, drag.originTick, deltaTick, deltaValue);
+      ed.movePoints(drag.spec.trackId, drag.spec.paramId, deltas);
+      ed.selectPoints(drag.spec.trackId, drag.spec.paramId,
+        deltas.map(delta => Math.max(0, Math.min(drag.spec.totalTicks, delta.tick + delta.deltaTick))));
     } else {
-      const [, tickRaw, valueRaw] = (preview ?? "").split(":");
-      const tick = Math.round(Number(tickRaw));
-      const value = Number(valueRaw);
-      if (!Number.isFinite(tick) || !Number.isFinite(value)) return;
-      ed.addPoint(drag.spec.trackId, drag.spec.paramId, tick, value);
+      // Single tap (or tap-drag) on the body: create the point where the
+      // gesture ended, even when the pointer never moved.
+      const position = lanePositionFromEvent(drag.body, drag.spec, event.clientX, event.clientY);
+      ed.addPoint(drag.spec.trackId, drag.spec.paramId, position.tick, position.value);
     }
     host?.onChange();
   } catch (error) {
@@ -201,6 +229,8 @@ function onPointerCancel(event: PointerEvent): void {
   pending.drag = null;
   drag.body.classList.remove("is-editing");
   delete drag.body.dataset.autoPreview;
+  // Restore the published selection/visuals after a cancelled gesture.
+  host?.onChange();
 }
 
 function onDblClick(event: MouseEvent): void {

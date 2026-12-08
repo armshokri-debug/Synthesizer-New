@@ -25,13 +25,9 @@ interface HistoryEntry {
 
 export const MAX_HISTORY_ENTRIES = 64;
 export const MAX_HISTORY_BYTES = 1024 * 1024;
+/** Aggregate cap across every lane of the project (bounded total memory). */
+export const MAX_TOTAL_POINTS = 65536;
 const POINT_BYTES = 64; // conservative estimate: three numbers + object overhead
-
-function cloneLanes(lanes: LaneMap): LaneMap {
-  const out: LaneMap = new Map();
-  for (const [key, points] of lanes) out.set(key, points.map(point => ({ ...point })));
-  return out;
-}
 
 function laneBytes(points: AutomationPoint[]): number {
   return points.length * POINT_BYTES + 64;
@@ -65,6 +61,12 @@ export class AutomationEditor {
 
   allLaneKeys(): string[] {
     return [...this.lanes.keys()];
+  }
+
+  totalPoints(): number {
+    let total = 0;
+    for (const points of this.lanes.values()) total += points.length;
+    return total;
   }
 
   selection(): string[] {
@@ -153,27 +155,47 @@ export class AutomationEditor {
     return normalizePoints(this.host.def(paramId), points, this.host.totalTicks());
   }
 
-  private commit(trackId: string, paramId: string, nextPoints: AutomationPoint[], selection?: string[]): void {
+  private commit(trackId: string, paramId: string, nextPoints: AutomationPoint[], selection?: string[]): boolean {
     const key = paramKey(trackId, paramId);
     const normalized = this.normalize(trackId, paramId, nextPoints);
+    // Freeze the published lane so no reader can mutate shared state; every
+    // write path already builds fresh arrays before committing.
+    const frozen = Object.freeze(normalized.map(point => Object.freeze({ ...point }))) as AutomationPoint[];
     const existing = this.lanes.get(key) ?? [];
-    if (samePoints(existing, normalized)) return;
+    if (samePoints(existing, frozen)) return true;
+    const totalAfter = this.totalPoints() - existing.length + frozen.length;
+    if (totalAfter > MAX_TOTAL_POINTS) {
+      // Aggregate project budget: refuse the edit, keep the previous state.
+      return false;
+    }
     const before = new Map(this.lanes);
     const next = new Map(before);
-    next.set(key, normalized);
+    next.set(key, frozen);
     this.lanes = next;
-    if (normalized.length === 0) {
-      // An emptied lane stays registered with an empty list so undo can restore it.
-    }
     this.remember(before, next, this.selection(), selection ?? this.selection());
+    return true;
   }
 
-  setLane(trackId: string, paramId: string, points: readonly AutomationPoint[]): void {
-    this.commit(trackId, paramId, points.map(point => ({ ...point })));
+  setLane(trackId: string, paramId: string, points: readonly AutomationPoint[]): boolean {
+    return this.commit(trackId, paramId, points.map(point => ({ ...point })));
   }
 
-  clearLane(trackId: string, paramId: string): void {
-    this.commit(trackId, paramId, []);
+  clearLane(trackId: string, paramId: string): boolean {
+    return this.commit(trackId, paramId, []);
+  }
+
+  /**
+   * Overlay recorded points onto a lane in one atomic edit: automation outside
+   * the recorded span is preserved verbatim; existing points inside the
+   * recorded window are replaced by the recorded values (last write wins).
+   */
+  mergePoints(trackId: string, paramId: string, recorded: readonly AutomationPoint[]): boolean {
+    if (!recorded.length) return false;
+    const existing = this.lanePoints(trackId, paramId);
+    const first = recorded[0].tick;
+    const last = recorded[recorded.length - 1].tick;
+    const outside = existing.filter(point => point.tick < first || point.tick > last);
+    return this.commit(trackId, paramId, [...outside, ...recorded.map(point => ({ ...point }))]);
   }
 
   /** Create a point; an exact same-tick point is replaced (last write wins). */
@@ -213,7 +235,11 @@ export class AutomationEditor {
   deletePoints(trackId: string, paramId: string, ticks: readonly number[]): void {
     const removed = new Set(ticks.map(tick => Math.round(tick)));
     const points = this.lanePoints(trackId, paramId).filter(point => !removed.has(point.tick));
-    this.commit(trackId, paramId, points);
+    const surviving = this.selection().filter(id => {
+      const tick = Number(id.slice(id.lastIndexOf("|") + 1));
+      return !(id.startsWith(`${paramKey(trackId, paramId)}|`) && removed.has(tick));
+    });
+    this.commit(trackId, paramId, points, surviving);
   }
 
   /* --------------------------------------------------------- clipboard ---- */
@@ -254,6 +280,12 @@ export class AutomationEditor {
     if (!additive) this.selected.clear();
     if (additive && this.selected.has(id)) this.selected.delete(id);
     else this.selected.add(id);
+  }
+
+  /** Replace the selection with exactly these points of one lane. */
+  selectPoints(trackId: string, paramId: string, ticks: readonly number[]): void {
+    this.selected.clear();
+    for (const tick of ticks) this.selected.add(`${paramKey(trackId, paramId)}|${Math.round(tick)}`);
   }
 
   selectLane(trackId: string, paramId: string): void {
