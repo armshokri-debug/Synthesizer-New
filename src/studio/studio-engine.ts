@@ -245,7 +245,8 @@ export class SY1StudioEngine {
   canAutomationUndo(): boolean { return this.automationHistory.length > 0; }
   canAutomationRedo(): boolean { return this.automationFuture.length > 0; }
 
-  /** Atomically replace one lane; other lanes and other tracks are untouched. */
+  /** Atomically replace one lane; other lanes and other tracks are untouched.
+   * History snapshots are deep copies, so no later transaction can alias them. */
   applyAutomationEdit(trackId: string, paramId: string, points: readonly AutomationPoint[], generation: number): void {
     if (generation !== this.projectSession.getGeneration() || this.projectMutation) {
       throw Error("Automation edit superseded by a project change.");
@@ -263,7 +264,11 @@ export class SY1StudioEngine {
     trackLanes[paramId] = [...points];
     // Commit through the validated transaction (also refuses while playing).
     this.replaceProjectAutomation(lanes, generation);
-    this.automationHistory.push({ before, after: this.projectAutomation, generation });
+    this.automationHistory.push({
+      before: cloneAutomationSnapshot(before),
+      after: cloneAutomationSnapshot(this.projectAutomation),
+      generation
+    });
     if (this.automationHistory.length > 64) this.automationHistory.shift();
     this.automationFuture = [];
   }
@@ -274,9 +279,13 @@ export class SY1StudioEngine {
     if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
       throw Error("Automation undo superseded by a project change.");
     }
-    this.replaceProjectAutomation(entry.before ?? {}, generation);
+    this.replaceProjectAutomation(cloneAutomationSnapshot(entry.before), generation);
     this.automationHistory.pop();
-    this.automationFuture.push(entry);
+    this.automationFuture.push({
+      before: cloneAutomationSnapshot(entry.before),
+      after: cloneAutomationSnapshot(entry.after),
+      generation: entry.generation
+    });
   }
 
   automationRedo(generation: number): void {
@@ -285,9 +294,13 @@ export class SY1StudioEngine {
     if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
       throw Error("Automation redo superseded by a project change.");
     }
-    this.replaceProjectAutomation(entry.after ?? {}, generation);
+    this.replaceProjectAutomation(cloneAutomationSnapshot(entry.after), generation);
     this.automationFuture.pop();
-    this.automationHistory.push(entry);
+    this.automationHistory.push({
+      before: cloneAutomationSnapshot(entry.before),
+      after: cloneAutomationSnapshot(entry.after),
+      generation: entry.generation
+    });
   }
 
   private resetAutomationHistory(): void {
@@ -295,6 +308,17 @@ export class SY1StudioEngine {
     this.automationFuture = [];
   }
 
+  /** Deep copy of a validated automation map (validator output is frozen). */
+  private cloneAutomationSnapshot(value: ProjectAutomation | undefined): unknown {
+    if (!value) return {};
+    const copy: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
+    for (const [trackId, params] of Object.entries(value)) {
+      const lanes: Record<string, AutomationPoint[]> = Object.create(null);
+      for (const [paramId, points] of Object.entries(params)) lanes[paramId] = points.map(point => ({ ...point }));
+      copy[trackId] = lanes;
+    }
+    return copy;
+  }
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
   private openingNeedsGesture=false;
   getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{

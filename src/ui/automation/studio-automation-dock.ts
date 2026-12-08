@@ -52,7 +52,7 @@ export function renderStudioAutomationHtml(trackId: string, color: string): stri
 let installed = false;
 
 export function ensureStudioAutomationDock(): void {
-  if (installed || typeof document === "undefined") return;
+  if (installed || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
   installed = true;
   document.addEventListener("click", onDockClick, true);
   document.addEventListener("pointerdown", onPointerDown, true);

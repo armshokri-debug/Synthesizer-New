@@ -80,7 +80,9 @@ describe("automation project persistence boundary",()=>{
     expect(engine.getProjectAutomation()).toEqual(automation);
     expect(engine.canAutomationRedo()).toBe(true);
     engine.automationRedo(generation);
-    expect(engine.getProjectAutomation()!.pan.length).toBe(1);
+    const redone=engine.getProjectAutomation();
+    expect(redone?.[id].pan?.length ?? 0).toBe(1);
+    expect(redone?.[id].volume).toEqual(automation[id].volume);
     // A stale generation is refused for edit, undo and redo alike.
     let rejected=false;try{engine.applyAutomationEdit(id,"volume",[{tick:0,value:.5,curve:"linear"}],generation+1);}catch{rejected=true;}
     expect(rejected).toBe(true);
