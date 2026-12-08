@@ -383,7 +383,7 @@ juce::var nativeAutomationProject(bool enabled) {
   auto patch=juce::JSON::parse(R"({"machine":"sy1","preset":"","patch":{},"macros":[]})");
   juce::Array<juce::var> tuning;for(int i=0;i<128;++i)tuning.add(0);
   patch.getDynamicObject()->setProperty("tuning",tuning);
-  auto events=juce::JSON::parse(R"([{"type":"noteOn","tick":0,"midi":60,"velocity":0.8},{"type":"noteOff","tick":192,"midi":60}])");
+  auto events=juce::JSON::parse(R"([{"type":"noteOn","tick":2,"midi":60,"velocity":0.8},{"type":"noteOff","tick":192,"midi":60}])");
   auto editTrack=juce::JSON::parse(R"({"id":"automation-track","machineId":"sy1","presetId":"","patch":{},"volume":1,"pan":0,"mute":false,"solo":false,"midiChannel":0,"events":[],"regions":[]})");
   editTrack.getDynamicObject()->setProperty("events",events.clone());
   auto renderTrack=juce::JSON::parse(R"({"trackId":"automation-track","volume":1,"pan":0,"mute":false,"solo":false,"midiChannel":0,"events":[]})");
