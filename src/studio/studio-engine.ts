@@ -1,6 +1,8 @@
 import { ProjectSession } from "./project-session";
 import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
 import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
+import { mixerParamDefs } from "./automation/model";
+import { applyAutomationWindow, cancelAutomationWindow, type AutomationParamLike } from "./automation/param-scheduler";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
 import { STUDIO_MACRO_KEYS, studioMacroSupported } from "./studio-macro-keys";
@@ -1528,8 +1530,58 @@ export class SY1StudioEngine {
     this.seekToTick((b - 1) * STUDIO_TICKS_PER_BAR);
   }
 
+  /* ----------------------------------------------------------- Automation renderer ----
+   * Mixer volume/pan automation is rendered by the audio graph itself: the
+   * scheduler writes the persisted lane onto each track's own AudioParam
+   * timeline for the same segment windows the MIDI scheduler uses, so the
+   * audio thread interpolates sample-aligned ramps. The main thread plans one
+   * bounded window per scheduler step, never per block or per sample, and the
+   * persisted map is only ever read during playback. The shared WASM renderer
+   * bakes per-track gain into the prepared project, so automation there
+   * remains explicitly refused until the worklet contract grows ramp inputs.
+   */
+
+  private automationLane(trackId: string, paramId: "volume" | "pan"): readonly import("./automation/model").AutomationPoint[] {
+    const lanes = this.projectAutomation?.[trackId];
+    const points = lanes?.[paramId];
+    return points ?? [];
+  }
+
+  private scheduleAutomationSegment(segStartTick: number, segEndTick: number, segStartAudio: number, secPerTick: number): void {
+    if (!this.projectAutomation) return;
+    const [volumeDef, panDef] = mixerParamDefs();
+    for (const track of this.tracks) {
+      for (const [paramId, def] of [["volume", volumeDef], ["pan", panDef]] as const) {
+        const points = this.automationLane(track.id, paramId);
+        if (!points.length) continue;
+        const param = track.automationParam(paramId);
+        if (!param) continue;
+        applyAutomationWindow(param as unknown as AutomationParamLike, points, def,
+          { startTick: segStartTick, endTick: Math.min(segEndTick, this.getTotalTicks()), startAudio: segStartAudio, secPerTick });
+      }
+    }
+  }
+
+  private cancelTrackAutomation(nowAudio: number): void {
+    for (const track of this.tracks) {
+      const gain = track.automationParam("volume");
+      if (gain) cancelAutomationWindow(gain as unknown as AutomationParamLike, track.volume, nowAudio);
+      const pan = track.automationParam("pan");
+      if (pan) cancelAutomationWindow(pan as unknown as AutomationParamLike, track.pan, nowAudio);
+    }
+  }
+
+  /** Playback/bounce gate: the local Web Audio renderer applies volume/pan
+   * automation; the shared WASM and native renderers still refuse it. */
+  private assertLocalAutomationRenderer(): void {
+    if (!hasProjectAutomation(this.projectAutomation)) return;
+    if (this.sharedTransportActive() || this.nativeSession) {
+      throw Error("Automation renderer is not enabled for the shared/native renderer in this candidate.");
+    }
+  }
+
   async play(countInSeconds = 0): Promise<void> {
-    requireAutomationRenderer(this.projectAutomation);
+    this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if (this.sharedTransportActive()) {
       if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
@@ -1855,6 +1907,8 @@ export class SY1StudioEngine {
 
     const now = this.nowAudioTime();
     const stopTick = wasPlaying ? Math.round(this.getCurrentTick(now)) : this.playheadTick;
+    // Hand the mixer params back to manual control at the stop boundary.
+    if (hasProjectAutomation(this.projectAutomation)) this.cancelTrackAutomation(now);
 
     if (wasRecording) {
       this.closeLiveRecordedNotes(stopTick);
@@ -2036,6 +2090,7 @@ export class SY1StudioEngine {
       if (this.loopEnabled && segStartTick < loopEnd && segEndTickRaw >= loopEnd) {
         // Dispatch up to loopEnd (exclusive)
         this.scheduleSegment(segStartTick, loopEnd, segStartAudio, secPerTick);
+        this.scheduleAutomationSegment(segStartTick, loopEnd, segStartAudio, secPerTick);
         const loopEndAudio = segStartAudio + (loopEnd - segStartTick) * secPerTick;
 
         // Close any playback-held notes cleanly at the exact loop boundary
@@ -2054,6 +2109,7 @@ export class SY1StudioEngine {
 
       if (!this.loopEnabled && segEndTickRaw >= totalTicks) {
         this.scheduleSegment(segStartTick, totalTicks, segStartAudio, secPerTick);
+        this.scheduleAutomationSegment(segStartTick, totalTicks, segStartAudio, secPerTick);
         const endAudio = segStartAudio + (totalTicks - segStartTick) * secPerTick;
         this.releasePlaybackNotes(endAudio);
         this.cursorAudioTime = endAudio;
@@ -2065,6 +2121,7 @@ export class SY1StudioEngine {
       }
 
       this.scheduleSegment(segStartTick, segEndTickRaw, segStartAudio, secPerTick);
+      this.scheduleAutomationSegment(segStartTick, segEndTickRaw, segStartAudio, secPerTick);
       this.cursorAudioTime = windowEnd;
       this.cursorTick = segEndTickRaw;
     }
@@ -3286,6 +3343,21 @@ export class SY1StudioEngine {
       clone.setAudible(true);
       await clone.attachAudio(offline, destination);
 
+      // Renderer-owned automation in the offline render: the same AudioParam
+      // ramps the live graph plays, anchored at the pre-roll boundary so
+      // bar 1 is sample-aligned with playback.
+      if (this.projectAutomation) {
+        const [volumeDef, panDef] = mixerParamDefs();
+        for (const [paramId, def] of [["volume", volumeDef], ["pan", panDef]] as const) {
+          const points = this.automationLane(src.id, paramId);
+          if (!points.length) continue;
+          const param = clone.automationParam(paramId);
+          if (!param) continue;
+          applyAutomationWindow(param as unknown as AutomationParamLike, points, def,
+            { startTick: 0, endTick, startAudio: preRollSec, secPerTick });
+        }
+      }
+
       const evs = src.events
         .filter((e) => e.tick >= 0 && e.tick < endTick)
         .map((e) => ({ ...e }))
@@ -3416,7 +3488,7 @@ export class SY1StudioEngine {
     bars?: number;
     tailSec?: number;
   } = {}): Promise<StudioTake> {
-    requireAutomationRenderer(this.projectAutomation);
+    this.assertLocalAutomationRenderer();
     if(this.nativeSession)throw Error("Native WAV bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));
@@ -3456,7 +3528,7 @@ export class SY1StudioEngine {
     includeMuted?: boolean;
     onProgress?: (done: number, total: number, trackName: string) => void;
   } = {}): Promise<StudioStemTake[]> {
-    requireAutomationRenderer(this.projectAutomation);
+    this.assertLocalAutomationRenderer();
     if(this.nativeSession)throw Error("Native stem bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));

@@ -557,6 +557,17 @@ export class SY1TrackEngine {
     this.emitChange();
   }
 
+  /** The AudioParam the renderer owns for one mixer automation lane. */
+  automationParam(kind: "volume" | "pan"): AudioParam | null {
+    if (kind === "volume") return this.fader?.gain ?? null;
+    return this.panner?.pan ?? null;
+  }
+
+  /** True once the live (non-offline) audio graph is attached. */
+  hasLiveAutomationParams(): boolean {
+    return !!(this.ctx && this.fader && !isOfflineCtx(this.ctx));
+  }
+
   setAudible(audible: boolean): void {
     if(this.audible!==audible){this.changeRevision++;this.cancelFiniteScore();}
     this.audible = audible;

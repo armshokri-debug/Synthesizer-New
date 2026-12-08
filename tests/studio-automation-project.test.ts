@@ -55,10 +55,11 @@ describe("automation project persistence boundary",()=>{
     let rejected=false;try{await engine.loadProject({...copy,automation:{bad:automation[id]}});}catch{rejected=true;}
     expect(rejected).toBe(true);
     expect(engine.exportProject().automation).toEqual(automation);
-    let blocked=false;try{await engine.play();}catch{blocked=true;}
+    // The shared WASM renderer still refuses automation until its ramp inputs exist.
+    let blocked=false;try{await engine.bounceSharedArrangementWav();}catch{blocked=true;}
     expect(blocked).toBe(true);
     await engine.createNewProject();
-    expect(engine.exportProject().automation).toBeUndefined();
+    expect(engine.exportProject().automation).toBe(undefined);
     await engine.loadProject(copy);
     expect(engine.exportProject().automation).toEqual(automation);
     engine.dispose();
