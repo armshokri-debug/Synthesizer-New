@@ -265,8 +265,8 @@ export class SY1StudioEngine {
     // Commit through the validated transaction (also refuses while playing).
     this.replaceProjectAutomation(lanes, generation);
     this.automationHistory.push({
-      before: cloneAutomationSnapshot(before),
-      after: cloneAutomationSnapshot(this.projectAutomation),
+      before: this.cloneAutomationSnapshot(before),
+      after: this.cloneAutomationSnapshot(this.projectAutomation),
       generation
     });
     if (this.automationHistory.length > 64) this.automationHistory.shift();
@@ -279,11 +279,11 @@ export class SY1StudioEngine {
     if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
       throw Error("Automation undo superseded by a project change.");
     }
-    this.replaceProjectAutomation(cloneAutomationSnapshot(entry.before), generation);
+    this.replaceProjectAutomation(this.cloneAutomationSnapshot(entry.before), generation);
     this.automationHistory.pop();
     this.automationFuture.push({
-      before: cloneAutomationSnapshot(entry.before),
-      after: cloneAutomationSnapshot(entry.after),
+      before: this.cloneAutomationSnapshot(entry.before),
+      after: this.cloneAutomationSnapshot(entry.after),
       generation: entry.generation
     });
   }
@@ -294,11 +294,11 @@ export class SY1StudioEngine {
     if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
       throw Error("Automation redo superseded by a project change.");
     }
-    this.replaceProjectAutomation(cloneAutomationSnapshot(entry.after), generation);
+    this.replaceProjectAutomation(this.cloneAutomationSnapshot(entry.after), generation);
     this.automationFuture.pop();
     this.automationHistory.push({
-      before: cloneAutomationSnapshot(entry.before),
-      after: cloneAutomationSnapshot(entry.after),
+      before: this.cloneAutomationSnapshot(entry.before),
+      after: this.cloneAutomationSnapshot(entry.after),
       generation: entry.generation
     });
   }
