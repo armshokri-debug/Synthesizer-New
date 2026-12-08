@@ -1862,27 +1862,29 @@ export class SY1StudioEngine {
     this.cursorTick = this.playheadTick;
     this.releasePlaybackNotes(0);
     this.allNotesOff();
+    // Seal the PCM receipt before retiring its source graph. The exact pause
+    // acknowledgement is the recording boundary, not the later JS callback.
+    const captureFinalization = this.recorder ? this.stopLiveMixRecorder(stopAt) : null;
     if(shared){
       let retained=false;
-      if(position&&!wasRecording&&this.active&&!this.preparingRecord&&shared.output.context.state==="running"){
+      if(position&&!wasRecording&&!captureFinalization&&this.active&&!this.preparingRecord&&shared.output.context.state==="running"){
         try{retained=await shared.parkForReuse(this.playheadTick);}catch{}
       }
       if(retained&&this.active){
         this.sharedStandby={transport:shared,ready:true,context:shared.output.context as AudioContext,pending:Promise.resolve()};
-      }else shared.dispose();
+      }else if(!captureFinalization) shared.dispose();
     }
 
     if (wasPlaying || wasRecording) {
       this.notify();
       this.notifyKeys();
     }
-    if (wasRecording) {
-      try { await this.stopLiveMixRecorder(stopAt); }
-      finally { this.finalizingRecord = false; this.notify(); }
-    }else if(this.recorder){
-      // Stop can cancel a Record whose PCM recorder has been connected but
-      // whose first render receipt has not arrived yet.
-      await this.stopLiveMixRecorder(stopAt);
+    try {
+      // Also handles cancellation during preparation, before MIDI capture starts.
+      if(captureFinalization) await captureFinalization;
+    } finally {
+      if(captureFinalization && shared) shared.dispose();
+      if(wasRecording){this.finalizingRecord = false; this.notify();}
     }
   }
 
@@ -2712,7 +2714,7 @@ export class SY1StudioEngine {
       }
       if (d?.error) {
         const clock = Number.isSafeInteger(d.expectedFrame) && Number.isSafeInteger(d.actualFrame)
-          ? ` [expected=${d.expectedFrame}, actual=${d.actualFrame}, delta=${d.actualFrame-d.expectedFrame}, quantum=${d.quantum}, rate=${ctx.sampleRate}]`
+          ? ` [expected=${d.expectedFrame}, actual=${d.actualFrame}, delta=${d.actualFrame-d.expectedFrame}, quantum=${d.quantum}, rate=${ctx.sampleRate}, previousTime=${d.previousTime}, actualTime=${d.actualTime}]`
           : "";
         fault(String(d.error) + clock);
         return;
@@ -2727,7 +2729,7 @@ export class SY1StudioEngine {
         rec.frames += count;
         // Replacement buffers are allocated on the main thread, never in the
         // rendering callback. The transferred capture stays owned by the take.
-        if (d.pooled && this.recorder === rec) {
+        if (d.pooled && !rec.captureFault) {
           const left = new Float32Array(d.l.length), right = new Float32Array(d.r.length);
           rec.node.port.postMessage({ type: "buffer", left, right }, [left.buffer, right.buffer]);
         }
@@ -2782,50 +2784,59 @@ export class SY1StudioEngine {
     this.recorder = null;
     rec.cancelReady?.();
     rec.node.onprocessorerror=null;
-
     return new Promise((resolve) => {
       let finished = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const rate = rec.ctx.sampleRate;
+      const endFrame = Math.round(endAt * rate);
       const finish = (acknowledged = false) => {
         if (finished) return;
-        finished = true;
-        try { rec.node.port.onmessage = null; } catch (e) {}
-        try { rec.source.disconnect(rec.node); } catch (e) {}
-        try { rec.node.disconnect(); rec.sink.disconnect(); } catch (e) {}
-        const rate=rec.ctx.sampleRate;
-        const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
-          ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),Math.round(endAt*rate))
-          : {chunks:[[],[]],frames:0,missingFrames:0};
-        if(rec.captureFault)this.liveRecWarning=rec.captureFault;
-        if(!acknowledged&&!rec.captureFault&&rec.startAt!==null)this.liveRecWarning="WAV recorder stop acknowledgement missing; partial capture retained";
-        if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
-        if (trimmed.frames > 0) {
-          const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
-          this.lastLiveTake = {
-            wav,
-            sampleRate: rec.ctx.sampleRate,
-            durationSec: trimmed.frames / rate,
-            frames: trimmed.frames,
-            bpm: rec.bpm,
-            kind: "live",
-            createdAt: Date.now()
-          };
-        }
-        // Release raw Float32 capture chunks immediately so multi-megabyte buffers can be GC'd
-        rec.chunks[0].length = 0;
-        rec.chunks[1].length = 0;
-        resolve();
-      };
-      const prev = rec.node.port.onmessage;
-      const timer = setTimeout(finish, 400);
-      rec.node.port.onmessage = (e) => {
-        if (prev) (prev as any).call(rec.node.port, e);
-        if (e.data && e.data.done) {
-          clearTimeout(timer);
-          finish(true);
+        finished = true; clearTimeout(timer);
+        try {
+          rec.node.port.onmessage = null;
+          rec.node.port.onmessageerror = null;
+          try { rec.source.disconnect(rec.node); } catch {}
+          try { rec.node.disconnect(); } catch {}
+          try { rec.sink.disconnect(); } catch {}
+          try { rec.node.port.close(); } catch {}
+          const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
+            ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),endFrame)
+            : {chunks:[[],[]],frames:0,missingFrames:0};
+          if(rec.captureFault)this.liveRecWarning=rec.captureFault;
+          if(!acknowledged&&!rec.captureFault&&rec.startAt!==null)this.liveRecWarning="WAV recorder stop acknowledgement missing; partial capture retained";
+          if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
+          if (trimmed.frames > 0) {
+            const wav = encodeWav(trimmed.chunks, trimmed.frames, rate);
+            this.lastLiveTake = {
+              wav, sampleRate:rate, durationSec:trimmed.frames/rate, frames:trimmed.frames,
+              bpm:rec.bpm, kind:"live", createdAt:Date.now()
+            };
+          }
+        } catch(error) {
+          this.liveRecWarning="WAV finalization failed: "+String(error);
+        } finally {
+          rec.chunks[0].length=0; rec.chunks[1].length=0;
+          resolve();
         }
       };
-      try{rec.node.port.postMessage("stop");}
-      catch{clearTimeout(timer);finish();}
+      // A reported processor fault is terminal; its preceding PCM messages
+      // have already arrived in port order. Never wait for a dead processor.
+      if(rec.captureFault){finish();return;}
+      const prev=rec.node.port.onmessage;
+      rec.node.port.onmessage=(event)=>{
+        if(prev)(prev as any).call(rec.node.port,event);
+        if(event.data?.error || rec.captureFault)finish();
+        else if(event.data?.done)finish(true);
+      };
+      rec.node.port.onmessageerror=()=>{rec.captureFault="Invalid WAV recorder finalization message";finish();};
+      rec.node.onprocessorerror=()=>{rec.captureFault="Studio WAV processor failed during finalization";finish();};
+      // Keep recycling the existing buffers until the frame-domain stop ACK.
+      // No extra capture is counted: trimCaptureWindow enforces [start,end).
+      timer=setTimeout(()=>finish(),2000);
+      try {
+        rec.node.port.postMessage(rec.startAt!==null&&Number.isSafeInteger(endFrame)&&endFrame>=0
+          ? {type:"stopAt",frame:endFrame} : "stop");
+      } catch {finish();}
     });
   }
 

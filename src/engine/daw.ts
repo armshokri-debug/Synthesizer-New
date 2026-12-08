@@ -364,6 +364,7 @@ class SY1Recorder extends AudioWorkletProcessor {
     super();
     this.on = true; this.n = 0; this.first = true;
     this.nextFrame = null; this.chunkFrame = 0; this.stopFrame = null;
+    this.previousTime = null;
     this.pooled = options?.processorOptions?.pooled === true;
     // External devices can change render timing while their graph is opening.
     // Establish a continuous input clock BEFORE declaring the take started.
@@ -432,7 +433,7 @@ class SY1Recorder extends AudioWorkletProcessor {
     }
     if (this.nextFrame !== null && frame !== this.nextFrame) {
       this.flush(true); this.on = false;
-      this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely",expectedFrame:this.nextFrame,actualFrame:frame,quantum:len});
+      this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely",expectedFrame:this.nextFrame,actualFrame:frame,quantum:len,previousTime:this.previousTime,actualTime:currentTime});
       return false;
     }
     if ((L && L.length !== len) || (R && R.length !== len)) {
@@ -442,7 +443,7 @@ class SY1Recorder extends AudioWorkletProcessor {
     }
     const captureLen = this.stopFrame === null ? len : Math.max(0, Math.min(len, this.stopFrame - frame));
     const reachedStop = this.stopFrame !== null && frame + captureLen >= this.stopFrame;
-    this.nextFrame = frame + captureLen;
+    this.nextFrame = frame + captureLen; this.previousTime = currentTime;
     if (this.first) { this.first = false; this.port.postMessage({ start: currentTime, frame, warmGaps:this.warmGaps }); }
     for (let i = 0; i < captureLen; i++) {
       if (!this.n) this.chunkFrame = frame + i;

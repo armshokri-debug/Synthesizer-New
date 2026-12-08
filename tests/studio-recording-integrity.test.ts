@@ -100,3 +100,25 @@ test("external capture warms its input clock before declaring a take, then rejec
   expect(messages.at(-1).actualFrame).toBe(6400);
   expect(validateCaptureChunk(messages.find(m=>m.l),6144)?.count).toBe(128);
 });
+
+for(const delta of [0,256]) {
+  test("recorder never silently accepts a repeated or missing quantum: delta="+delta,()=>{
+    const messages:any[]=[];let Processor:any;
+    const context={Float32Array,currentFrame:1024,currentTime:1024/48000,sampleRate:48000,
+      AudioWorkletProcessor:class{port={postMessage:(data:any)=>messages.push(data),onmessage:(_e:any)=>{}};},
+      registerProcessor:(_name:string,ctor:any)=>{Processor=ctor;}};
+    runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js",import.meta.url),"utf8"),context);
+    const recorder=new Processor({processorOptions:{pooled:true}});
+    const input=[[new Float32Array(128).fill(.25),new Float32Array(128).fill(-.5)]];
+    expect(recorder.process(input)).toBe(true);
+    context.currentFrame+=delta;context.currentTime=context.currentFrame/48000;
+    expect(recorder.process(input)).toBe(false);
+    const chunk=messages.find(m=>m.l),fault=messages.at(-1);
+    expect(validateCaptureChunk(chunk,1024)?.count).toBe(128);
+    expect(fault.expectedFrame).toBe(1152);
+    expect(fault.actualFrame).toBe(1024+delta);
+    expect(fault.previousTime).toBe(1024/48000);
+    expect(fault.actualTime).toBe((1024+delta)/48000);
+    expect(fault.error).toContain("discontinuity");
+  });
+}
