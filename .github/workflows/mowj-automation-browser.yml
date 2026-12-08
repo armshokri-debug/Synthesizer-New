@@ -16,7 +16,39 @@ on:
 permissions:
   contents: read
 jobs:
-  browser:
+  # Confirmed blocker: renderTracksOffline renders silence in headless
+  # Chromium (reference render at unity gain with notes is zero), so this job
+  # stays red until the offline bounce defect is fixed. It must not be
+  # masked: sample-aligned automation claims need audible PCM evidence.
+  pcm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+        env:
+          VITE_MOWJ_IPAD_PREVIEW: '0'
+          VITE_MOWJ_SHARED_PREPARATION: '0'
+      - name: Offline-bounce PCM envelope verification (currently failing: silent offline render)
+        run: |
+          set -euo pipefail
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          npm run preview -- --host 127.0.0.1 --port 4179 > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsSL http://127.0.0.1:4179/ >/dev/null && break; sleep 1; done
+          node scripts/mowj-automation-pcm-check.mjs http://127.0.0.1:4179/?studio=1
+  interaction:
     runs-on: ubuntu-latest
     timeout-minutes: 14
     env:
@@ -35,23 +67,6 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-      # The standard web build uses the local Web Audio renderer (automation
-      # applies); the candidate build routes playback through the shared WASM
-      # renderer, which still refuses automation explicitly. Each build is
-      # served and tested before the next one overwrites dist/.
-      - run: npm run build
-        env:
-          VITE_MOWJ_IPAD_PREVIEW: '0'
-          VITE_MOWJ_SHARED_PREPARATION: '0'
-      - name: PCM verification on the local renderer build
-        run: |
-          set -euo pipefail
-          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
-          npm run preview -- --host 127.0.0.1 --port 4179 > "$RUNNER_TEMP/preview.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for i in $(seq 1 30); do curl -fsSL http://127.0.0.1:4179/ >/dev/null && break; sleep 1; done
-          node scripts/mowj-automation-pcm-check.mjs http://127.0.0.1:4179/?studio=1
       - run: npm run build:studio
       - name: Dock interaction checks on the candidate build
         run: |
