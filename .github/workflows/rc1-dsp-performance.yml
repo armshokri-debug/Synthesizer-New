@@ -1,0 +1,85 @@
+name: RC1 DSP performance and automation deadline matrix (no deployment)
+on:
+  push:
+    branches: [dev/rc1-dsp-performance]
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [32, 64, 128, 256]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure current four-live-track engine with and without mixer automation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          git rev-parse HEAD > evidence/revision.txt
+          uname -a > evidence/host.txt
+          lscpu >> evidence/host.txt
+          c++ --version >> evidence/host.txt
+          c++ -std=c++17 -O3 -ffp-contract=off native/web/studio_abi.cpp native/web/studio_deadline_probe.cpp -o "$RUNNER_TEMP/probe"
+          c++ -std=c++17 -O3 -ffp-contract=off native/rebuild/tests/deadline_clock_control.cpp -o "$RUNNER_TEMP/control"
+          "$RUNNER_TEMP/control" | tee evidence/clock-control.log
+          failed=0
+          # Counterbalance order on the second measurement. Every failure is
+          # retained; a successful repeat cannot erase an earlier miss.
+          for repeat in 1 2; do
+            modes=(static automation)
+            if [[ "$repeat" == 2 ]]; then modes=(automation static); fi
+            for mode in "${modes[@]}"; do
+              args=()
+              if [[ "$mode" == automation ]]; then args+=(--automation); fi
+              status=0
+              log="evidence/$mode-$repeat.log"
+              "$RUNNER_TEMP/probe" 20 --block ${{ matrix.block }} --forensics --require-deadlines "${args[@]}" > "$log" 2>&1 || status=$?
+              grep -E '^WORKLOAD|simulated /|^PCM hash=|^FAIL:' "$log" || true
+              printf '%s repeat=%s status=%s\n' "$mode" "$repeat" "$status" | tee -a evidence/status.txt
+              if [[ "$status" != 0 ]]; then failed=1; fi
+              grep '^PCM hash=' "$log" > "evidence/$mode-$repeat.pcm" || failed=1
+              if [[ "$(wc -l < "evidence/$mode-$repeat.pcm")" != 2 ]]; then failed=1; fi
+            done
+          done
+          for mode in static automation; do
+            cmp "evidence/$mode-1.pcm" "evidence/$mode-2.pcm" || failed=1
+          done
+          # Automation must really alter the rendered stream.
+          if cmp -s evidence/static-1.pcm evidence/automation-1.pcm; then failed=1; fi
+          test "$failed" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc1-dsp-block-${{ matrix.block }}
+          path: evidence
+          if-no-files-found: error
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Separate instrumented hotspot profile (not a deadline test)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          git rev-parse HEAD > evidence/revision.txt
+          c++ -std=c++17 -O3 -ffp-contract=off -pg native/web/studio_abi.cpp native/web/studio_deadline_probe.cpp -o "$RUNNER_TEMP/profile"
+          for mode in static automation; do
+            args=()
+            if [[ "$mode" == automation ]]; then args+=(--automation); fi
+            "$RUNNER_TEMP/profile" 20 --block 128 "${args[@]}" > "evidence/$mode.log"
+            gprof "$RUNNER_TEMP/profile" gmon.out > "evidence/$mode.gprof.txt"
+            rm gmon.out
+            head -40 "evidence/$mode.gprof.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc1-dsp-hotspots
+          path: evidence
+          if-no-files-found: error
