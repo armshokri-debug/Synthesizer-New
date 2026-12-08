@@ -1,4 +1,5 @@
 #include "../Source/PluginProcessor.h"
+#include "../Source/NativeStudioOffline.h"
 #include "rebuild/vst3_block_scope.hpp"
 
 #include <algorithm>
@@ -489,6 +490,55 @@ void nativeStudioAutomationBridge() {
   std::puts("PASS: V2 editable automation state, strict lane validation, session/mixer preservation, native VST3 bridge PCM at 44.1/48 kHz and five block sizes");
 }
 
+
+void nativeStudioAutomationOffline() {
+  auto baseline=nativeAutomationProject(false),automated=nativeAutomationProject(true);
+  const auto setDuration=[](juce::var& project){
+    auto doc=project.getProperty("editableProject",{});
+    doc.getDynamicObject()->setProperty("bpm",120);
+    doc.getDynamicObject()->setProperty("bars",1);
+    project.getDynamicObject()->setProperty("editableProject",doc);
+  };
+  setDuration(baseline);setDuration(automated);
+  const auto readRms=[](const juce::File& file,int frames){
+    juce::MemoryBlock bytes;assert(file.loadFileAsData(bytes));
+    assert(bytes.getSize()>=size_t(44+frames*6));
+    const auto* data=static_cast<const uint8_t*>(bytes.getData());
+    double sum=0;
+    for(int i=0;i<frames;++i){
+      const size_t at=size_t(44)+size_t(i)*6;
+      const uint32_t raw=uint32_t(data[at])|(uint32_t(data[at+1])<<8)|(uint32_t(data[at+2])<<16);
+      const int32_t sample=(raw&0x800000u)?int32_t(raw|0xff000000u):int32_t(raw);
+      const double value=double(sample)/8388608.;
+      sum+=value*value;
+    }
+    return std::sqrt(sum/double(frames));
+  };
+  const auto baselineJson=juce::JSON::toString(baseline,true);
+  const auto automatedJson=juce::JSON::toString(automated,true);
+  sy1::product::StudioOfflineJob baselineJob(baselineJson,false,48000);
+  sy1::product::StudioOfflineJob automatedJob(automatedJson,false,48000);
+  sy1::product::StudioOfflineJob stemsJob(automatedJson,true,48000);
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+  while((!baselineJob.done()||!automatedJob.done()||!stemsJob.done())&&std::chrono::steady_clock::now()<deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  assert(baselineJob.done()&&automatedJob.done()&&stemsJob.done());
+  const auto baselineResult=baselineJob.result(),automatedResult=automatedJob.result(),stemsResult=stemsJob.result();
+  assert(bool(baselineResult.getProperty("ok",false))&&bool(automatedResult.getProperty("ok",false))&&bool(stemsResult.getProperty("ok",false)));
+  assert(int(stemsResult.getProperty("count",0))==1);
+  const juce::File baselineDir(baselineResult.getProperty("path",{}).toString());
+  const juce::File automatedDir(automatedResult.getProperty("path",{}).toString());
+  const juce::File stemsDir(stemsResult.getProperty("path",{}).toString());
+  const auto baselineWav=baselineDir.getChildFile("SY1-mix-24bit.wav");
+  const auto automatedWav=automatedDir.getChildFile("SY1-mix-24bit.wav");
+  const auto stemsWav=stemsDir.getChildFile("1-Track-24bit.wav");
+  assert(baselineWav.existsAsFile()&&automatedWav.existsAsFile()&&stemsWav.existsAsFile());
+  const double baseRms=readRms(baselineWav,4800),autoRms=readRms(automatedWav,4800),stemRms=readRms(stemsWav,4800);
+  assert(baseRms>1e-6&&autoRms<baseRms*.9&&autoRms>baseRms*.2);
+  assert(std::abs(autoRms-stemRms)<baseRms*.002);
+  baselineDir.deleteRecursively();automatedDir.deleteRecursively();stemsDir.deleteRecursively();
+  std::puts("PASS: native offline 24-bit mix and stem exports both apply V2 volume automation");
+}
 void nativeStudioAutomationHost() {
   auto baseline=nativeAutomationProject(false),automated=nativeAutomationProject(true);
   SY1Processor reference,candidate;
@@ -836,6 +886,7 @@ int main() {
   preparedStudioPlayback();
   nativeStudioAutomationBridge();
   nativeStudioAutomationHost();
+  nativeStudioAutomationOffline();
   if(const auto* fixture=std::getenv("SY1_STUDIO_PROJECT_FIXTURE"))
     for(double rate:{44100.,48000.}) {studioPunchIn(rate,fixture);diskCapture(rate,fixture);diskCaptureWithoutEditor(rate,fixture);}
   else std::puts("NOT RUN: disk capture host test (SY1_STUDIO_PROJECT_FIXTURE missing)");
