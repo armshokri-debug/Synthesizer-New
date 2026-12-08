@@ -2711,7 +2711,10 @@ export class SY1StudioEngine {
         settleReady?.(true);
       }
       if (d?.error) {
-        fault(String(d.error));
+        const clock = Number.isSafeInteger(d.expectedFrame) && Number.isSafeInteger(d.actualFrame)
+          ? ` [expected=${d.expectedFrame}, actual=${d.actualFrame}, delta=${d.actualFrame-d.expectedFrame}, quantum=${d.quantum}, rate=${ctx.sampleRate}]`
+          : "";
+        fault(String(d.error) + clock);
         return;
       }
       if (d && d.l) {

@@ -144,7 +144,7 @@ try {
           await new Promise(resolve=>setTimeout(resolve,35));
           const diag=engine.getSharedAudioDiagnostics();
           if(Number.isFinite(diag?.renderLoad))peakLoad=Math.max(peakLoad,diag.renderLoad);
-          check(!faults.length&&snapshot().recording,'recording remains active');
+          check(!faults.length&&snapshot().recording,'recording remains active '+JSON.stringify({trial,note:i,diagnostics:diag,warning:snapshot().liveRecWarning}));
         }
         await wait(()=>shared.receipts.size===0,'all four-track MIDI receipts');
         const raw=engine.getTracks()[0].events.filter(e=>e.midi===midi);

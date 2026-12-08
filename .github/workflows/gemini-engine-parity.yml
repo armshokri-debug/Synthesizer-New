@@ -78,7 +78,11 @@ jobs:
           BROWSER=webkit node scripts/mowj-studio-controls-acceptance.mjs || failed=1
           BROWSER=chromium node scripts/mowj-audio-input-lab-check.mjs || failed=1
           BROWSER=webkit node scripts/mowj-audio-input-lab-check.mjs || failed=1
-          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          # Use the same qualified, pinned Chromium revision as the gesture
+          # suites. The host-installed Chrome version is not reproducible.
+          export SY1_CHROME_BIN="$(node -e 'process.stdout.write(require(process.env.PW_ROOT).chromium.executablePath())')"
+          test -x "$SY1_CHROME_BIN"
+          "$SY1_CHROME_BIN" --version
           for check in mowj-shared-transport-check mowj-drum-record-check mowj-focus-continuity-check mowj-arp-record-check mowj-edit-gestures-check mowj-responsive-play-check; do
             node "scripts/$check.mjs" || failed=1
           done
