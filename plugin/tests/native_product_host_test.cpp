@@ -11,6 +11,8 @@
 #include <thread>
 #include <atomic>
 #include <vector>
+#include <cmath>
+#include <cstdint>
 
 namespace {
 using namespace Steinberg;
