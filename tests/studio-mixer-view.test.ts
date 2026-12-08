@@ -147,11 +147,14 @@ describe("mixer view contract", () => {
   });
 
   test("reports mute/solo/arm state through aria-pressed", () => {
-    expect((html.match(/aria-pressed="true"/g) || []).length).toBe(2);
+    // Track 1 is armed; track 2 is both muted and soloed.
+    expect((html.match(/aria-pressed="true"/g) || []).length).toBe(3);
     expect(html).toContain('data-st-action="toggle-mute" data-track-id="track-2" aria-pressed="true"');
     expect(html).toContain('data-st-action="toggle-solo" data-track-id="track-2" aria-pressed="true"');
     expect(html).toContain('data-st-action="toggle-arm" data-track-id="track-1" aria-pressed="true"');
     expect(html).toContain('data-st-action="toggle-arm" data-track-id="track-2" aria-pressed="false"');
+    expect(html).toContain('data-st-action="toggle-mute" data-track-id="track-1" aria-pressed="false"');
+    expect(html).toContain('data-st-action="toggle-solo" data-track-id="track-1" aria-pressed="false"');
   });
 
   test("fader and dB readout follow the existing gain law", () => {
