@@ -1,0 +1,66 @@
+import {describe,expect,test} from "bun:test";
+import {createStudioEngine} from "../src/studio/studio-engine";
+import {validateStudioProject,parseStudioProjectJson,serializeStudioProject} from "../src/studio/project-io";
+import {validateProjectAutomation} from "../src/studio/automation-project";
+
+function fails(fn:()=>unknown):boolean {try{fn();return false;}catch{return true;}}
+function fixture() {
+  const engine=createStudioEngine({isolatedTempo:true,clockNow:()=>0});
+  const project=engine.exportProject(), id=project.tracks[0].id;
+  const automation={ [id]: { volume:[{tick:120,value:.25,curve:"linear" as const},{tick:1920,value:.8,curve:"stepped" as const}] } };
+  return {engine,project,id,automation};
+}
+describe("automation project persistence boundary",()=>{
+  test("legacy projects retain v1; v2 lanes round-trip exactly",()=>{
+    const {engine,project,automation}=fixture();
+    expect(validateStudioProject(project).ok).toBe(true);
+    expect(project.version).toBe(1);
+    const result=parseStudioProjectJson(serializeStudioProject({...project,version:2,automation}));
+    expect(result.ok).toBe(true);
+    if(result.ok){expect(result.project.automation).toEqual(automation);expect(result.project.version).toBe(2);}
+    engine.dispose();
+  });
+  test("rejects unknown tracks, duplicate ticks, out-of-range values and silent version downgrade",()=>{
+    const {engine,project,id,automation}=fixture();
+    expect(validateStudioProject({...project,automation}).ok).toBe(false);
+    expect(validateStudioProject({...project,version:2}).ok).toBe(false);
+    for(const bad of [
+      {missing:automation[id]},
+      {[id]:{volume:[{tick:0,value:2,curve:"linear"}]}},
+      {[id]:{volume:[{tick:0,value:.2,curve:"linear"},{tick:0,value:.3,curve:"linear"}]}},
+      {[id]:{pan:[{tick:1e9,value:.2,curve:"linear"}]}},
+      {[id]:{unrecognized:automation[id].volume}},
+      {[id]:{volume:[]}}
+    ])expect(validateStudioProject({...project,version:2,automation:bad}).ok).toBe(false);
+    engine.dispose();
+  });
+  test("validated snapshots are immutable and independent from caller data",()=>{
+    const {engine,project,id,automation}=fixture();
+    const snapshot=validateProjectAutomation(automation,project.tracks,project.bars*1920);
+    automation[id].volume[0].value=.9;
+    expect(snapshot[id].volume[0].value).toBe(.25);
+    expect(Object.isFrozen(snapshot[id].volume[0])).toBe(true);
+    expect(Object.isFrozen(snapshot[id].volume)).toBe(true);
+    engine.dispose();
+  });
+  test("generation checks, duplicate, project replacement and malformed import preserve data",async()=>{
+    const {engine,project,id,automation}=fixture();
+    const generation=engine.projectSession.getGeneration();
+    engine.replaceProjectAutomation(automation,generation);
+    expect(engine.exportProject().automation).toEqual(automation);
+    const copy=engine.duplicateCurrentProject("Automation copy");
+    expect(copy.id===project.id).toBe(false);
+    expect(copy.automation).toEqual(automation);
+    expect(fails(()=>engine.replaceProjectAutomation({},generation))).toBe(true);
+    let rejected=false;try{await engine.loadProject({...copy,automation:{bad:automation[id]}});}catch{rejected=true;}
+    expect(rejected).toBe(true);
+    expect(engine.exportProject().automation).toEqual(automation);
+    let blocked=false;try{await engine.play();}catch{blocked=true;}
+    expect(blocked).toBe(true);
+    await engine.createNewProject();
+    expect(engine.exportProject().automation).toBeUndefined();
+    await engine.loadProject(copy);
+    expect(engine.exportProject().automation).toEqual(automation);
+    engine.dispose();
+  });
+});

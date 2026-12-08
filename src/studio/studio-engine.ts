@@ -1,4 +1,6 @@
 import { ProjectSession } from "./project-session";
+import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
+import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
 import { STUDIO_MACRO_KEYS, studioMacroSupported } from "./studio-macro-keys";
@@ -214,6 +216,16 @@ export class SY1StudioEngine {
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private projectMutation=false;
   readonly projectSession = new ProjectSession();
+  private projectAutomation: ProjectAutomation | undefined;
+  /** Stopped-only, generation-checked transaction. Renderer activation is a separate gate. */
+  replaceProjectAutomation(raw: unknown, generation: number): void {
+    if(generation!==this.projectSession.getGeneration() || this.projectMutation ||
+       this.playing || this.recording || this.preparingRecord || this.finalizingRecord ||
+       this.sharedPreparing || this.sharedStopping) throw Error("Automation edit superseded or transport active.");
+    const checked=validateProjectAutomation(raw,this.tracks,this.getTotalTicks());
+    this.projectAutomation=hasProjectAutomation(checked)?checked:undefined;
+    this.notify();
+  }
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
   private openingNeedsGesture=false;
   getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
@@ -1315,6 +1327,7 @@ export class SY1StudioEngine {
     this.fallbackFiniteScores();
     const next = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(Number(bars) || 8)));
     if (next === this.bars) return;
+    if(this.projectAutomation)validateProjectAutomation(this.projectAutomation,this.tracks,next*STUDIO_TICKS_PER_BAR);
     const prevLoopWasFull = this.loopStartBar === 1 && this.loopEndBar === this.bars;
     this.bars = next;
     if (prevLoopWasFull || this.loopEndBar > next) {
@@ -1516,6 +1529,7 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
+    requireAutomationRenderer(this.projectAutomation);
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if (this.sharedTransportActive()) {
       if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
@@ -1590,6 +1604,7 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
+    requireAutomationRenderer(this.projectAutomation);
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
@@ -2868,7 +2883,8 @@ export class SY1StudioEngine {
   exportProject(): StudioProjectData {
     return {
       format: STUDIO_PROJECT_FORMAT,
-      version: STUDIO_PROJECT_VERSION,
+      version: this.projectAutomation ? STUDIO_AUTOMATION_PROJECT_VERSION : STUDIO_PROJECT_VERSION,
+      ...(this.projectAutomation ? {automation:structuredClone(this.projectAutomation)} : {}),
       id: this.projectId,
       name: this.projectName,
       savedAt: Date.now(),
@@ -2911,6 +2927,7 @@ export class SY1StudioEngine {
    * The current native endpoint consumes host PPQ, not the Studio loop clock.
    */
   exportNativePlayback() {
+    requireAutomationRenderer(this.projectAutomation);
     const project = this.exportProject();
     return preparedPlayback(project, data => {
       const track = this.getTrack(data.id);
@@ -3033,6 +3050,7 @@ export class SY1StudioEngine {
     this.projectSession.invalidate();
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(opts.name ?? "Untitled Project");
+    this.projectAutomation=undefined;
     this.applyMasterTrim(import.meta.env?.MODE==="candidate" ? -6 : 0);
     const nextBpm = Math.max(40, Math.min(240, Math.round(opts.bpm ?? 110)));
     const nextBars = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(opts.bars ?? 8)));
@@ -3142,6 +3160,7 @@ export class SY1StudioEngine {
 
     this.projectId = proj.id;
     this.projectName = proj.name;
+    this.projectAutomation=proj.automation;
     this.applyMasterTrim(normalizeMasterTrimDb(proj.masterTrimDb));
     this.bars = proj.bars;
     this.loopEnabled = proj.loopEnabled;
@@ -3382,6 +3401,7 @@ export class SY1StudioEngine {
    * isolated SY-1 AudioWorklet tracks and identical FX + StudioMasterBus.
    */
   async bounceSharedArrangementWav() {
+    requireAutomationRenderer(this.projectAutomation);
     const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;
     const rate=getAudioCtxIfAny()?.sampleRate??48000;
@@ -3396,6 +3416,7 @@ export class SY1StudioEngine {
     bars?: number;
     tailSec?: number;
   } = {}): Promise<StudioTake> {
+    requireAutomationRenderer(this.projectAutomation);
     if(this.nativeSession)throw Error("Native WAV bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));
@@ -3435,6 +3456,7 @@ export class SY1StudioEngine {
     includeMuted?: boolean;
     onProgress?: (done: number, total: number, trackName: string) => void;
   } = {}): Promise<StudioStemTake[]> {
+    requireAutomationRenderer(this.projectAutomation);
     if(this.nativeSession)throw Error("Native stem bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
     const renderBars = Math.max(1, Math.min(STUDIO_MAX_BARS, Math.round(options.bars ?? this.bars)));

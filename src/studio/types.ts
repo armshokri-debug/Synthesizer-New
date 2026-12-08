@@ -1,4 +1,5 @@
 import type { MidiRegion } from "./midi-regions";
+import type { ProjectAutomation } from "./automation-project";
 
 /**
  * SY-1 Studio — Core Domain Types & Constants
@@ -80,6 +81,7 @@ export interface StudioTrackSnapshot {
 
 export const STUDIO_PROJECT_FORMAT = "sy1-studio-project" as const;
 export const STUDIO_PROJECT_VERSION = 1 as const;
+export const STUDIO_AUTOMATION_PROJECT_VERSION = 2 as const;
 export const STUDIO_PROJECT_EXTENSION = ".sy1studio";
 
 export interface StudioTake {
@@ -130,7 +132,8 @@ export function normalizeMasterTrimDb(value:unknown):number {
 export interface StudioProjectData {
   masterTrimDb?: number;
   format: typeof STUDIO_PROJECT_FORMAT;
-  version: typeof STUDIO_PROJECT_VERSION;
+  version: typeof STUDIO_PROJECT_VERSION | typeof STUDIO_AUTOMATION_PROJECT_VERSION;
+  automation?: ProjectAutomation;
   id: string;
   name: string;
   savedAt: number;
