@@ -380,7 +380,7 @@ void drumOutput() {
 
 
 
-juce::var nativeAutomationProject(bool enabled) {
+juce::var nativeAutomationProject(bool enabled,bool panOnly=false) {
   auto project=juce::JSON::parse(R"({"format":"sy1-native-studio-playback","version":1,"masterTrimDb":0,"focusedTrackIndex":0,"tracks":[]})");
   auto patch=juce::JSON::parse(R"({"machine":"sy1","preset":"","patch":{},"macros":[]})");
   juce::Array<juce::var> tuning;for(int i=0;i<128;++i)tuning.add(0);
@@ -395,7 +395,8 @@ juce::var nativeAutomationProject(bool enabled) {
   juce::Array<juce::var> editTracks;editTracks.add(editTrack);
   doc.getDynamicObject()->setProperty("tracks",editTracks);
   if(enabled) {
-    auto lanes=juce::JSON::parse(R"({"volume":[{"tick":0,"value":0.2,"curve":"linear"},{"tick":48,"value":0.8,"curve":"stepped"},{"tick":96,"value":0.5,"curve":"stepped"}],"pan":[{"tick":0,"value":0,"curve":"stepped"}]})");
+    auto lanes=juce::JSON::parse(R"({"volume":[{"tick":0,"value":0.2,"curve":"linear"},{"tick":48,"value":0.8,"curve":"stepped"},{"tick":96,"value":0.5,"curve":"stepped"}],"pan":[{"tick":0,"value":-0.25,"curve":"linear"},{"tick":96,"value":0.25,"curve":"stepped"}]})");
+    if(panOnly)lanes.getDynamicObject()->removeProperty("volume");
     renderTrack.getDynamicObject()->setProperty("automation",lanes.clone());
     auto map=juce::var(new juce::DynamicObject());
     map.getDynamicObject()->setProperty("automation-track",lanes.clone());
@@ -409,7 +410,7 @@ juce::var nativeAutomationProject(bool enabled) {
 }
 
 void nativeStudioAutomationBridge() {
-  auto automated=nativeAutomationProject(true),baseline=nativeAutomationProject(false);
+  auto automated=nativeAutomationProject(true),baseline=nativeAutomationProject(false),panReference=nativeAutomationProject(true,true);
   assert(sy1::product::validStudioEditableProject(automated));
   assert(sy1::product::validStudioEditableProject(baseline));
   auto session=automated.clone();
@@ -468,7 +469,7 @@ void nativeStudioAutomationBridge() {
   assert(!sy1::product::validStudioEditableProject(wrongVersion));
 
   for(double rate:{44100.,48000.})for(int block:{32,64,128,256,257}) {
-    auto reference=sy1::product::prepareStudioPlayback(rate,baseline);
+    auto reference=sy1::product::prepareStudioPlayback(rate,panReference);
     auto candidate=sy1::product::prepareStudioPlayback(rate,automated);
     assert(reference&&candidate&&reference->trackCount()==1&&candidate->trackCount()==1);
     const int frames=8192;
@@ -507,14 +508,14 @@ void nativeStudioAutomationOffline() {
     assert(bytes.getSize()>=size_t(44+frames*6));
     const auto* data=static_cast<const uint8_t*>(bytes.getData());
     double sum=0;
-    for(int i=0;i<frames;++i){
-      const size_t at=size_t(44)+size_t(i)*6;
+    for(int i=0;i<frames;++i)for(int channel=0;channel<2;++channel){
+      const size_t at=size_t(44)+size_t(i)*6+size_t(channel)*3;
       const uint32_t raw=uint32_t(data[at])|(uint32_t(data[at+1])<<8)|(uint32_t(data[at+2])<<16);
       const int32_t sample=(raw&0x800000u)?int32_t(raw|0xff000000u):int32_t(raw);
       const double value=double(sample)/8388608.;
       sum+=value*value;
     }
-    return std::sqrt(sum/double(frames));
+    return std::sqrt(sum/double(frames*2));
   };
   const auto baselineJson=juce::JSON::toString(baseline,true);
   const auto automatedJson=juce::JSON::toString(automated,true);
@@ -545,7 +546,7 @@ void nativeStudioAutomationOffline() {
   std::puts("PASS: native offline 24-bit mix and stem exports both apply V2 volume automation");
 }
 void nativeStudioAutomationHost() {
-  auto baseline=nativeAutomationProject(false),automated=nativeAutomationProject(true);
+  auto automated=nativeAutomationProject(true),baseline=nativeAutomationProject(true,true);
   SY1Processor reference,candidate;
   reference.prepareToPlay(48000,64);candidate.prepareToPlay(48000,64);
   reference.post("nativeStudioPlayback",juce::JSON::toString(baseline,true).toStdString());
