@@ -86,7 +86,13 @@ export function createNativeStudioSession(engine:SY1StudioEngine, control:Return
     frame(raw:unknown){if(previewId!==null||!open||!raw||typeof raw!=='object')return;const f=raw as {beat?:number;playing?:boolean;preview?:boolean;countInBeat?:number};if(f.preview===true||typeof f.beat!=='number'||!Number.isFinite(f.beat)||typeof f.playing!=='boolean')return;
       // Only the native audio callback reports actual transport position.
       if(!control.isLocalPrepared()){beat=f.beat;playing=false;engine.acceptNativeTransport(beat*STUDIO_PPQ,false,control.isCapturing());changed();return;}
-      beat=f.beat;playing=f.playing;suppress=true;try{engine.acceptNativeTransport(beat*STUDIO_PPQ,playing,control.isCapturing(),f.countInBeat??0);}finally{suppress=false;}
+      beat=f.beat;playing=f.playing;
+      const wasRecording=engine.isRecording();
+      suppress=true;try{engine.acceptNativeTransport(beat*STUDIO_PPQ,playing,control.isCapturing(),f.countInBeat??0);}finally{suppress=false;}
+      // The stop receipt commits the JS-side Touch/Latch lanes while the
+      // transport callback is suppressed; publish the new native graph once
+      // after that authoritative transition, never on every audio frame.
+      if(wasRecording&&!engine.isRecording())changed();
     },
     adoptRecordedGraph(){
       const state=keys();
