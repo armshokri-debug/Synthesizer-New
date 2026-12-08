@@ -146,7 +146,8 @@ export function evaluateLane(
 
 /** Value of a lane at a position inside a looped span (tick is caller-wrapped). */
 export function wrapLoopTick(tick: number, loopStart: number, loopEnd: number): number {
-  if (!(loopEnd > loopStart) || !Number.isFinite(tick)) return Math.max(loopStart, tick || 0);
+  if (!Number.isFinite(tick)) return 0;
+  if (!Number.isFinite(loopStart) || !Number.isFinite(loopEnd) || !(loopEnd > loopStart)) return tick;
   const span = loopEnd - loopStart;
   if (tick < loopStart) return loopStart;
   const wrapped = loopStart + ((tick - loopStart) % span);
@@ -155,8 +156,9 @@ export function wrapLoopTick(tick: number, loopStart: number, loopEnd: number): 
 
 /** Deterministic snapped tick used by editing and recording. */
 export function snapAutoTick(tick: number, grid: number): number {
-  if (!(grid > 0)) return Math.round(tick);
-  return Math.round(tick / grid) * grid;
+  if (!Number.isFinite(tick)) return 0;
+  const snapped = Number.isFinite(grid) && grid > 0 ? Math.round(tick / grid) * grid : Math.round(tick);
+  return snapped === 0 ? 0 : snapped;
 }
 
 export function autoSnapGridBar(): number {

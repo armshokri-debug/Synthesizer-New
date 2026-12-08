@@ -62,7 +62,7 @@ export function laneCurvePath(spec: AutoLaneSpec): string {
   const last = spec.points[spec.points.length - 1];
   if (last.tick < spec.totalTicks) {
     const lastTop = pointPercent(spec, last).top;
-    path.push(`L 1000 ${lastTop.toFixed(2)}`);
+    path.push(`L 1000.00 ${lastTop.toFixed(2)}`);
   }
   return path.join(" ");
 }

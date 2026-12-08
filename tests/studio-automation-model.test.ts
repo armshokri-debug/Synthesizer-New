@@ -30,13 +30,16 @@ describe("automation model — evaluation", () => {
     expect(evaluateLane(points, volume, 0).value).toBe(0.2);
     expect(evaluateLane(points, volume, 480).value).toBeCloseTo(0.5, 10);
     expect(evaluateLane(points, volume, 960).value).toBe(0.8);
-    expect(evaluateLane(points, volume, 1200).value).toBeCloseTo(0.65, 10);
+    // 0.8 -> 0.5 across [960, 1920]: at 1200 the ramp is 240/960 through.
+    expect(evaluateLane(points, volume, 1200).value).toBeCloseTo(0.725, 10);
+    // One tick before the stepped boundary: 0.8 - 0.3 * (959/960).
+    expect(evaluateLane(points, volume, 1919).value).toBeCloseTo(0.5003125, 9);
   });
 
   test("stepped points hold their value until the next point", () => {
-    expect(evaluateLane(points, volume, 1919).value).toBeCloseTo(0.5003, 3);
     expect(evaluateLane(points, volume, 1920).value).toBe(0.5);
     expect(evaluateLane(points, volume, 2400).value).toBe(0.5);
+    expect(evaluateLane(points, volume, 2879).value).toBe(0.5);
     expect(evaluateLane(points, volume, 2880).value).toBe(1);
   });
 
