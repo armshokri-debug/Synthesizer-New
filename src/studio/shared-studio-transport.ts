@@ -267,7 +267,7 @@ export class SharedStudioTransport {
   private projectKey(project: PlaybackProject): string {
     return JSON.stringify([project.editableProject.id, project.editableProject.bpm, project.editableProject.bars,
       project.focusedTrackIndex,
-      project.tracks.map(({ trackId, nativePatch, midiChannel, events }) => [trackId, nativePatch, midiChannel, events]),
+      project.tracks.map(({ trackId, nativePatch, midiChannel, events, automation }) => [trackId, nativePatch, midiChannel, events, automation]),
       project.editableProject.tracks.map(track => [track.armed, track.freezeMode])]);
   }
 
@@ -288,6 +288,9 @@ export class SharedStudioTransport {
     let count = 0;
     for (const [index, track] of project.tracks.entries()) {
       const previous = current.tracks[index];
+      // Automation lanes are immutable in a prepared graph; a score edit
+      // must never acknowledge a graph with stale automation.
+      if(JSON.stringify(track.automation)!==JSON.stringify(previous.automation))return false;
       const live = graph.liveIndices.get(track.trackId);
       const { patch, preset, ...configuration } = track.nativePatch;
       const { patch: oldPatch, preset: oldPreset, ...oldConfiguration } = previous.nativePatch;

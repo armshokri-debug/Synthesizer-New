@@ -3707,7 +3707,10 @@ export class SY1StudioEngine {
    * isolated SY-1 AudioWorklet tracks and identical FX + StudioMasterBus.
    */
   async bounceSharedArrangementWav() {
-    requireAutomationRenderer(this.projectAutomation);
+    // The candidate is built with a fresh, matching automation ABI. Older
+    // checked-in binaries remain gated until the release qualification.
+    if(import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION!=="1")requireAutomationRenderer(this.projectAutomation);
+    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
     const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;
     const rate=getAudioCtxIfAny()?.sampleRate??48000;

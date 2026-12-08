@@ -5,7 +5,9 @@ import {FREEZE_PAGE_FRAMES,FREEZE_BANK_SLOTS} from './studio-freeze-plan.mjs';
 import {buildStudioTables,createStudioWasm} from './studio-wasm.mjs';
 function renderTrack(module, rate, bpm, frames, track, consume, tables) {
   if(!Number.isInteger(frames)||frames<1||!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||frames>Math.floor(2049*60*rate/bpm)||track?.frozen)throw Error('Invalid freeze request');
-  const source={...track,volume:1,pan:0,mute:false,solo:false,midiChannel:0};
+  // Freeze remains pre-fader. Automation is applied exactly once by the mix graph.
+  const {automation:ignoredAutomation,...preFader}=track;
+  const source={...preFader,volume:1,pan:0,mute:false,solo:false,midiChannel:0};
   const engine=createStudioWasm(module,rate,{format:'sy1-native-studio-playback',version:1,tracks:[source],focusedTrackIndex:0,masterTrimDb:0},undefined,tables);
   try {
     const capacity=Math.min(FREEZE_PAGE_FRAMES,frames);
@@ -37,6 +39,10 @@ function qualifyLiveTracks(module,rate,project,minimum,tables,mark){
     mark?.('probeGraphReady:'+count);
     try {
       function window(){
+        // Exercise the automation mixer on the active sample clock during
+        // qualification, rather than timing only the stopped graph.
+        if(project.tracks.slice(0,count).some(track=>track.automation)&&!engine.transport(0,120,true))
+          throw Error('Studio automation capacity clock failed');
         const start=performance.now();
         for(let i=0;i<blocks;i++){
           if(i===0||i===blocks/2){

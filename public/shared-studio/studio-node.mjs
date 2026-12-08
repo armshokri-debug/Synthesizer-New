@@ -350,7 +350,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
             const minimum=Math.max(1,plan.requiredLive);
             const key=JSON.stringify([rate,bpm,minimum,sharedPreparation,
               globalThis.crossOriginIsolated===true,tracks.map(t=>[
-                t.trackId,t.nativePatch,t.midiChannel,byId.get(t.trackId).events
+                t.trackId,t.nativePatch,t.midiChannel,byId.get(t.trackId).events,t.automation
               ])]);
             probe={project:{format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0},rate,minimum};
             const prior=[localQualification,cache?.qualification].find(record=>valid(record,key));
