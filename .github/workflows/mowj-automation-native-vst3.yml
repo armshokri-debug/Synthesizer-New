@@ -19,7 +19,6 @@ jobs:
     timeout-minutes: 55
     env:
       SY1_ARCH: ${{ matrix.arch }}
-      SY1_BUILD_DIR: ${{ runner.temp }}/SY1-Product-Validation-${{ matrix.arch }}
       SY1_REQUIRE_STEINBERG: '1'
       SY1_MACOS_PRODUCT: '1'
     steps:
@@ -51,12 +50,12 @@ jobs:
             echo "SY1_VST3_VALIDATOR=$validator"
             echo "SY1_TYPESCRIPT_PATH=$GITHUB_WORKSPACE/node_modules/typescript/lib/typescript.js"
             echo "SY1_REUSE_NODE_MODULES_FROM=$GITHUB_WORKSPACE"
-            echo "SY1_BUILD_DIR=$SY1_BUILD_DIR"
+            echo "SY1_BUILD_DIR=$RUNNER_TEMP/SY1-Product-Validation-$SY1_ARCH"
           } >> "$GITHUB_ENV"
       - name: Build and validate native Studio automation in production-identity VST3
         run: bash plugin/build-golden-candidate-macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: SY1-Native-Automation-VST3-${{ matrix.arch }}
-          path: ${{ runner.temp }}/SY1-Product-Validation-${{ matrix.arch }}/SY-1-Product-Validation-${{ matrix.arch }}.zip
+          path: ${{ env.SY1_BUILD_DIR }}/SY-1-Product-Validation-${{ matrix.arch }}.zip
           if-no-files-found: error
