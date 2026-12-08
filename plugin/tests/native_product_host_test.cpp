@@ -489,8 +489,23 @@ void nativeStudioAutomationBridge() {
       assert(std::abs(autoR[size_t(i)]-baseR[size_t(i)]*gain)<2e-5);
     }
     assert(audible);
+    auto staticGraph=sy1::product::prepareStudioPlayback(rate,baseline);
+    auto panGraph=sy1::product::prepareStudioPlayback(rate,panReference);
+    assert(staticGraph&&panGraph);
+    std::vector<float> staticL(frames),staticR(frames),panL(frames),panR(frames);
+    for(int start=0;start<frames;start+=256) {
+      const int n=std::min(256,frames-start);
+      const double beat=double(start)*120/(rate*60);
+      staticGraph->render(staticL.data()+start,staticR.data()+start,n,beat,120,true);
+      panGraph->render(panL.data()+start,panR.data()+start,n,beat,120,true);
+    }
+    double panDifference=0;
+    for(int i=0;i<frames;++i)
+      panDifference+=std::abs(panL[size_t(i)]-staticL[size_t(i)])+
+                     std::abs(panR[size_t(i)]-staticR[size_t(i)]);
+    assert(panDifference>1e-3);
   }
-  std::puts("PASS: V2 editable automation state, strict lane validation, session/mixer preservation, native VST3 bridge PCM at 44.1/48 kHz and five block sizes");
+  std::puts("PASS: V2 editable automation state, strict lane validation, session/mixer preservation, sample-aligned native volume/pan PCM at 44.1/48 kHz and five block sizes");
 }
 
 
