@@ -365,6 +365,12 @@ class SY1Recorder extends AudioWorkletProcessor {
     this.on = true; this.n = 0; this.first = true;
     this.nextFrame = null; this.chunkFrame = 0; this.stopFrame = null;
     this.pooled = options?.processorOptions?.pooled === true;
+    // External devices can change render timing while their graph is opening.
+    // Establish a continuous input clock BEFORE declaring the take started.
+    this.external = options?.processorOptions?.external === true;
+    this.warmFrames = 0;
+    this.warmNext = null;
+    this.warmGaps = 0;
     this.pool = this.pooled ? Array.from({length: 8}, () => [new Float32Array(8192), new Float32Array(8192)]) : [];
     this.l = new Float32Array(8192); this.r = new Float32Array(8192);
     this.port.onmessage = (e) => {
@@ -408,6 +414,22 @@ class SY1Recorder extends AudioWorkletProcessor {
     const L = inp && inp[0], R = inp && (inp[1] || inp[0]);
     const len = outputs?.[0]?.[0]?.length ?? L?.length ?? 128;
     const frame = typeof currentFrame === "number" ? currentFrame : Math.round(currentTime * sampleRate);
+    if (this.external && this.first) {
+      if (!L || !R || L.length !== len || R.length !== len || !len) {
+        this.warmFrames = 0; this.warmNext = null; return true;
+      }
+      if (this.warmNext !== null && frame !== this.warmNext) {
+        this.warmFrames = 0; this.warmGaps++;
+      }
+      this.warmNext = frame + len;
+      // 4096 contiguous input frames, not a wall-clock timeout or padded PCM.
+      if (this.warmFrames < 4096) { this.warmFrames += len; return true; }
+    }
+    if (this.external && (!L || !R || !len)) {
+      this.flush(true); this.on = false;
+      this.port.postMessage({error:"External WAV input disappeared",expectedFrame:this.nextFrame,actualFrame:frame,quantum:len});
+      return false;
+    }
     if (this.nextFrame !== null && frame !== this.nextFrame) {
       this.flush(true); this.on = false;
       this.port.postMessage({error:"Live WAV capture frame discontinuity; recording stopped safely",expectedFrame:this.nextFrame,actualFrame:frame,quantum:len});
@@ -421,7 +443,7 @@ class SY1Recorder extends AudioWorkletProcessor {
     const captureLen = this.stopFrame === null ? len : Math.max(0, Math.min(len, this.stopFrame - frame));
     const reachedStop = this.stopFrame !== null && frame + captureLen >= this.stopFrame;
     this.nextFrame = frame + captureLen;
-    if (this.first) { this.first = false; this.port.postMessage({ start: currentTime, frame }); }
+    if (this.first) { this.first = false; this.port.postMessage({ start: currentTime, frame, warmGaps:this.warmGaps }); }
     for (let i = 0; i < captureLen; i++) {
       if (!this.n) this.chunkFrame = frame + i;
       this.l[this.n] = L ? L[i] : 0; this.r[this.n] = R ? R[i] : 0; this.n++;

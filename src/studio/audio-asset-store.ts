@@ -93,7 +93,12 @@ export function createAudioAssetStore(factory: IDBFactory = indexedDB, dbName = 
     async list(projectId: string): Promise<AudioAsset[]> {
       const records = await read<StoredAudioAsset[]>(store => store.index("project").getAll(IDBKeyRange.only(projectId)));
       if (records.length > AUDIO_PROJECT_MAX_TAKES) throw Error("Damaged audio vault");
-      return records.sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).map(unpack);
+      const assets: AudioAsset[] = [];
+      for (const record of records.sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))) {
+        const asset = unpack(record);
+        assets.push({ ...asset, peaks: await inspectAudioTake(asset) });
+      }
+      return assets;
     },
     async get(projectId: string, id: string): Promise<AudioAsset | undefined> {
       const record = await read<StoredAudioAsset | undefined>(store => store.get([projectId, id]));

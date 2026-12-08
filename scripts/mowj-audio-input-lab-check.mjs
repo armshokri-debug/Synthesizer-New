@@ -25,10 +25,12 @@ try {
  });
  await page.goto('http://127.0.0.1:4178/audio-input-lab.html');
  await page.locator('#record').click();
- await page.locator('#status').filter({hasText:'Recording input'}).waitFor({timeout:15000});
+ await page.waitForFunction(()=>/Recording input|Recording stopped/.test(document.querySelector('#status').textContent),{},{timeout:15000});
+ assert.match(await page.locator('#status').textContent(),/Recording input/);
  await page.waitForTimeout(650);
  await page.locator('#stop').click();
- await page.locator('article[data-saved="true"]').waitFor({timeout:15000});
+ await page.waitForFunction(()=>document.querySelector('article[data-saved="true"]')||/Recording stopped|Save failed/.test(document.querySelector('#status').textContent),{},{timeout:15000});
+ assert.equal(await page.locator('article[data-saved="true"]').count(),1,await page.locator('#status').textContent());
  const id=await page.locator('article').getAttribute('data-asset');
  assert.ok(id);
  // Verify non-silent captured PCM, rather than only a successful empty container.

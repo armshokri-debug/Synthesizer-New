@@ -69,3 +69,34 @@ for (const pooled of [false, true]) {
     expect(messages.at(-1).done).toBe(true);
   });
 }
+
+test("external capture warms its input clock before declaring a take, then rejects every gap", () => {
+  const messages: any[] = [];
+  let Processor: any;
+  const context = {
+    Float32Array, currentFrame: 0, currentTime: 0, sampleRate: 48000,
+    AudioWorkletProcessor: class { port = { postMessage: (data: any) => messages.push(data), onmessage: (_e: any) => {} }; },
+    registerProcessor: (_name: string, ctor: any) => { Processor = ctor; }
+  };
+  runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js", import.meta.url), "utf8"), context);
+  const recorder = new Processor({ processorOptions: { pooled: true, external: true } });
+  const input = [[new Float32Array(128).fill(.25), new Float32Array(128).fill(-.5)]];
+  const out = [[new Float32Array(128)]];
+  const render = (frame: number, inputs = input) => {
+    context.currentFrame=frame; context.currentTime=frame/48000;
+    return recorder.process(inputs,out);
+  };
+  expect(render(0,[[]])).toBe(true);
+  for(let i=0;i<8;i++) expect(render(128+i*128)).toBe(true);
+  expect(messages.length).toBe(0);
+  // A pre-start device clock change resets only the readiness window.
+  for(let i=0;i<32;i++) expect(render(2048+i*128)).toBe(true);
+  expect(messages.length).toBe(0);
+  expect(render(6144)).toBe(true);
+  expect(messages[0].frame).toBe(6144);
+  expect(messages[0].warmGaps).toBe(1);
+  expect(render(6400)).toBe(false);
+  expect(messages.at(-1).expectedFrame).toBe(6272);
+  expect(messages.at(-1).actualFrame).toBe(6400);
+  expect(validateCaptureChunk(messages.find(m=>m.l),6144)?.count).toBe(128);
+});

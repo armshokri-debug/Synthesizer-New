@@ -52,7 +52,7 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
   const node = new AudioWorkletNode(ctx, "sy1-recorder", {
     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
     channelCount: 2, channelCountMode: "explicit", channelInterpretation: "speakers",
-    processorOptions: { pooled: true }
+    processorOptions: { pooled: true, external: true }
   });
   let closed = false, stopping = false, requestedEnd: number | undefined;
   let firstReceipt = -1, finalFrames = 0;
@@ -109,7 +109,7 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
   node.port.onmessage = ({ data }) => {
     if (closed) return;
     try {
-      if (data?.error) throw Error(String(data.error));
+      if (data?.error) throw Error(String(data.error) + (Number.isFinite(data.actualFrame) ? ` (expected=${data.expectedFrame}, actual=${data.actualFrame}, quantum=${data.quantum})` : ""));
       if (data && Number.isFinite(data.start)) {
         capture.begin(data.frame); firstReceipt = data.frame; clearTimeout(timer); resolveReady(handle);
       }
@@ -140,7 +140,7 @@ function connectInputRecorder(ctx: AudioContext, stream: MediaStream, capture: A
     if (signal?.aborted || ctx.state !== "running" || !stream.getAudioTracks().some(t => t.readyState === "live")) {
       fail(Error("Audio input unavailable")); return ready;
     }
-    timer = setTimeout(() => fail(Error("Audio input first frame timed out")), 3000);
+    timer = setTimeout(() => fail(Error("Audio input did not establish a continuous clock")), 5000);
     source.connect(node); node.connect(sink); sink.connect(ctx.destination);
   } catch (error) { fail(error); }
   return ready;
