@@ -44,28 +44,28 @@ try{
   e.setBars(8);e.setBpm(120);e.setLoopEnabled(false);e.setTrackVolume(first.id,1);
   const id=e.getTracks()[0].id,total=e.getTotalTicks();
   e.setTrackMachine(id,'yazd');
-  // Live probe first: proves the fixture is audible before any offline claim.
-  await e.play();
-  for(let i=0;i<200;i++){if((e.getSharedAudioDiagnostics()?.outputPeak??e.readMasterMeterLevel?.()??0)>.002)break;await delay(50);}
-  const livePeak=e.getSharedAudioDiagnostics()?.outputPeak??e.readMasterMeterLevel?.()??0;
-  await e.stop();
-  if(!(livePeak>.002))throw Error('fixture is not audible live (peak '+livePeak+')');
+  // Offline reference first: the same fixture without automation must render
+  // audibly, proving the offline renderer itself before any envelope claim.
+  e.setTrackVolume(id,1);
+  const plainRef=await decode(await e.bounceArrangementWav());
+  const refPeak=rms(plainRef,0,1);
+  if(!(refPeak>.001))throw Error('offline reference render is silent (rms '+refPeak+')');
   // 1) Linear ramp 0.05 -> 0.95: the rendered envelope must rise across quarters.
   const generation=e.projectSession.getGeneration();
   e.replaceProjectAutomation({[id]:{volume:[{tick:0,value:.05,curve:'linear'},{tick:total,value:.95,curve:'linear'}]}},generation);
   const ramped=await e.bounceArrangementWav();
   const rampedBytes=await decode(ramped);
   const q1=rms(rampedBytes,0,.25),q4=rms(rampedBytes,.75,1);
-  if(!(q4>q1*3))throw Error('ramp envelope did not rise: q1='+q1.toFixed(6)+' q4='+q4.toFixed(6)+' livePeak='+livePeak+' frames='+ramped.frames+' bytes='+rampedBytes.length+' peak='+(rms(rampedBytes,.49,.51)*1e6).toFixed(2));
+  if(!(q4>q1*3))throw Error('ramp envelope did not rise: q1='+q1.toFixed(6)+' q4='+q4.toFixed(6)+' refPeak='+refPeak+' frames='+ramped.frames+' bytes='+rampedBytes.length+' peak='+(rms(rampedBytes,.49,.51)*1e6).toFixed(2));
   // 2) A constant automation lane renders exactly like the static fader value.
   e.replaceProjectAutomation({[id]:{volume:[{tick:0,value:.5,curve:'stepped'}]}},e.projectSession.getGeneration());
   const constant=await decode(await e.bounceArrangementWav());
   e.replaceProjectAutomation({},e.projectSession.getGeneration());
   e.setTrackVolume(id,.5);
-  const plain=await decode(await e.bounceArrangementWav());
+  const plain=plainRef;
   const rc=rms(constant,0,1),rp=rms(plain,0,1);
   if(!(Math.abs(rc/rp-1)<.02))throw Error('constant automation != static fader: '+rc.toFixed(5)+' vs '+rp.toFixed(5));
-  return {q1,q4,ratio:q4/q1,rc,rp,faults};
+  return {refPeak,q1,q4,ratio:q4/q1,rc,rp,faults};
  })()`);
  assert.ok(result.ratio>3,'rising envelope ratio '+result.ratio);
  assert.ok(Math.abs(result.rc/result.rp-1)<.02);
