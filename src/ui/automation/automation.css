@@ -108,3 +108,45 @@
 .st-auto-point:active {
   cursor: grabbing;
 }
+
+/* --- Dock integration inside the Studio mixer --- */
+.st-auto-dock {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 4px 2px 2px;
+  scrollbar-width: thin;
+}
+
+.st-auto-dock-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 86px;
+}
+
+.st-auto-dock-title {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--st-ink, #e8e4dc);
+}
+
+.st-auto-dock-hint {
+  font-size: 0.55rem;
+  color: var(--st-ink-dim, #a9adb5);
+  max-width: 86px;
+}
+
+.st-auto-dock .st-auto-lane {
+  flex: 0 0 320px;
+  min-width: 320px;
+}
+
+.st-auto-dock .st-auto-body {
+  height: 72px;
+}

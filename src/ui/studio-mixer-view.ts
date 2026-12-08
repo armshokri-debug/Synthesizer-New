@@ -22,6 +22,7 @@ import { studioEngine } from "../studio/studio-engine";
 import type { SY1TrackEngine } from "../studio/track-engine";
 import { fmtDb, fmtPan } from "./mixer-format";
 import { ensureMixerInteractions } from "./studio-mixer-interactions";
+import { ensureStudioAutomationDock, renderStudioAutomationHtml } from "./automation/studio-automation-dock";
 
 export { fmtDb, fmtPan } from "./mixer-format";
 
@@ -111,6 +112,7 @@ export function renderMixerHtml(
     .join("");
 
   ensureMixerInteractions();
+  ensureStudioAutomationDock();
 
   return `
     <div class="st-mixer" id="st-mixer">
@@ -118,6 +120,7 @@ export function renderMixerHtml(
         <div class="st-mix-rail-chips">${railChips}</div>
       </div>
       <div class="st-mix-channels">${strips}</div>
+      ${renderStudioAutomationHtml(focused.id, trackColor(tracks.findIndex(t => t.id === focused.id)))}
       <div class="st-mix-strip is-master" role="group" aria-label="Master channel strip">
         <div class="st-mix-top">
           <div class="st-mix-idrow">

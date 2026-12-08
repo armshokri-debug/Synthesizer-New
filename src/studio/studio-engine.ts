@@ -1,7 +1,7 @@
 import { ProjectSession } from "./project-session";
 import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
 import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
-import { mixerParamDefs } from "./automation/model";
+import { mixerParamDefs, type AutomationPoint } from "./automation/model";
 import { applyAutomationWindow, cancelAutomationWindow, type AutomationParamLike } from "./automation/param-scheduler";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
@@ -228,6 +228,73 @@ export class SY1StudioEngine {
     this.projectAutomation=hasProjectAutomation(checked)?checked:undefined;
     this.notify();
   }
+
+  getProjectAutomation(): ProjectAutomation | undefined {
+    return this.projectAutomation;
+  }
+
+  /* Generation-safe automation editing: one lane per atomic, undoable edit.
+   * The full persisted map is re-validated on every transaction, nothing is
+   * mutated during playback (the commit refuses while the transport runs),
+   * and history is cleared whenever a project is created, loaded or replaced,
+   * so undo never crosses a project boundary. */
+
+  private automationHistory: { before: ProjectAutomation | undefined; after: ProjectAutomation | undefined; generation: number }[] = [];
+  private automationFuture: { before: ProjectAutomation | undefined; after: ProjectAutomation | undefined; generation: number }[] = [];
+
+  canAutomationUndo(): boolean { return this.automationHistory.length > 0; }
+  canAutomationRedo(): boolean { return this.automationFuture.length > 0; }
+
+  /** Atomically replace one lane; other lanes and other tracks are untouched. */
+  applyAutomationEdit(trackId: string, paramId: string, points: readonly AutomationPoint[], generation: number): void {
+    if (generation !== this.projectSession.getGeneration() || this.projectMutation) {
+      throw Error("Automation edit superseded by a project change.");
+    }
+    const before = this.projectAutomation;
+    const lanes: Record<string, Record<string, AutomationPoint[]>> = {};
+    if (before) {
+      for (const [existingTrack, params] of Object.entries(before)) {
+        const copy: Record<string, AutomationPoint[]> = Object.create(null);
+        for (const [param, lanePoints] of Object.entries(params)) copy[param] = [...lanePoints];
+        lanes[existingTrack] = copy;
+      }
+    }
+    const trackLanes = lanes[trackId] ?? (lanes[trackId] = Object.create(null));
+    trackLanes[paramId] = [...points];
+    // Commit through the validated transaction (also refuses while playing).
+    this.replaceProjectAutomation(lanes, generation);
+    this.automationHistory.push({ before, after: this.projectAutomation, generation });
+    if (this.automationHistory.length > 64) this.automationHistory.shift();
+    this.automationFuture = [];
+  }
+
+  automationUndo(generation: number): void {
+    const entry = this.automationHistory.at(-1);
+    if (!entry) return;
+    if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
+      throw Error("Automation undo superseded by a project change.");
+    }
+    this.replaceProjectAutomation(entry.before ?? {}, generation);
+    this.automationHistory.pop();
+    this.automationFuture.push(entry);
+  }
+
+  automationRedo(generation: number): void {
+    const entry = this.automationFuture.at(-1);
+    if (!entry) return;
+    if (generation !== entry.generation || generation !== this.projectSession.getGeneration()) {
+      throw Error("Automation redo superseded by a project change.");
+    }
+    this.replaceProjectAutomation(entry.after ?? {}, generation);
+    this.automationFuture.pop();
+    this.automationHistory.push(entry);
+  }
+
+  private resetAutomationHistory(): void {
+    this.automationHistory = [];
+    this.automationFuture = [];
+  }
+
   private openingPreparation:"idle"|"preparing"|"prepared"|"retry"="idle";
   private openingNeedsGesture=false;
   getProjectPreparationState():"loading"|"preparing"|"activation"|"prepared"|"retry"|"idle"{
@@ -3108,6 +3175,7 @@ export class SY1StudioEngine {
     this.projectId = nextId;
     this.projectName = sanitizeProjectName(opts.name ?? "Untitled Project");
     this.projectAutomation=undefined;
+    this.resetAutomationHistory();
     this.applyMasterTrim(import.meta.env?.MODE==="candidate" ? -6 : 0);
     const nextBpm = Math.max(40, Math.min(240, Math.round(opts.bpm ?? 110)));
     const nextBars = Math.max(STUDIO_MIN_BARS, Math.min(STUDIO_MAX_BARS, Math.round(opts.bars ?? 8)));
@@ -3218,6 +3286,7 @@ export class SY1StudioEngine {
     this.projectId = proj.id;
     this.projectName = proj.name;
     this.projectAutomation=proj.automation;
+    this.resetAutomationHistory();
     this.applyMasterTrim(normalizeMasterTrimDb(proj.masterTrimDb));
     this.bars = proj.bars;
     this.loopEnabled = proj.loopEnabled;
