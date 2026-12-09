@@ -22,7 +22,7 @@ import { studioEngine } from "../studio/studio-engine";
 import type { SY1TrackEngine } from "../studio/track-engine";
 import { fmtDb, fmtPan } from "./mixer-format";
 import { ensureMixerInteractions } from "./studio-mixer-interactions";
-import { ensureStudioAutomationDock, renderStudioAutomationHtml } from "./automation/studio-automation-dock";
+import { ensureStudioAutomationDock, renderStudioAutomationHtml, renderAutomationModeHtml } from "./automation/studio-automation-dock";
 
 export { fmtDb, fmtPan } from "./mixer-format";
 
@@ -48,6 +48,7 @@ function trackMetaLabel(t: SY1TrackEngine): string {
   return ` · ${count} ${unit}`;
 }
 
+let automationExpanded=false;
 export function renderMixerHtml(
   tracks: readonly SY1TrackEngine[],
   focused: SY1TrackEngine,
@@ -113,14 +114,16 @@ export function renderMixerHtml(
 
   ensureMixerInteractions();
   ensureStudioAutomationDock();
+  installMixerDisclosure();
 
   return `
     <div class="st-mixer" id="st-mixer">
-      <div class="st-mix-rail" aria-label="Track navigator">
-        <div class="st-mix-rail-chips">${railChips}</div>
+      <div class="st-mix-toolbar">
+        <div class="st-mix-rail" aria-label="Track navigator"><div class="st-mix-rail-chips">${railChips}</div></div>
+        ${renderAutomationModeHtml()}
       </div>
+      <div class="st-mix-console">
       <div class="st-mix-channels">${strips}</div>
-      ${renderStudioAutomationHtml(focused.id, trackColor(tracks.findIndex(t => t.id === focused.id)))}
       <div class="st-mix-strip is-master" role="group" aria-label="Master channel strip">
         <div class="st-mix-top">
           <div class="st-mix-idrow">
@@ -141,5 +144,32 @@ export function renderMixerHtml(
         <input type="text" class="st-mix-db" inputmode="decimal" id="st-master-db" data-st-master-db-edit="1" value="${fmtDb(masterVol * masterVol)}" aria-label="Master output gain in decibels" title="Exact master gain in dB — press Enter to apply" />
         <select class="st-select st-mix-ch-sel" id="st-master-trim" aria-label="Master pre-clip trim" title="Master pre-clip trim (dB)">${[...new Set([0,-3,-6,-9,-12,-18,-24,masterTrimDb])].sort((a,b)=>b-a).map(db=>`<option value="${db}"${db===masterTrimDb?" selected":""}>Trim ${db} dB</option>`).join("")}</select>
       </div>
+      </div>
+      <details class="st-mix-auto-details"${automationExpanded?" open":""}>
+        <summary>Track automation · ${escapeHtml(focused.name)}</summary>
+        ${renderStudioAutomationHtml(focused.id,trackColor(tracks.findIndex(t=>t.id===focused.id)))}
+      </details>
     </div>`;
+}
+
+let disclosureInstalled=false;
+function installMixerDisclosure():void{
+  // Keep the pure markup renderer usable under minimal DOM/host adapters.
+  // Register only after the actual document event API is available.
+  if(disclosureInstalled||typeof document==="undefined"||typeof document.addEventListener!=="function")return;
+  disclosureInstalled=true;
+  // Capture the intended state synchronously: Chromium can defer the toggle event
+  // until after a focused-track rerender replaces the details element.
+  document.addEventListener("click",event=>{
+    const target=event.target;
+    if(!(target instanceof Element))return;
+    const summary=target.closest("#st-mixer .st-mix-auto-details > summary");
+    const details=summary?.parentElement;
+    if(details instanceof HTMLDetailsElement)automationExpanded=!details.open;
+  },true);
+  document.addEventListener("toggle",event=>{
+    const target=event.target;
+    if(target instanceof HTMLDetailsElement&&target.isConnected&&target.matches("#st-mixer .st-mix-auto-details"))
+      automationExpanded=target.open;
+  },true);
 }

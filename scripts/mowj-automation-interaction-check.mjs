@@ -19,6 +19,10 @@ try{
   const check=(ok,msg)=>{if(!ok)throw Error(msg+' '+JSON.stringify(faults));};
   await delay(120);
   document.getElementById('st-tab-mixer')?.click();await delay(120);
+  const details=document.querySelector('#st-mixer .st-mix-auto-details');
+  check(!!details&&!details.open,'automation disclosure defaults closed');
+  details.querySelector('summary').click();await delay(80);
+  check(details.open,'automation disclosure opens');
   const dock=document.getElementById('st-auto-dock');
   check(!!dock,'automation dock rendered in the mixer');
   const bodies=[...document.querySelectorAll('#st-auto-dock [data-auto-body]')];

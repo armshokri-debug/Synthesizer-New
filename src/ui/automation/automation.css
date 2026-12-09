@@ -160,3 +160,8 @@
 .st-pr-auto-dock .st-auto-head{display:none;}
 .st-pr-auto-dock .st-auto-body{height:72px;width:100%;border:0;border-radius:0;box-sizing:border-box;background:#101c24;}
 .st-pr-auto-dock .st-auto-body .st-auto-point{z-index:2;}
+
+.st-auto-mode-field{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;font-size:.68rem;color:var(--st-ink-dim,#a9adb5);}
+.st-auto-mode-field select{min-width:70px;min-height:26px;font-size:.72rem;}
+.st-pr-auto-dock .st-auto-dock-head{flex-wrap:wrap;min-height:30px;}
+@media(pointer:coarse){.st-auto-mode-field select{min-height:32px;}}

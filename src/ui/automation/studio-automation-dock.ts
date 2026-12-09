@@ -19,6 +19,12 @@ import { mixerParamDefs, type AutomationParamDef, type AutomationPoint } from ".
 import { escapeHtml } from "../../engine/params";
 
 interface PianoAutomationView {paramId:string;grid:number;width:number}
+export function renderAutomationModeHtml():string{
+  // The non-candidate renderers must not advertise unqualified write modes.
+  if(import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION!=="1"&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE!=="1")return "";
+  const mode=studioEngine.getAutomationRecordMode();
+  return `<label class="st-auto-mode-field" title="Track automation write mode. Touch and Latch write only during Record; Read/Off do not disable existing playback."><span>Auto</span><select class="st-select" data-auto-record-mode="1" aria-label="Automation recording mode">${[["off","Off"],["read","Read"],["touch","Touch"],["latch","Latch"]].map(([id,label])=>`<option value="${id}"${mode===id?" selected":""}>${label}</option>`).join("")}</select></label>`;
+}
 export function renderStudioAutomationHtml(trackId: string, color: string, piano?:PianoAutomationView): string {
   const automation = studioEngine.getProjectAutomation();
   const totalTicks = studioEngine.getTotalTicks();
@@ -42,6 +48,7 @@ export function renderStudioAutomationHtml(trackId: string, color: string, piano
   return `<div class="st-auto-dock${piano?" st-pr-auto-dock":""}" id="${piano?"st-pr-auto-dock":"st-auto-dock"}" data-auto-dock-track="${escapeHtml(trackId)}" data-auto-generation="${generation}" data-auto-grid="${piano?.grid??120}"${piano?` data-auto-param-filter="${escapeHtml(piano.paramId)}" data-auto-width="${piano.width}" style="width:${piano.width}px;--clip-color:${color}"`:""}>
     <div class="st-auto-dock-head">
       <span class="st-auto-dock-title">${piano?"Track automation":"Automation"}</span>
+      ${piano?renderAutomationModeHtml():""}
       <button type="button" class="st-btn st-mini-btn" data-auto-undo="1"${studioEngine.canAutomationUndo() ? "" : " disabled"} aria-label="Undo automation edit" title="Undo automation edit">↶</button>
       <button type="button" class="st-btn st-mini-btn" data-auto-redo="1"${studioEngine.canAutomationRedo() ? "" : " disabled"} aria-label="Redo automation edit" title="Redo automation edit">↷</button>
       <span class="st-auto-dock-hint" title="Tap the lane to add a point · drag points to edit · double-tap a point toggles step/linear · Delete removes it">Tap to add · drag to edit</span>
@@ -56,6 +63,7 @@ export function ensureStudioAutomationDock(): void {
   if (installed || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
   installed = true;
   document.addEventListener("click", onDockClick, true);
+  document.addEventListener("change",onModeChange,true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("pointermove", onPointerMove, true);
   document.addEventListener("pointerup", onPointerUp, true);
@@ -114,6 +122,19 @@ function lanePoints(trackId: string, paramId: string): AutomationPoint[] {
   return points ? points.map(point => ({ ...point })) : [];
 }
 
+function onModeChange(event:Event):void{
+  const target=event.target;
+  if(!(target instanceof HTMLSelectElement)||!target.matches("[data-auto-record-mode]"))return;
+  if(!target.closest("#st-mixer,#st-pr-auto-dock"))return;
+  const value=target.value;
+  if(!["off","read","touch","latch"].includes(value))return;
+  try{
+    if(!studioEngine.isActive()||studioEngine.isProjectMutationPending())throw Error("Wait for the project to finish loading");
+    studioEngine.setAutomationRecordMode(value as ReturnType<typeof studioEngine.getAutomationRecordMode>);
+  }catch(error){reportError(error);}
+  for(const select of document.querySelectorAll<HTMLSelectElement>("[data-auto-record-mode]"))
+    select.value=studioEngine.getAutomationRecordMode();
+}
 function onDockClick(event: MouseEvent): void {
   const target = event.target as HTMLElement;
   const undo = target.closest?.("[data-auto-undo]");
