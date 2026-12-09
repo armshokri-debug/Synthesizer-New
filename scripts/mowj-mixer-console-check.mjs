@@ -33,7 +33,7 @@ try{
    await disclosure.locator('summary').click();await page.waitForFunction(()=>document.querySelector('#st-mixer .st-mix-auto-details')?.open);
    await page.evaluate(()=>SY1_STUDIO.engine.setFocusedTrack('mix-3'));
    await page.waitForFunction(()=>document.querySelector('#st-mixer [data-auto-dock-track]')?.dataset.autoDockTrack==='mix-3');
-   assert.equal(await disclosure.getAttribute('open'),'');
+   assert.equal(await disclosure.evaluate(element=>element.open),true);
    assert.equal(await mode.inputValue(),'latch');
    await mode.selectOption('off');
    assert.equal(await page.evaluate(()=>SY1_STUDIO.engine.getAutomationRecordMode()),'off');
