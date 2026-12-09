@@ -30,7 +30,13 @@ try{
    const release=type=>{const el=fader();check(!!el,'fader remains mounted on release');el.dispatchEvent(new Event(type,{bubbles:true}));};
    const start=async label=>{await e.record({midiOnly:true});await wait(()=>e.getTransportSnapshot().recording&&e.getTransportSnapshot().playing&&!!e.sharedTransport,label+' starts');};
    const stop=async label=>{await e.stop();await wait(()=>!e.getTransportSnapshot().recording&&!e.getTransportSnapshot().playing,label+' stops');};
-   e.setAutomationRecordMode('touch');
+   const selectMode=async mode=>{
+     const select=document.querySelector('#st-mixer [data-auto-record-mode]');
+     check(!!select,'automation recording mode is exposed in the mixer');
+     select.value=mode;select.dispatchEvent(new Event('change',{bubbles:true}));
+     await wait(()=>e.getAutomationRecordMode()===mode,'selected automation mode '+mode);
+   };
+   await selectMode('touch');
    await start('Touch recording');
    move(.4);await delay(160);move(.75);await delay(100);release('pointerup');
    const touchReleaseTick=e.getTransportSnapshot().currentTick;
@@ -40,7 +46,7 @@ try{
    check(touch.length>=2,'Touch records both fader positions '+JSON.stringify(touch));
    check(Math.abs(touch[0].value-.4)<.02&&Math.abs(touch[touch.length-1].value-.75)<.02,'Touch values persist '+JSON.stringify(touch));
    check(touch[touch.length-1].tick<=touchReleaseTick+100,'Touch ends at pointer release '+JSON.stringify({touch,touchReleaseTick}));
-   e.setAutomationRecordMode('latch');
+   await selectMode('latch');
    await start('Latch recording');
    move(.3);await delay(120);release('pointerup');
    const latchReleaseTick=e.getTransportSnapshot().currentTick;
@@ -52,12 +58,16 @@ try{
    check(carried.length>=1&&carried[carried.length-1].tick>latchReleaseTick+100,
      'Latch carries past pointer release '+JSON.stringify({latch,latchReleaseTick,latchStopTick}));
    check(Math.abs(latch[latch.length-1].value-.3)<.02,'Latch keeps release value '+JSON.stringify(latch));
-   e.setAutomationRecordMode('touch');
+   await selectMode('touch');
    await start('pointercancel recording');
    move(.55);await delay(100);release('pointercancel');
    await delay(60);await stop('pointercancel recording');
    const canceled=e.getProjectAutomation()?.[id]?.volume??[];
    check(canceled.some(p=>Math.abs(p.value-.55)<.02),'pointercancel commits the final Touch value');
+   await selectMode('read');
+   await start('Read recording');move(.65);await delay(100);release('pointerup');await stop('Read recording');
+   check(JSON.stringify(e.getProjectAutomation()?.[id]?.volume??[])===JSON.stringify(canceled),'Read must not overwrite lanes');
+   await selectMode('off');
    return {touchPoints:touch.length,touchReleaseTick,latchPoints:latch.length,latchReleaseTick,latchStopTick,
      latchTailPoints:carried.length,pointerCancelPoints:canceled.length,faults};
  };

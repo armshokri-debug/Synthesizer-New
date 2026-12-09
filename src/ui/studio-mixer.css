@@ -203,3 +203,18 @@
 .st-mix-db:focus {
   border-color: var(--st-accent, #ffb347);
 }
+
+/* Console: master is a peer of the scrolling channel bank, not another
+   vertical row. Optional lanes never consume fader space by default. */
+#st-mixer{min-width:0;overflow-y:auto;}
+.st-mix-toolbar{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-width:0;}
+.st-mix-toolbar .st-mix-rail{flex:1 1 auto;min-width:0;}
+.st-mix-console{display:flex;align-items:stretch;gap:8px;flex:1 0 auto;min-width:0;}
+#st-mixer .st-mix-console .st-mix-channels{flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;}
+#st-mixer .st-mix-console>.is-master{flex:0 0 108px;margin:0;box-sizing:border-box;}
+#st-mixer .st-mix-console .st-mix-strip{box-sizing:border-box;min-width:108px;}
+.st-mix-auto-details{flex:0 0 auto;min-width:0;}
+.st-mix-auto-details>summary{cursor:pointer;padding:7px 8px;font-size:.72rem;color:var(--st-ink-dim,#a9adb5);border-top:1px solid var(--st-border,#2a2d33);}
+.st-mix-auto-details[open]>summary{color:var(--st-accent,#ffb347);}
+@media(max-width:600px){.st-mix-toolbar{flex-wrap:wrap;}.st-mix-toolbar .st-mix-rail{flex:1 0 100%;}}
+@media(pointer:coarse){.st-mix-auto-details>summary{min-height:32px;}}
