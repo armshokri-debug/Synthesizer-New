@@ -168,3 +168,37 @@ for(const kind of ["late","repeat","gap"]) {
     expect(messages.at(-1).error).toContain(kind==="late"?"missed scheduled start":"discontinuity");
   });
 }
+
+for(const kind of ["labels","missing","duplicate","nonfinite","marker","missingStereo"]){
+  test("renderer-owned recorder sequence: "+kind,()=>{
+    const messages:any[]=[];let Processor:any;
+    const context={Float32Array,currentFrame:0,currentTime:0,sampleRate:48000,
+      AudioWorkletProcessor:class{port={postMessage:(data:any)=>messages.push(data),onmessage:(_e:any)=>{}};},
+      registerProcessor:(_name:string,ctor:any)=>{Processor=ctor;}};
+    runInNewContext(readFileSync(new URL("../public/sy1-recorder-worklet.js",import.meta.url),"utf8"),context);
+    const rec=new Processor({processorOptions:{pooled:true,scheduled:true,sequence:true}});
+    const render=(ordinal:number,raw:number,corrupt=false)=>{
+      context.currentFrame=raw;context.currentTime=raw/48000;
+      const L=Float32Array.from({length:128},(_,i)=>(ordinal+i)/1024),R=Float32Array.from(L,x=>-x);
+      const lo=new Float32Array(128),hi=new Float32Array(128);
+      for(let i=0;i<128;i++){const n=ordinal+i;lo[i]=(n%65536+1)/65536;hi[i]=(n>=131&&n<339?-1:1)*(Math.floor(n/65536)+1)/65536;}
+      if(corrupt&&kind==="nonfinite")L[15]=NaN;
+      if(corrupt&&kind==="marker")lo[15]=0;
+      return rec.process([corrupt&&kind==="missingStereo"?[L]:[L,R],[lo,hi]],[[new Float32Array(128)]]);
+    };
+    expect(render(0,1000)).toBe(true);
+    expect(render(128,1000)).toBe(true);
+    if(kind==="labels"){
+      expect(render(256,1256)).toBe(false);
+      const chunk=validateCaptureChunk(messages.find(m=>m.l),131)!;
+      expect(chunk.count).toBe(208);
+      expect(chunk.left[0]).toBe(131/1024);
+      expect(chunk.right[207]).toBe(-338/1024);
+      expect(messages.at(-1)).toEqual({done:true,endOrdinal:339,clockGaps:2});
+    }else{
+      expect(render(kind==="missing"?384:kind==="duplicate"?128:256,1128,true)).toBe(false);
+      expect(messages.at(-1).error).toBeTruthy();
+      expect(messages.some(m=>m.done)).toBe(false);
+    }
+  });
+}

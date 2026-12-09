@@ -151,7 +151,7 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   startupMark?.('nodeCreateStart');
   let node;
   try { node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
-    numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    numberOfInputs:0,numberOfOutputs:playbackOptions.sequenceCapture?2:1,outputChannelCount:playbackOptions.sequenceCapture?[2,2]:[2],
     processorOptions:{...playbackOptions,module:shared?.module??module,project:renderProject,
       sharedMemory:shared?.memory,sharedOwner:shared?.owner,
       freezePages:shared?undefined:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}

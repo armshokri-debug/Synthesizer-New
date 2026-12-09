@@ -51,6 +51,24 @@ export class SharedStudioTransport {
   private midiId = 0;
   private readonly receipts = new Map<number, (position: MidiReceipt) => void>();
   readonly output: GainNode;
+  readonly sequenceCapture=import.meta.env.VITE_MOWJ_SEQUENCE_CAPTURE==="1";
+  private sequenceGraph:Graph|null=null;
+  sequenceStartOrdinal:number|null=null;
+  sequenceStopOrdinal:number|null=null;
+  sequenceStartFrame:number|null=null;
+  connectCaptureMarker(node:AudioWorkletNode):()=>void{
+    const graph=this.graph;
+    if(!this.sequenceCapture||!graph||this.disposed||this.retired.size||this.syncing||this.sequenceGraph)
+      throw Error("Wait for the current Studio graph transition before recording.");
+    graph.node.connect(node,1,1);
+    this.sequenceGraph=graph;
+    return ()=>{if(this.sequenceGraph===graph)this.sequenceGraph=null;try{graph.node.disconnect(node,1,1);}catch{}};
+  }
+  async armSequenceCapture(immediate:boolean):Promise<void>{
+    if(!this.sequenceCapture||!this.sequenceGraph||this.sequenceGraph!==this.graph)
+      throw Error("Studio sample sequence unavailable");
+    await this.controlReceipt({type:"sequenceArm",immediate},"sequenceArmed");
+  }
   position: RenderPosition = { beat: 0, frame: 0, cycle: 0, playing: false };
   diagnostics: Diagnostics | null = null;
   startFrame = 0;
@@ -458,6 +476,7 @@ export class SharedStudioTransport {
     const freezeIds = tracks.filter(track => track.freezeMode === "frozen").map(track => track.id);
     const next = await session.prepare(project, command.bpm, frames, { paged: true, liveIds, freezeIds },
       { initialTransport: command, monitor: true, parked, profileStartup: !!mark,
+        sequenceCapture:this.sequenceCapture,
         profileMixer:typeof location!=="undefined"&&new URLSearchParams(location.search).has("mixerProfile") },mark,mark ? (timings: StudioStartupTrace["worker"]) => {
         if(this.startDiagnostics?.trace)this.startDiagnostics.trace.worker=timings;
       } : undefined);
@@ -471,7 +490,7 @@ export class SharedStudioTransport {
       let cutover = 0;
       let drainOutgoing = false;
       if (previous) {
-        if (this.engine.hasSharedLiveNotes(previous.liveIndices) || this.engine.isRecording() ||
+        if (this.sequenceGraph||this.engine.hasSharedLiveNotes(previous.liveIndices) || this.engine.isRecording() ||
             revision !== this.transportRevision || this.controlKey() !== controlKey ||
             (this.running && !this.position.playing)) return false;
         const rate = this.context.sampleRate;
@@ -482,7 +501,7 @@ export class SharedStudioTransport {
         const prepared = await next.preparePosition(resume);
         if (!await this.queueCutover(next, prepared, cutover) || this.disposed || this.isPausing ||
             this.engine.hasSharedLiveNotes(previous.liveIndices) ||
-            this.engine.isRecording() || revision !== this.transportRevision ||
+            this.sequenceGraph || this.engine.isRecording() || revision !== this.transportRevision ||
             this.controlKey() !== controlKey || this.context.currentTime * rate + 512 >= cutover) return false;
         this.previousCommand = resume;
         this.transportKey = controlKey;
@@ -516,6 +535,17 @@ export class SharedStudioTransport {
         } else if (data?.type === "transportApplied" && data.id === 0) {
           this.position = { ...data, playing: false };
           this.pauseReceipt?.(this.position);
+        } else if(data?.type==="sequenceStarted"||data?.type==="sequenceStopped"){
+          if(!Number.isSafeInteger(data.ordinal)||data.ordinal<0||!Number.isSafeInteger(data.frame)||data.frame<0){
+            this.onError(Error("Invalid renderer capture boundary"));return;
+          }
+          if(data.type==="sequenceStarted"){
+            if(this.sequenceStartOrdinal!==null){this.onError(Error("Repeated renderer capture start"));return;}
+            this.sequenceStartOrdinal=data.ordinal;this.sequenceStartFrame=data.frame;
+          }else{
+            if(this.sequenceStopOrdinal!==null){this.onError(Error("Repeated renderer capture stop"));return;}
+            this.sequenceStopOrdinal=data.ordinal;
+          }
         } else if (data?.type === "performanceCaptured") {
           if(!(data.data instanceof Float64Array)||data.data.length%8||!Number.isFinite(data.firstFrame)){
             this.onError(Error("Malformed Studio performance trace"));return;
