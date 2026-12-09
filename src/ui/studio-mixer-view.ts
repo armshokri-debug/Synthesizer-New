@@ -154,7 +154,9 @@ export function renderMixerHtml(
 
 let disclosureInstalled=false;
 function installMixerDisclosure():void{
-  if(disclosureInstalled||typeof document==="undefined")return;
+  // Keep the pure markup renderer usable under minimal DOM/host adapters.
+  // Register only after the actual document event API is available.
+  if(disclosureInstalled||typeof document==="undefined"||typeof document.addEventListener!=="function")return;
   disclosureInstalled=true;
   document.addEventListener("toggle",event=>{
     const target=event.target;
