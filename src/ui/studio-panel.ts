@@ -59,7 +59,7 @@ import {
   updateStudioVectorPadDOM
 } from "./studio-instrument";
 import { bindPianoRollEvents, renderPianoRollHtml, syncPianoRollScroll, isPianoRollNoteGestureActive } from "./studio-piano-roll";
-import { isStudioAutomationGestureActive } from "./automation/studio-automation-dock";
+import { isStudioAutomationGestureActive, ensureStudioAutomationDock, renderStudioAutomationHtml } from "./automation/studio-automation-dock";
 
 export type StudioDockTab = "piano-roll" | "mixer" | "instrument";
 type StatusTone = "info" | "ok" | "error";
@@ -163,6 +163,8 @@ let browserFavsOnly = false;
 let studioFavs = new Set<string>();
 
 let arrZoom = 1; // 1..4
+// View-only choice; never persisted as project data.
+let arrAutomation:"off"|"volume"|"pan"="off";
 let arrScrollLeft = 0;
 let arrScrollTop = 0;
 let instPageFilter = "all";
@@ -773,6 +775,7 @@ export function renderStudioHtml(): string {
 
   const laneZoomStyle = arrZoom > 1 ? `min-width:${Math.round(arrZoom * 100)}%` : "";
 
+  if(arrAutomation!=="off")ensureStudioAutomationDock();
   const trackRows = tracks
     .map((t, idx) => {
       const color = trackColor(idx);
@@ -802,7 +805,10 @@ export function renderStudioHtml(): string {
           <div class="st-lane-notes">${renderRegions(t, tr.totalTicks, color, isFocused)}</div>
           <div class="st-playhead" data-st-playhead="1" style="left:${playheadPct.toFixed(3)}%"></div>
         </div>
-      </div>`;
+      </div>${isFocused&&arrAutomation!=="off"?`<div class="st-arr-auto-row" style="--trk-color:${color}">
+        <div class="st-track-ctl st-arr-auto-label"><strong>Automation</strong><span>${arrAutomation==="volume"?"Volume":"Pan"} · Track</span></div>
+        <div class="st-arr-auto-timeline" style="${laneZoomStyle}">${renderStudioAutomationHtml(t.id,color,{paramId:arrAutomation,grid:studioEngine.regions.grid,width:0,surface:"arrangement"})}</div>
+      </div>`:""}`;
     })
     .join("");
 
@@ -1131,6 +1137,9 @@ export function renderStudioHtml(): string {
                 }
               </div>
               <div class="st-arr-tb-right">
+                <label class="st-arr-snap-field st-arr-auto-choice"><span>Automation</span><select class="st-select" id="st-arr-automation" aria-label="Arrangement automation lane">
+                  ${[["off","Hidden"],["volume","Volume"],["pan","Pan"]].map(([value,label])=>`<option value="${value}"${arrAutomation===value?" selected":""}>${label}</option>`).join("")}
+                </select></label>
                 ${mowjWeb ? `<label class="mw-snap-field"><span>Snap</span><select id="mw-arr-snap" class="st-select" aria-label="Arrangement snap grid">${STUDIO_REGION_SNAP_OPTIONS.map(opt=>`<option value="${opt.ticks}"${studioEngine.regions.grid===opt.ticks?" selected":""}>${escapeHtml(opt.label)}</option>`).join("")}</select></label>` : ""}
                 <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-out" aria-label="Zoom out timeline">−</button>
                 <input type="range" class="st-range st-arr-zoom-range" id="st-arr-zoom" min="1" max="4" step="0.25" value="${arrZoom.toFixed(2)}" aria-label="Arrangement horizontal zoom" />
@@ -2954,6 +2963,10 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     if (el.id === "st-bars-custom") {
       studioEngine.setBars(Number(el.value));
       return;
+    }
+    if(el.id==="st-arr-automation"&&["off","volume","pan"].includes(el.value)){
+      arrAutomation=el.value as typeof arrAutomation;
+      renderStudioPanel();return;
     }
     if (el.id === "st-arr-snap" || el.id === "mw-arr-snap") {
       studioEngine.regions.grid = Math.max(0, Number(el.value) || 0);
