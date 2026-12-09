@@ -3350,3 +3350,12 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
 /* Native button activation on touch screens, without a double-tap delay. */
 #sy1-studio button:not(.st-track-focus),#sy1-panel[data-studio-instrument] button{touch-action:manipulation;}
 #sy1-studio .st-tool[aria-busy="true"]{opacity:.72;}
+
+/* Professional MIDI editor: primary scope, time tools and lane visible;
+   secondary clipboard/groove/numeric controls remain in Edit tools. */
+#sy1-studio .st-pr-navigation{min-width:0;flex-wrap:wrap;}
+#sy1-studio .st-pr-toolbar{justify-content:flex-start;gap:4px 8px;}
+.st-pr .st-pr-toolbar .st-pr-tb-group{flex-wrap:wrap;min-width:0;max-width:100%;}
+.st-pr .st-pr-navigation .st-pr-select{max-width:185px;}
+.st-pr .st-pr-automation-bar{height:104px;flex:0 0 104px;}
+@media(pointer:coarse){.st-pr .st-pr-navigation select,.st-pr .st-pr-navigation button{min-height:40px;}}

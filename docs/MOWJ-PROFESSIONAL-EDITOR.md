@@ -1,0 +1,23 @@
+# MOWJ professional editor — RC3 design contract
+Protected green reference: 5fc704ad07af5fdbd90cbfd02a16a13fd873c24e; run 48250885751. Owner reported improved Play/Record on a real Mac and intermittent Rasht/Kerman freeze resolved by reload. Reproduction of the device freeze is not yet established. Do not publish or replace RC2.
+## Product reference research (official manuals, inspected 2026-12-09)
+- Ableton Live 12 Clip View: https://www.ableton.com/en/live-manual/12/clip-view/ — note editing, envelope editing, per-note expression are distinct views. Editing MIDI: https://www.ableton.com/en/live-manual/12/editing-midi/ — quantize transformations, note velocity and optional expression lanes. Arrangement: https://www.ableton.com/en/live-manual/12/arrangement-view/ — timeline and track controls. Automation: https://www.ableton.com/en/live-manual/12/automation/ — parameter selection and breakpoint editing. Clip envelopes: https://www.ableton.com/en/live-manual/12/clip-envelopes/ — clip modulation versus arrangement automation have distinct semantics.
+- Logic Pro iPad Piano Roll: https://support.apple.com/en-bh/guide/logicpro-ipad/lpip832563cb/ipados — editing/automation view, tools, snap. https://support.apple.com/ro-ro/guide/logicpro-ipad/lpip9e8b7cac/ipados — independent track and region automation views. Mac: https://support.apple.com/en-sa/guide/logicpro/lgcpa9111b0d/mac — editor and MIDI region workflows.
+These are interaction references, not permission to copy proprietary assets or appearance. Preserve MOWJ brand, city instruments, approved layouts and DSP.
+## Adopted control hierarchy
+|Surface|Always visible|Context / disclosure|Semantic ownership|
+|---|---|---|---|
+|Global transport|Play, Stop, Record, tempo, loop, metronome/count-in|audio/MIDI setup, exports|authoritative transport|
+|Arrangement|track list, region timeline, snap, zoom, edit mode|region split/duplicate/ripple, project actions|project & region editor|
+|Piano Roll|scope, note count, snap, zoom, quantize, lane choice, delete|clipboard, swing/humanize, selection, velocity and numeric edit tools|existing note editor|
+|Expression|Velocity or selected automation parameter under notes; shared scroll and snap|breakpoint editing, undo/redo|one track automation model; no duplicate lanes in storage|
+|Mixer|channel fader, pan, mute, solo, arm, meter; existing Read/Touch/Latch|parameter lanes and routing|mixer state|
+|Instrument|sound/preset browser, selected synthesis and drum sections|advanced modulation/FX|existing engines|
+## RC3 first implementation
+Compact Piano Roll controls and synchronized Volume/Pan lane in the MIDI workspace; explicit track timeline (not region automation). Same validated automation edit API, undo/redo and mixer view, no alternative automation data store. No new unqualified DSP parameters. Preserve all 93 existing Studio action handlers and tests. Add project-generation and focused-track checks for automation gestures; suppress replacement of a held automation gesture. Coalesce drum preview edits over a short bounded quiet window and serialize renderer preparation across preview generations; stop and project replacement cancel stale work. Preview still rebuilds on the final changed snapshot (not click-free in-place sound editing); this is not a confirmed fix of the reported hardware freeze.
+## Mandatory subsequent acceptance and roadmap
+- New gesture/geometry, shared data persistence, all four drum machine churn/stop and post-churn capture gates in Chromium/WebKit. Retain RC2 full browser, PCM, V1/V2 ABI, 100-track freeze and 30-repeat recovery checks. Strict 30-minute virtual-output 4-live-track soak at both sample rates; do not reinterpret raw frame label/FIFO faults as success. Physical Mac/iPad/Ableton acceptance still separate.
+- Region automation requires separate clip-relative/source domain with defined trim/loop/duplicate/split/move precedence, migration and atomic undo, plus offline/native/shared rendering parity. Do not masquerade existing track automation as region automation.
+- Device/FX automation requires capability registry with natural units, stepped vs continuous semantics, smoothing and sample-offset DSP execution; MIDI CC/pitch bend and note expression are separate event types. No unsupported selectors.
+- Audit transport and arrangement global controls, mixer and instrument pages individually using the same hierarchy; retain real keyboard/touch actions, responsive screenshots and existing control inventory, no engine changes solely for cosmetic redesign.
+- Release only on explicit owner approval, no merge/deploy.

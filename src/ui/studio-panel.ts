@@ -59,6 +59,7 @@ import {
   updateStudioVectorPadDOM
 } from "./studio-instrument";
 import { bindPianoRollEvents, renderPianoRollHtml, syncPianoRollScroll, isPianoRollNoteGestureActive } from "./studio-piano-roll";
+import { isStudioAutomationGestureActive } from "./automation/studio-automation-dock";
 
 export type StudioDockTab = "piano-roll" | "mixer" | "instrument";
 type StatusTone = "info" | "ok" | "error";
@@ -1361,7 +1362,7 @@ export function renderStudioPanel(): void {
   const host=document.getElementById("sy1-panel");
   if(host)host.inert=transition&&!!host.dataset.studioInstrument;
   if(studioButtonPress){deferredButtonRender=true;return;}
-  if(isPianoRollNoteGestureActive())return;
+  if(isPianoRollNoteGestureActive()||isStudioAutomationGestureActive())return;
   if(instrumentFocusMode){studioRenderRevision++;renderProjectInstrumentHost(container);return;}
   if(container.hidden)return;
   studioRenderRevision++;
@@ -1754,7 +1755,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       renderQueued = false;
       // Audition/worklet readiness can notify while a real pointer is held.
       // Do not replace the note grid or its live destination preview mid-drag.
-      if (studioEngine.isActive() && requestedRenderRevision === studioRenderRevision && !isPianoRollNoteGestureActive()) renderStudioPanel();
+      if (studioEngine.isActive() && requestedRenderRevision === studioRenderRevision && !isPianoRollNoteGestureActive()&&!isStudioAutomationGestureActive()) renderStudioPanel();
     };
     if (studioEngine.isPlaying()) requestAnimationFrame(render);
     else queueMicrotask(render);

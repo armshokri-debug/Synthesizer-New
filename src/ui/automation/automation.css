@@ -150,3 +150,13 @@
 .st-auto-dock .st-auto-body {
   height: 72px;
 }
+
+/* A single track automation lane shares the piano roll's horizontal domain.
+   No card padding or border shifts the tick origin. */
+.st-pr-auto-dock{display:flex;flex-direction:column;gap:0;padding:0;max-width:none;overflow:visible;box-sizing:border-box;}
+.st-pr-auto-dock .st-auto-dock-head{flex-direction:row;align-items:center;min-height:28px;padding:0 6px;}
+.st-pr-auto-dock .st-auto-dock-hint{max-width:none;}
+.st-pr-auto-dock .st-auto-lane{width:100%;min-width:0;flex:1 1 auto;border:0;border-radius:0;padding:0;gap:0;box-sizing:border-box;}
+.st-pr-auto-dock .st-auto-head{display:none;}
+.st-pr-auto-dock .st-auto-body{height:72px;width:100%;border:0;border-radius:0;box-sizing:border-box;background:#101c24;}
+.st-pr-auto-dock .st-auto-body .st-auto-point{z-index:2;}

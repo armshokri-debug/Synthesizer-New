@@ -623,7 +623,13 @@ export class SY1StudioEngine {
       }).catch(()=>{if(this.sharedStandby===entry){this.clearSharedStandby();this.completeOpeningPreparation(false);}});
     },delay);
   }
-  private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
+  private sharedDrumPreview: {
+    id:string; transport:SharedStudioTransport|null;unsubscribe:()=>void;
+    timer:ReturnType<typeof setTimeout>|null;revision:number;refresh:()=>void
+  } | null = null;
+  // One preparation chain across preview generations. Rapid controls never
+  // recursively construct WASM graphs or let a superseded preview start later.
+  private sharedPreviewStarts:Promise<void>=Promise.resolve();
   private sharedPreparing = false;
   private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
@@ -866,7 +872,7 @@ export class SY1StudioEngine {
   private sharedMidi(track: SY1TrackEngine, status: number, a: number, b: number): void {
     const preview = this.sharedDrumPreview;
     if (preview) {
-      if (preview.id === track.id) preview.transport.midi(track.id, status, a, b);
+      if (preview.id === track.id) preview.transport?.midi(track.id, status, a, b);
       return;
     }
     const transport = this.sharedTransport;
@@ -1763,6 +1769,7 @@ export class SY1StudioEngine {
     }
     this.bpm = nextBpm;
     for (const t of this.tracks) t.syncTempo(nextBpm);
+    this.sharedDrumPreview?.refresh();
     this.notify();
   }
 
@@ -2449,26 +2456,59 @@ export class SY1StudioEngine {
       unlockAudio();
       const context = getAudioCtx();
       if (!context) throw Error("AudioContext unavailable");
-      const project = this.exportNativeDrumPreview(id);
-      // Preview has its own transient one-track arrangement. It never writes
-      // its synthesized pattern to the editable instrument's regions.
-      const transport = new SharedStudioTransport(this, context, () => {}, reason => {
-        if (this.sharedDrumPreview?.transport !== transport) return;
-        this.stopDrumPreview();
-        window.dispatchEvent(new CustomEvent("sy1-studio-take-error", {
-          detail: reason instanceof Error ? reason.message : String(reason)
-        }));
-      }, project);
-      const unsubscribe = track.onChange(() => {
-        if (this.sharedDrumPreview?.transport === transport) this.startDrumPreview(id);
-      });
-      this.sharedDrumPreview = { id, transport, unsubscribe };
-      void context.resume().then(() => transport.start(0, 0)).catch(reason => {
-        if (this.sharedDrumPreview?.transport === transport) {
-          this.stopDrumPreview();
-          this.sharedError(reason);
-        }
-      });
+      const preview:NonNullable<SY1StudioEngine["sharedDrumPreview"]>={
+        id,transport:null,unsubscribe:()=>{},timer:null,revision:0,refresh:()=>{}
+      };
+      const enqueue=(revision:number)=>{
+        const current=()=>this.sharedDrumPreview===preview;
+        const task=async()=>{
+          if(!current()||preview.revision!==revision)return;
+          const target=this.getTrack(id);
+          if(!target?.isDrumTrack()||this.playing||this.recording||this.preparingRecord){
+            this.stopDrumPreview();return;
+          }
+          // Snapshot only the newest requested state, after earlier work settles.
+          const project=this.exportNativeDrumPreview(id);
+          preview.transport?.dispose();
+          const transport=new SharedStudioTransport(this,context,()=>{},reason=>{
+            if(!current()||preview.transport!==transport)return;
+            this.stopDrumPreview();
+            window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{
+              detail:reason instanceof Error?reason.message:String(reason)
+            }));
+          },project);
+          preview.transport=transport;
+          try{
+            await context.resume();
+            if(!current()||preview.transport!==transport){transport.dispose();return;}
+            await transport.start(0,0);
+            if(!current()||preview.transport!==transport)transport.dispose();
+          }catch(reason){
+            if(current()&&preview.transport===transport){
+              this.stopDrumPreview();
+              this.sharedError(reason);
+            }else transport.dispose();
+          }
+        };
+        this.sharedPreviewStarts=this.sharedPreviewStarts.then(task,task).catch(reason=>{
+          if(current()){
+            this.stopDrumPreview();
+            this.sharedError(reason);
+          }
+        });
+      };
+      preview.refresh=()=>{
+        if(this.sharedDrumPreview!==preview)return;
+        const revision=++preview.revision;
+        if(preview.timer!==null)clearTimeout(preview.timer);
+        preview.timer=setTimeout(()=>{
+          preview.timer=null;
+          enqueue(revision);
+        },100);
+      };
+      this.sharedDrumPreview=preview;
+      preview.unsubscribe=track.onChange(preview.refresh);
+      enqueue(++preview.revision);
       this.notify();
       return;
     }
@@ -2502,8 +2542,9 @@ export class SY1StudioEngine {
     if (this.sharedDrumPreview) {
       const preview = this.sharedDrumPreview;
       this.sharedDrumPreview = null;
+      if(preview.timer!==null)clearTimeout(preview.timer);
       preview.unsubscribe();
-      preview.transport.dispose();
+      preview.transport?.dispose();
       this.notify();
     }
     const preview = this.drumPreview;

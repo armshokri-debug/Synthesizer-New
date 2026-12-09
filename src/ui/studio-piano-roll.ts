@@ -37,6 +37,7 @@ export { MIN_MIDI_VELOCITY, MAX_MIDI_VELOCITY, clampMidiVelocity, velocityToMidi
 
 import { noteClipboardPaste, noteSelectionCopy, noteSelectionCut, type NoteClipboard } from "../studio/midi-note-clipboard";
 import { humanizeNoteSpans, quantizeNoteSpans, swingNoteSpans } from "../studio/midi-groove";
+import { ensureStudioAutomationDock,renderStudioAutomationHtml } from "./automation/studio-automation-dock";
 
 import { boundedNoteMove, findNotesInMarquee, midiNoteLabel, remapEditedSelection, snapTickValue, type MarqueeBox } from "./studio-note-edit";
 export { boundedNoteMove, computeQuantizedSelectionRemap, findNotesInMarquee, midiNoteLabel, remapEditedSelection, snapTickValue, type MarqueeBox } from "./studio-note-edit";
@@ -47,7 +48,8 @@ const BLACK_KEY_PC = new Set([1, 3, 6, 8, 10]);
 const DRUM_GRID_ORDER: readonly DrumVoice[] = ["bell", "oh", "tom", "ch", "clap", "snare", "rim", "kick"];
 
 let editWholeTrack=true;
-const trackWide=(trackId:string)=>editWholeTrack||!studioEngine.regions.current(trackId);
+let editorLane:"velocity"|"volume"|"pan"="velocity";
+const trackWide=(trackId:string)=>editorLane!=="velocity"||editWholeTrack||!studioEngine.regions.current(trackId);
 const editorNotes = (trackId: string) => trackWide(trackId)?studioEngine.regions.wholeTrackNotes(trackId):studioEngine.regions.editorNotes(trackId);
 const editorLength=(trackId:string)=>trackWide(trackId)?studioEngine.getTotalTicks():studioEngine.regions.editorLength(trackId);
 
@@ -277,6 +279,7 @@ function formatNoteDisplayLabel(noteName: string, velMidi: number, widthPx: numb
 }
 
 export function renderPianoRollHtml(): string {
+  ensureStudioAutomationDock();
   const tr = studioEngine.getTransportSnapshot();
   const track = studioEngine.getFocusedTrack();
   const mDef = getStudioMachineDef(track.machineId);
@@ -401,7 +404,7 @@ export function renderPianoRollHtml(): string {
       <div class="st-pr-toolbar">
         <div class="st-pr-tb-group">
           <span class="st-pr-track-badge">${escapeHtml(mDef.name)}${region ? (region.loop ? " · Loop source" : " · Region source") : " · Track MIDI"}</span>
-          <button type="button" class="st-btn st-pr-btn" data-pr-action="toggle-editor-scope"${!selectedRegion?" disabled":""} title="Switch between continuous arrangement and original region source editing">${whole?"Region source":"Whole track"}</button>
+          <button type="button" class="st-btn st-pr-btn" data-pr-action="toggle-editor-scope"${!selectedRegion||editorLane!=="velocity"?" disabled":""} title="Switch between continuous arrangement and original region source editing">${editorLane!=="velocity"?"Track timeline":whole?"Region source":"Whole track"}</button>
           <span class="st-pr-meta">${spans.length} ${isDrum ? (spans.length === 1 ? "hit" : "hits") : spans.length === 1 ? "note" : "notes"}${state.selectedIndices.size > 0 ? ` · ${state.selectedIndices.size} sel` : ""}</span>
           <div class="st-pr-sel-grp" role="group" aria-label="Note selection">
             <button type="button" class="st-btn st-pr-btn" id="st-pr-select-all" data-pr-action="select-all"${spans.length === 0 ? " disabled" : ""} title="Select all notes in the current editor (Cmd/Ctrl+A)">Select All</button>
@@ -417,6 +420,31 @@ export function renderPianoRollHtml(): string {
             </select>
             <button type="button" class="st-btn st-pr-btn" id="st-pr-quantize" data-pr-action="quantize"${spans.length === 0 ? " disabled" : ""} title="Quantize selected notes (or all notes when none selected) to the Quantize subdivision at the chosen strength">Quantize</button>
             </div>
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-delete" data-pr-action="delete-selected"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Delete selected notes (Delete / Backspace)">Delete</button>
+        </div>
+        <div class="st-pr-tb-group st-pr-navigation">
+          <label class="st-pr-field"><span>Lane</span><select class="st-select st-pr-select" id="st-pr-lane" aria-label="Piano roll expression and track automation lane">
+            <option value="velocity"${editorLane==="velocity"?" selected":""}>Velocity</option>
+            <option value="volume"${editorLane==="volume"?" selected":""}>Automation · Volume</option>
+            <option value="pan"${editorLane==="pan"?" selected":""}>Automation · Pan</option>
+          </select></label>
+          <label class="st-pr-field" title="Piano Roll note creation & move snap grid (independent from Arrangement Snap and Quantize)">
+            <span>Snap</span>
+            <select class="st-select st-pr-select" id="st-pr-snap" aria-label="Piano roll snap grid">
+              ${snapOptionsHtml}
+            </select>
+          </label>
+          <button type="button" class="st-btn st-pr-btn" data-pr-action="zoom-out" aria-label="Zoom out piano roll">−</button>
+          <span class="st-pr-zoom-lbl">${Math.round(state.zoom * 100)}%</span>
+          <button type="button" class="st-btn st-pr-btn" data-pr-action="zoom-in" aria-label="Zoom in piano roll">+</button>
+        </div>
+        <div class="st-pr-tb-group">
+          <details class="st-pr-edit-options"${editOptionsOpen?" open":""}><summary>Edit tools</summary><div class="st-pr-option-body">
+        <div class="st-pr-tb-group">
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-copy-notes" data-pr-action="copy-notes"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Copy selected notes (Cmd/Ctrl+C)">Copy</button>
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-cut-notes" data-pr-action="cut-notes"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Cut selected notes in one undoable edit (Cmd/Ctrl+X)">Cut</button>
+          <button type="button" class="st-btn st-pr-btn" id="st-pr-paste-notes" data-pr-action="paste-notes"${state.clipboard ? "" : " disabled"} title="Paste notes at the playhead on the snap grid (Cmd/Ctrl+V)">Paste</button>
+        </div>
           <div class="st-pr-quantize-grp" role="group" aria-label="Groove">
             <select class="st-select st-pr-select" id="st-pr-swing" aria-label="Swing amount" title="Delay off-beat subdivisions to add swing; note lengths are kept">
               ${[0, 8, 16, 25, 33, 50, 66].map((v) => `<option value="${v}"${state.swingPercent === v ? " selected" : ""}>Swing ${v}%</option>`).join("")}
@@ -424,15 +452,7 @@ export function renderPianoRollHtml(): string {
             <button type="button" class="st-btn st-pr-btn" data-pr-action="apply-swing"${spans.length === 0 ? " disabled" : ""} title="Apply the swing amount to selected notes (or all notes when none selected)">Swing</button>
             <button type="button" class="st-btn st-pr-btn" data-pr-action="humanize"${spans.length === 0 ? " disabled" : ""} title="Humanize timing and velocity of selected notes (or all notes) deterministically">Humanize</button>
           </div>
-          <button type="button" class="st-btn st-pr-btn" id="st-pr-delete" data-pr-action="delete-selected"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Delete selected notes (Delete / Backspace)">Delete</button>
-        </div>
-        <div class="st-pr-tb-group">
-          <button type="button" class="st-btn st-pr-btn" id="st-pr-copy-notes" data-pr-action="copy-notes"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Copy selected notes (Cmd/Ctrl+C)">Copy</button>
-          <button type="button" class="st-btn st-pr-btn" id="st-pr-cut-notes" data-pr-action="cut-notes"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Cut selected notes in one undoable edit (Cmd/Ctrl+X)">Cut</button>
-          <button type="button" class="st-btn st-pr-btn" id="st-pr-paste-notes" data-pr-action="paste-notes"${state.clipboard ? "" : " disabled"} title="Paste notes at the playhead on the snap grid (Cmd/Ctrl+V)">Paste</button>
-        </div>
-        <div class="st-pr-tb-group">
-          <details class="st-pr-edit-options"${editOptionsOpen?" open":""}><summary>Settings</summary><div class="st-pr-option-body">
+
           <button type="button" class="st-btn st-pr-btn${state.audition ? " is-active" : ""}" id="st-pr-audition" data-pr-action="toggle-audition" aria-pressed="${state.audition}" title="Audition notes while editing">Audition</button>
             <button type="button" class="st-btn st-pr-btn" id="st-pr-deselect-all" data-pr-action="deselect-all"${state.selectedIndices.size === 0 ? " disabled" : ""} title="Clear note selection (Esc)">Deselect</button>
             <button type="button" class="st-btn st-pr-btn${state.multiSelectMode ? " is-active" : ""}" id="st-pr-select-mode" data-pr-action="toggle-select-mode" aria-pressed="${state.multiSelectMode}" title="Multi-select touch mode: tap notes to add/remove, or long-press and drag on grid for marquee selection">Select</button>
@@ -447,12 +467,6 @@ export function renderPianoRollHtml(): string {
             </div>
             <span class="st-pr-meta st-pr-vel-readout" id="st-pr-vel-readout">${velSum.count > 0 ? escapeHtml(velSum.text) : "—"}</span>
           </div>
-          <label class="st-pr-field" title="Piano Roll note creation & move snap grid (independent from Arrangement Snap and Quantize)">
-            <span>Snap</span>
-            <select class="st-select st-pr-select" id="st-pr-snap" aria-label="Piano roll snap grid">
-              ${snapOptionsHtml}
-            </select>
-          </label>
           <label class="st-pr-field" title="Humanize timing scatter in ticks">
             <span>Humanize timing</span>
             <select class="st-select st-pr-select" id="st-pr-humanize-timing" aria-label="Humanize timing range">
@@ -466,9 +480,6 @@ export function renderPianoRollHtml(): string {
             </select>
           </label>
           <button type="button" class="st-btn st-pr-btn" id="st-pr-quantize-all" data-pr-action="quantize-all"${spans.length === 0 ? " disabled" : ""} title="Explicitly quantize all notes in the current editor">Q All</button>
-          <button type="button" class="st-btn st-pr-btn" data-pr-action="zoom-out" aria-label="Zoom out piano roll">−</button>
-          <span class="st-pr-zoom-lbl">${Math.round(state.zoom * 100)}%</span>
-          <button type="button" class="st-btn st-pr-btn" data-pr-action="zoom-in" aria-label="Zoom in piano roll">+</button>
           </div></details>
         </div>
       </div>
@@ -498,7 +509,10 @@ export function renderPianoRollHtml(): string {
           </div>
         </div>
 
-        <div class="st-pr-vel-bar${state.velMode ? " is-vel-mode" : ""}">
+        ${editorLane!=="velocity"?`<div class="st-pr-vel-bar st-pr-automation-bar">
+          <div class="st-pr-vel-lbl" style="width:${keyColWidth}px;flex-basis:${keyColWidth}px">AUTO</div>
+          <div class="st-pr-vel-scroll" id="st-pr-vel-scroll">${renderStudioAutomationHtml(track.id,"#f0a233",{paramId:editorLane,grid:state.snapTicks,width:gridWidth})}</div>
+        </div>`:`<div class="st-pr-vel-bar${state.velMode ? " is-vel-mode" : ""}">
           <div class="st-pr-vel-lbl">VEL<span class="st-pr-vel-scale">127<br>1</span></div>
           <div class="st-pr-vel-scroll" id="st-pr-vel-scroll">
             <div class="st-pr-vel-lane" id="st-pr-vel-lane" style="width:${gridWidth}px" aria-label="Velocity lane (1 to 127)">
@@ -506,7 +520,7 @@ export function renderPianoRollHtml(): string {
               ${velBarsHtml}
             </div>
           </div>
-        </div>
+        </div>`}
       </div>
     </div>`;
 }
@@ -1085,6 +1099,11 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   container.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement | null;
     if (!el) return;
+    if(el.id==="st-pr-lane"&&["velocity","volume","pan"].includes(el.value)){
+      editorLane=el.value as typeof editorLane;
+      state.selectedIndices.clear();state.hasInitialScroll=false;
+      requestRender();return;
+    }
     if (el.id === "st-pr-snap") {
       setPianoRollSnap(Number(el.value));
       requestRender();
@@ -2040,6 +2059,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   document.addEventListener("keydown", (e) => {
     if (!studioEngine.isActive() || container.hidden || !container.querySelector('#st-piano-roll')) return;
     const active = document.activeElement as HTMLElement | null;
+    if(active?.closest("[data-auto-dock-track]"))return;
     if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
