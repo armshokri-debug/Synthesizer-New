@@ -18,13 +18,14 @@ import {
 import { mixerParamDefs, type AutomationParamDef, type AutomationPoint } from "../../studio/automation/model";
 import { escapeHtml } from "../../engine/params";
 
-export function renderStudioAutomationHtml(trackId: string, color: string): string {
+interface PianoAutomationView {paramId:string;grid:number;width:number}
+export function renderStudioAutomationHtml(trackId: string, color: string, piano?:PianoAutomationView): string {
   const automation = studioEngine.getProjectAutomation();
   const totalTicks = studioEngine.getTotalTicks();
   const generation = studioEngine.projectSession.getGeneration();
   const [volumeDef, panDef] = mixerParamDefs();
   const lanes: string[] = [];
-  for (const def of [volumeDef, panDef]) {
+  for (const def of [volumeDef, panDef].filter(def=>!piano||def.id===piano.paramId)) {
     const points = automation?.[trackId]?.[def.id] ?? [];
     const spec: AutoLaneSpec = {
       trackId,
@@ -34,13 +35,13 @@ export function renderStudioAutomationHtml(trackId: string, color: string): stri
       totalTicks,
       color,
       selectedTicks: selectedScope?.generation===generation && selectedScope.trackId===trackId && selectedScope.paramId===def.id && selectedTick!==null ? [selectedTick] : [],
-      grid: 120
+      grid: piano?.grid??120
     };
     lanes.push(renderAutomationLaneHtml(spec));
   }
-  return `<div class="st-auto-dock" id="st-auto-dock" data-auto-dock-track="${escapeHtml(trackId)}" data-auto-generation="${generation}">
+  return `<div class="st-auto-dock${piano?" st-pr-auto-dock":""}" id="${piano?"st-pr-auto-dock":"st-auto-dock"}" data-auto-dock-track="${escapeHtml(trackId)}" data-auto-generation="${generation}" data-auto-grid="${piano?.grid??120}"${piano?` data-auto-param-filter="${escapeHtml(piano.paramId)}" data-auto-width="${piano.width}" style="width:${piano.width}px;--clip-color:${color}"`:""}>
     <div class="st-auto-dock-head">
-      <span class="st-auto-dock-title">Automation</span>
+      <span class="st-auto-dock-title">${piano?"Track automation":"Automation"}</span>
       <button type="button" class="st-btn st-mini-btn" data-auto-undo="1"${studioEngine.canAutomationUndo() ? "" : " disabled"} aria-label="Undo automation edit" title="Undo automation edit">↶</button>
       <button type="button" class="st-btn st-mini-btn" data-auto-redo="1"${studioEngine.canAutomationRedo() ? "" : " disabled"} aria-label="Redo automation edit" title="Redo automation edit">↷</button>
       <span class="st-auto-dock-hint" title="Tap the lane to add a point · drag points to edit · double-tap a point toggles step/linear · Delete removes it">Tap to add · drag to edit</span>
@@ -61,6 +62,8 @@ export function ensureStudioAutomationDock(): void {
   document.addEventListener("pointercancel", onPointerCancel, true);
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("dblclick", onDblClick, true);
+  window.addEventListener("blur",()=>{if(drag)onPointerCancel({pointerId:drag.pointer} as PointerEvent);});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden&&drag)onPointerCancel({pointerId:drag.pointer} as PointerEvent);});
 }
 
 interface DockDrag {
@@ -74,17 +77,20 @@ interface DockDrag {
   pointer: number;
   generation: number;
   totalTicks: number;
+  grid: number;
   def: AutomationParamDef;
 }
 
 let drag: DockDrag | null = null;
+export function isStudioAutomationGestureActive():boolean{return drag!==null;}
 let selectedTick: number | null = null;
 let selectedScope: {trackId:string;paramId:string;generation:number} | null = null;
 
-function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: string; paramId: string; totalTicks: number; def: AutomationParamDef } | null {
+function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: string; paramId: string; totalTicks: number; grid:number; def: AutomationParamDef } | null {
   if (!(target instanceof Element)) return null;
   const body = target.closest<HTMLElement>("[data-auto-body]");
-  if (!body || !body.closest("#st-auto-dock")) return null;
+  const dock=body?.closest<HTMLElement>("[data-auto-dock-track]");
+  if(!body||!dock||Number(dock.dataset.autoGeneration)!==currentGeneration())return null;
   const key = body.dataset.autoBody ?? "";
   const sep = key.indexOf(":");
   if (sep <= 0) return null;
@@ -92,7 +98,7 @@ function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: s
   const paramId = key.slice(sep + 1);
   const def = mixerParamDefs().find(item => item.id === paramId);
   if (!def) return null;
-  return { body, trackId, paramId, totalTicks: studioEngine.getTotalTicks(), def };
+  return { body, trackId, paramId, totalTicks: studioEngine.getTotalTicks(), grid:Math.max(0,Number(dock.dataset.autoGrid??120)), def };
 }
 
 function currentGeneration(): number {
@@ -114,7 +120,7 @@ function onDockClick(event: MouseEvent): void {
   const redo = target.closest?.("[data-auto-redo]");
   if (!undo && !redo) return;
   const dock = (undo ?? redo) as HTMLElement;
-  if (!dock.closest("#st-auto-dock")) return;
+  if (!dock.closest("[data-auto-dock-track]")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   try {
@@ -136,7 +142,7 @@ function onPointerDown(event: PointerEvent): void {
   const tick = pointEl ? Math.round(Number(pointEl.dataset.autoPoint)) : -1;
   selectedTick = tick >= 0 ? tick : null;
   selectedScope = tick >= 0 ? {trackId:lane.trackId,paramId:lane.paramId,generation:currentGeneration()} : null;
-  if(pointEl)pointEl.focus({preventScroll:true});
+  (pointEl??lane.body).focus({preventScroll:true});
   drag = {
     body: lane.body,
     trackId: lane.trackId,
@@ -148,6 +154,7 @@ function onPointerDown(event: PointerEvent): void {
     pointer: event.pointerId,
     generation: currentGeneration(),
     totalTicks: lane.totalTicks,
+    grid:lane.grid,
     def: lane.def
   };
   if (pointEl) event.preventDefault();
@@ -160,7 +167,7 @@ function onPointerMove(event: PointerEvent): void {
   if (!drag.active && dist > 4) drag.active = true;
   if (!drag.active) return;
   const position = lanePositionFromEvent(drag.body,
-    { totalTicks: drag.totalTicks, param: drag.def, grid: 120 }, event.clientX, event.clientY);
+    { totalTicks: drag.totalTicks, param: drag.def, grid: drag.grid }, event.clientX, event.clientY);
   drag.body.dataset.autoPreview = `${position.tick}:${position.value.toFixed(4)}`;
   drag.body.classList.add("is-editing");
   event.preventDefault();
@@ -174,11 +181,11 @@ function onPointerUp(event: PointerEvent): void {
   const preview = current.body.dataset.autoPreview;
   delete current.body.dataset.autoPreview;
   // A gesture started under another project generation never commits.
-  if (current.generation !== currentGeneration()) return;
+  if (current.generation !== currentGeneration()||!current.body.isConnected||current.totalTicks!==studioEngine.getTotalTicks()||current.trackId!==studioEngine.getFocusedTrack().id) return;
   try {
     if (current.originTick >= 0) {
       if (!current.active || !preview) return;
-      const position=lanePositionFromEvent(current.body,{totalTicks:current.totalTicks,param:current.def,grid:120},event.clientX,event.clientY);
+      const position=lanePositionFromEvent(current.body,{totalTicks:current.totalTicks,param:current.def,grid:current.grid},event.clientX,event.clientY);
       const points=lanePoints(current.trackId,current.paramId);
       const original=points.find(point=>point.tick===current.originTick);
       if(!original)return;
@@ -191,7 +198,7 @@ function onPointerUp(event: PointerEvent): void {
     } else {
       // Single tap on the lane body: create the point where the gesture ended.
       const position = lanePositionFromEvent(current.body,
-        { totalTicks: current.totalTicks, param: current.def, grid: 120 }, event.clientX, event.clientY);
+        { totalTicks: current.totalTicks, param: current.def, grid: current.grid }, event.clientX, event.clientY);
       const points = lanePoints(current.trackId, current.paramId).filter(point => point.tick !== position.tick);
       points.push({ tick: position.tick, value: position.value, curve: "linear" });
       points.sort((a, b) => a.tick - b.tick);
@@ -251,15 +258,14 @@ function onDblClick(event: MouseEvent): void {
 
 function rerenderDock(): void {
   if (typeof document === "undefined") return;
-  const dock = document.getElementById("st-auto-dock");
-  if (!dock) return;
-  const trackId = dock.dataset.autoDockTrack ?? "";
-  if (!trackId) return;
-  const color = getComputedStyle(dock).getPropertyValue("--clip-color").trim() || "#f0a233";
-  const scrollLeft = document.querySelector<HTMLElement>(".st-auto-dock .st-auto-body")?.scrollLeft ?? 0;
-  dock.outerHTML = renderStudioAutomationHtml(trackId, color);
-  if (scrollLeft) {
-    document.querySelector<HTMLElement>("#st-auto-dock .st-auto-body")?.scrollTo({ left: scrollLeft });
+  for(const dock of document.querySelectorAll<HTMLElement>("[data-auto-dock-track]")){
+    const trackId=dock.dataset.autoDockTrack;
+    if(!trackId||Number(dock.dataset.autoGeneration)!==currentGeneration()||trackId!==studioEngine.getFocusedTrack().id)continue;
+    const color=getComputedStyle(dock).getPropertyValue("--clip-color").trim()||"#f0a233";
+    const piano=dock.dataset.autoParamFilter?{paramId:dock.dataset.autoParamFilter,grid:Number(dock.dataset.autoGrid),width:Number(dock.dataset.autoWidth)}:undefined;
+    const parent=dock.parentElement,scrollLeft=parent?.scrollLeft??0;
+    dock.outerHTML=renderStudioAutomationHtml(trackId,color,piano);
+    if(parent)parent.scrollLeft=scrollLeft;
   }
 }
 

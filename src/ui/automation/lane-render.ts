@@ -117,7 +117,7 @@ export function lanePositionFromEvent(
   const clampedRatio = Math.max(0, Math.min(1, ratioY));
   const span = spec.param.max - spec.param.min;
   const value = clampValue(spec.param, spec.param.max - clampedRatio * (span > 0 ? span : 1));
-  return { tick: Math.round(tick), value };
+  return { tick: Math.max(0,Math.min(spec.totalTicks,Math.round(tick))), value };
 }
 
 export function autoLaneHeightPx(): number {
