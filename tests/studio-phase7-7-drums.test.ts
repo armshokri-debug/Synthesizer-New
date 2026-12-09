@@ -82,3 +82,30 @@ describe("Phase 7.7D independent drum patterns",()=>{
     for(const machineId of ["kerman","bushehr","rasht","hormoz"]){const a=new SY1TrackEngine({id:machineId,name:machineId,machineId});const html=renderStudioInstrumentHtml(a,"steps",true);expect(html).toContain('data-st-action="track-drum-insert"');expect(html).toContain('data-st-action="track-drum-step"');expect(html).toContain('id="st-inst-back-btn"');a.dispose();}
   });
 });
+
+test("track notification never visits a newly subscribed replacement in the same dispatch",()=>{
+  const t=new SY1TrackEngine({id:"listener",name:"Listener",machineId:"rasht"});
+  let calls=0;let unsubscribe:()=>void;
+  const listener=()=>{
+    calls++;
+    // Bound the old implementation's otherwise infinite resubscription loop.
+    if(calls>4)throw Error("Reentrant Set iteration");
+    unsubscribe();unsubscribe=t.onChange(listener.bind(null));
+  };
+  unsubscribe=t.onChange(listener);
+  t.setVolume(.5);expect(calls).toBe(1);
+  t.setPan(.2);expect(calls).toBe(2);
+  unsubscribe();t.dispose();
+});
+for(const machineId of ["kerman","rasht","hormoz","bushehr"]){
+  test("first sound edit preserves the implicit factory groove: "+machineId,()=>{
+    const e=new SY1StudioEngine({isolatedTempo:true});const t=e.getFocusedTrack();
+    e.setTrackMachine(t.id,machineId);
+    const bank=t.getTrackDrumBank();
+    expect(bank.patterns[0].steps.kick.some(x=>x>0)||Object.values(bank.patterns[0].steps).some(row=>row.some(x=>x>0))).toBe(true);
+    t.setParam("kickLevel",.37);
+    expect(t.presetId).toBe("custom");
+    expect(t.getTrackDrumBank()).toEqual(bank);
+    e.dispose();
+  });
+}

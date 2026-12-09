@@ -1,0 +1,207 @@
+name: RC2 drum preview lifecycle and full regression (no deployment)
+on:
+  push:
+    branches: [dev/rc2-drum-preview-stability]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VITE_MOWJ_IPAD_PREVIEW: '1'
+      VITE_MOWJ_SHARED_AUTOMATION: '1'
+      VITE_MOWJ_SEQUENCE_CAPTURE: '1'
+      VITE_MOWJ_SHARED_PREPARATION: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - name: Verify preserved historical resources and source adapter mirrors
+        run: |
+          set -euo pipefail
+          grep '\.wasm$' native/web/gemini-resources.sha256 | sha256sum -c -
+          for file in src/engine/shared/*.mjs; do cmp "$file" "public/shared-studio/$(basename "$file")"; done
+      - name: Install pinned Emscripten and build exact RC2 renderer
+        shell: bash
+        run: |
+          set -eo pipefail
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash native/web/build.sh public/shared-studio
+          for file in src/engine/shared/*.mjs; do cmp "$file" "public/shared-studio/$(basename "$file")"; done
+          node native/web/automation-wasm-test.mjs public/shared-studio/studio.wasm
+          node native/web/automation-adapter-test.mjs public/shared-studio
+          mkdir -p "$RUNNER_TEMP/verified-resources"
+          cp -a public/shared-studio "$RUNNER_TEMP/verified-resources/"
+          (cd "$RUNNER_TEMP/verified-resources" && find shared-studio -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:controls
+      - run: bun test --preload ./tests/vite-worklet-preload.js diagnostics/daw-contract.test.ts
+      - run: npm run test:wasm
+      - run: npm run build:studio
+        env:
+          VITE_MOWJ_IPAD_PREVIEW: '1'
+      - name: Confirm production output contains identical audio resources
+        run: diff -r public/shared-studio dist/shared-studio
+      - name: Install pinned Chromium and WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mowj-browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/mowj-browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+      - name: Validate Gemini-style dev server and production candidate using actual user gestures
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          npm run dev -- --strictPort > "$RUNNER_TEMP/dev.log" 2>&1 &
+          dev=$!
+          npm run preview -- --host 127.0.0.1 --port 4178 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
+          prod=$!
+          trap 'code=$?; kill "$dev" "$prod" 2>/dev/null || true; if [ "$code" -ne 0 ]; then cat "$RUNNER_TEMP/dev.log" "$RUNNER_TEMP/preview.log"; fi' EXIT
+          for port in 3000 4178; do
+            for i in $(seq 1 30); do curl -fsS "http://127.0.0.1:$port/" >/dev/null && break; sleep 1; done
+            curl -fsS "http://127.0.0.1:$port/" >/dev/null
+          done
+          # Run every independent browser suite even if one fails. Retain the
+          # actual failure status; a single early error must not hide coverage.
+          failed=0
+          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=chromium node scripts/gemini-engine-parity.mjs || failed=1
+          MOWJ_CHECK_OVERLAPPING_RESTART=1 BROWSER=webkit node scripts/gemini-engine-parity.mjs || failed=1
+          BROWSER=chromium node scripts/mowj-studio-controls-acceptance.mjs || failed=1
+          BROWSER=webkit node scripts/mowj-studio-controls-acceptance.mjs || failed=1
+          BROWSER=chromium node scripts/mowj-audio-input-lab-check.mjs || failed=1
+          BROWSER=webkit node scripts/mowj-audio-input-lab-check.mjs || failed=1
+          BROWSER=chromium node scripts/mowj-drum-preview-stress.mjs || failed=1
+          BROWSER=webkit node scripts/mowj-drum-preview-stress.mjs || failed=1
+          # Use the same qualified, pinned Chromium revision as the gesture
+          # suites. The host-installed Chrome version is not reproducible.
+          export SY1_CHROME_BIN="$(node -e 'process.stdout.write(require(process.env.PW_ROOT).chromium.executablePath())')"
+          test -x "$SY1_CHROME_BIN"
+          "$SY1_CHROME_BIN" --version
+          for check in mowj-shared-transport-check mowj-drum-record-check mowj-focus-continuity-check mowj-arp-record-check mowj-edit-gestures-check mowj-responsive-play-check; do
+            node "scripts/$check.mjs" || failed=1
+          done
+          node scripts/mowj-automation-pcm-check.mjs 'http://127.0.0.1:4178/?studio=1' --shared || failed=1
+          node scripts/mowj-automation-live-check.mjs 'http://127.0.0.1:4178/?studio=1&mixerProfile=1' || failed=1
+          node scripts/mowj-automation-record-check.mjs 'http://127.0.0.1:4178/?studio=1' || failed=1
+          for trial in 1 2 3; do node scripts/mowj-shared-transport-check.mjs || failed=1; done
+          test "$failed" -eq 0
+      - name: Verify actual WASM streaming and 100-track distinct frozen assets
+        env:
+          PW_ROOT: ${{ runner.temp }}/mowj-browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/fixture-ts" --no-save --ignore-scripts --no-audit --no-fund typescript@5.9.3
+          export SY1_TYPESCRIPT_PATH="$RUNNER_TEMP/fixture-ts/node_modules/typescript/lib/typescript.js"
+          export SY1_CHROME_BIN="$(node -e 'process.stdout.write(require(process.env.PW_ROOT).chromium.executablePath())')"
+          node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/v12.json" --legacy
+          node native/web/smoke.mjs public/shared-studio/studio.wasm "$RUNNER_TEMP/v12.json"
+          node native/web/freeze-wasm-smoke.mjs public/shared-studio/studio.wasm "$RUNNER_TEMP/v12.json"
+          SY1_DISTINCT_STEMS=1 SY1_ISOLATED=0 node native/web/browser-smoke.mjs public/shared-studio "$RUNNER_TEMP/v12.json"
+          SY1_DISTINCT_STEMS=1 SY1_ISOLATED=1 node native/web/browser-smoke.mjs public/shared-studio "$RUNNER_TEMP/v12.json"
+      - name: Stamp the verified Studio artifact
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
+          (cd dist && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc2-web-tested
+          path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-gemini-audio-resources
+          path: ${{ runner.temp }}/verified-resources
+          if-no-files-found: error
+  restore:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc2-web-tested
+          path: ${{ runner.temp }}/site
+      - name: Verify exact bytes and install pinned browser
+        run: |
+          set -euo pipefail
+          test "$(cat "$RUNNER_TEMP/site/source-commit.txt")" = "$GITHUB_SHA"
+          (cd "$RUNNER_TEMP/site" && sha256sum -c SHA256SUMS)
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps ${{ matrix.browser }}
+      - name: Actual saved project restore and 30 dense Play/Record repetitions
+        env:
+          PW_ROOT: ${{ runner.temp }}/browser/node_modules/playwright
+          BROWSER: ${{ matrix.browser }}
+          MOWJ_EXPECT_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4178 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/source-commit.txt >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4178/source-commit.txt >/dev/null
+          failed=0
+          REPORT_PATH="$RUNNER_TEMP/rc2-restore.json" node scripts/mowj-project-restore-audit.mjs http://127.0.0.1:4178/ || failed=1
+          REPORT_PATH="$RUNNER_TEMP/rc2-restore-performance.json" MOWJ_RESTORE_REPETITIONS=30 node scripts/mowj-project-restore-audit.mjs http://127.0.0.1:4178/ > "$RUNNER_TEMP/rc2-restore-performance.log" 2>&1 || failed=1
+          test "$failed" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc2-restore-${{ matrix.browser }}
+          path: ${{ runner.temp }}/rc2-restore*
+          if-no-files-found: error
+  package:
+    needs: [verify, restore]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc2-web-tested
+          path: MOWJ-Studio-RC2-Web
+      - name: Package only tested bytes for private device acceptance
+        run: |
+          set -euo pipefail
+          test "$(cat MOWJ-Studio-RC2-Web/source-commit.txt)" = "$GITHUB_SHA"
+          (cd MOWJ-Studio-RC2-Web && sha256sum -c SHA256SUMS)
+          cp scripts/Launch-MOWJ.command MOWJ-Studio-RC2-Web/
+          chmod +x MOWJ-Studio-RC2-Web/Launch-MOWJ.command
+          cp docs/MOWJ-RC2-ACCEPTANCE.md MOWJ-Studio-RC2-Web/README-FA.md
+          (cd MOWJ-Studio-RC2-Web && sha256sum -c SHA256SUMS)
+          zip -qr MOWJ-Studio-RC2-Web.zip MOWJ-Studio-RC2-Web
+          sha256sum MOWJ-Studio-RC2-Web.zip > MOWJ-Studio-RC2-Web.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOWJ-Studio-RC2-Web
+          path: |
+            MOWJ-Studio-RC2-Web.zip
+            MOWJ-Studio-RC2-Web.zip.sha256
+          if-no-files-found: error
