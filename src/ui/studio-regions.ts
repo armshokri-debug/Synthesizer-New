@@ -551,7 +551,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     }
     if (!(event.target instanceof HTMLElement)) return;
     const target = event.target;
-    if (target.closest("input, select, textarea, [contenteditable]")) return;
+    if (target.closest("input, select, textarea, [contenteditable], [data-auto-dock-track]")) return;
     const modifier = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     const noteEditor = target.closest("#st-piano-roll");

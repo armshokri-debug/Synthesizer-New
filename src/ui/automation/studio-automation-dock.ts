@@ -18,7 +18,7 @@ import {
 import { mixerParamDefs, type AutomationParamDef, type AutomationPoint } from "../../studio/automation/model";
 import { escapeHtml } from "../../engine/params";
 
-interface PianoAutomationView {paramId:string;grid:number;width:number}
+interface PianoAutomationView {paramId:string;grid:number;width:number;surface?:"arrangement"}
 export function renderAutomationModeHtml():string{
   // The non-candidate renderers must not advertise unqualified write modes.
   if(import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION!=="1"&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE!=="1")return "";
@@ -45,7 +45,7 @@ export function renderStudioAutomationHtml(trackId: string, color: string, piano
     };
     lanes.push(renderAutomationLaneHtml(spec));
   }
-  return `<div class="st-auto-dock${piano?" st-pr-auto-dock":""}" id="${piano?"st-pr-auto-dock":"st-auto-dock"}" data-auto-dock-track="${escapeHtml(trackId)}" data-auto-generation="${generation}" data-auto-grid="${piano?.grid??120}"${piano?` data-auto-param-filter="${escapeHtml(piano.paramId)}" data-auto-width="${piano.width}" style="width:${piano.width}px;--clip-color:${color}"`:""}>
+  return `<div class="st-auto-dock${piano?" st-pr-auto-dock":""}${piano?.surface==="arrangement"?" st-arr-auto-dock":""}" id="${piano?.surface==="arrangement"?"st-arr-auto-dock":piano?"st-pr-auto-dock":"st-auto-dock"}" data-auto-dock-track="${escapeHtml(trackId)}" data-auto-generation="${generation}" data-auto-grid="${piano?.grid??120}"${piano?` data-auto-param-filter="${escapeHtml(piano.paramId)}" data-auto-width="${piano.width}"${piano.surface?` data-auto-surface="${piano.surface}"`:""} style="width:${piano.width>0?piano.width+"px":"100%"};--clip-color:${color}"`:""}>
     <div class="st-auto-dock-head">
       <span class="st-auto-dock-title">${piano?"Track automation":"Automation"}</span>
       ${piano?renderAutomationModeHtml():""}
@@ -125,7 +125,7 @@ function lanePoints(trackId: string, paramId: string): AutomationPoint[] {
 function onModeChange(event:Event):void{
   const target=event.target;
   if(!(target instanceof HTMLSelectElement)||!target.matches("[data-auto-record-mode]"))return;
-  if(!target.closest("#st-mixer,#st-pr-auto-dock"))return;
+  if(!target.closest("#st-mixer,#st-pr-auto-dock,#st-arr-auto-dock"))return;
   const value=target.value;
   if(!["off","read","touch","latch"].includes(value))return;
   try{
@@ -157,7 +157,7 @@ function onDockClick(event: MouseEvent): void {
 
 function onPointerDown(event: PointerEvent): void {
   const lane = dockLaneOf(event.target);
-  if (!lane || event.button !== 0) return;
+  if (!lane || event.button !== 0 || drag || !studioEngine.isActive() || studioEngine.isProjectMutationPending()) return;
   const target = event.target as HTMLElement;
   const pointEl = target.closest<HTMLElement>("[data-auto-point]");
   const tick = pointEl ? Math.round(Number(pointEl.dataset.autoPoint)) : -1;
@@ -240,8 +240,15 @@ function onPointerCancel(event:PointerEvent):void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
-  if(event.key==="Escape"&&drag){onPointerCancel({pointerId:drag.pointer} as PointerEvent);return;}
+  if(event.key==="Escape"&&drag){onPointerCancel({pointerId:drag.pointer} as PointerEvent);event.preventDefault();event.stopImmediatePropagation();return;}
   const lane = dockLaneOf(event.target);
+  if(lane&&(event.metaKey||event.ctrlKey)&&["z","y"].includes(event.key.toLowerCase())){
+    event.preventDefault();event.stopImmediatePropagation();
+    try{if(event.shiftKey||event.key.toLowerCase()==="y")studioEngine.automationRedo(currentGeneration());
+      else studioEngine.automationUndo(currentGeneration());rerenderDock();}
+    catch(error){reportError(error);}
+    return;
+  }
   if (!lane || selectedTick === null || !selectedScope ||
       selectedScope.generation!==currentGeneration() ||
       lane.trackId!==selectedScope.trackId || lane.paramId!==selectedScope.paramId) return;
@@ -283,7 +290,7 @@ function rerenderDock(): void {
     const trackId=dock.dataset.autoDockTrack;
     if(!trackId||Number(dock.dataset.autoGeneration)!==currentGeneration()||trackId!==studioEngine.getFocusedTrack().id)continue;
     const color=getComputedStyle(dock).getPropertyValue("--clip-color").trim()||"#f0a233";
-    const piano=dock.dataset.autoParamFilter?{paramId:dock.dataset.autoParamFilter,grid:Number(dock.dataset.autoGrid),width:Number(dock.dataset.autoWidth)}:undefined;
+    const piano=dock.dataset.autoParamFilter?{paramId:dock.dataset.autoParamFilter,grid:Number(dock.dataset.autoGrid),width:Number(dock.dataset.autoWidth),surface:dock.dataset.autoSurface==="arrangement"?"arrangement" as const:undefined}:undefined;
     const parent=dock.parentElement,scrollLeft=parent?.scrollLeft??0;
     dock.outerHTML=renderStudioAutomationHtml(trackId,color,piano);
     if(parent)parent.scrollLeft=scrollLeft;
