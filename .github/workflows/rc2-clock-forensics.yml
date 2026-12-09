@@ -2,6 +2,9 @@ name: RC2 independent render clock and PCM forensic control (no deployment)
 on:
   push:
     branches: [diagnostics/rc2-render-clock]
+    paths:
+      - 'scripts/rc2-render-clock-control.mjs'
+      - '.github/workflows/rc2-clock-forensics.yml'
 permissions:
   contents: read
 jobs:
