@@ -1,0 +1,58 @@
+name: RC2 source-owned sample sequence proof (no deployment)
+on:
+  push:
+    branches: [diagnostics/rc2-render-clock]
+    paths:
+      - 'diagnostics/renderer-*'
+      - '.github/workflows/rc2-renderer-sequence.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        rate: [44100, 48000]
+        mode: [steady, churn]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test exact sample identity and strict negative cases
+        run: node diagnostics/renderer-capture-sequence.test.mjs
+      - name: Install pinned compiler and fixture dependencies
+        run: |
+          set -euo pipefail
+          npm ci
+          npm install --prefix "$RUNNER_TEMP/fixture-ts" --no-save --ignore-scripts --no-audit --no-fund typescript@5.9.3
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+      - name: Build exact current DSP and actual V1 project fixture
+        run: |
+          set -eo pipefail
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash native/web/build.sh "$RUNNER_TEMP/assets"
+          export SY1_TYPESCRIPT_PATH="$RUNNER_TEMP/fixture-ts/node_modules/typescript/lib/typescript.js"
+          node --experimental-loader ./scripts/control-fixture-loader.mjs scripts/native-studio-payload-fixture.ts "$RUNNER_TEMP/project.json" --legacy
+      - name: Verify actual source and receiver PCM with independent ordinal
+        env:
+          PW_ROOT: ${{ runner.temp }}/browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          node diagnostics/renderer-sequence-browser.mjs "$RUNNER_TEMP/assets" "$RUNNER_TEMP/project.json" ${{ matrix.rate }} ${{ matrix.mode }} 2>&1 | tee renderer-sequence.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renderer-sequence-${{ matrix.rate }}-${{ matrix.mode }}
+          path: |
+            renderer-sequence.json
+            renderer-sequence.log
+          if-no-files-found: warn
