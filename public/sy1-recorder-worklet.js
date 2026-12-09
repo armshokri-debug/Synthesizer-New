@@ -6,6 +6,8 @@ class SY1Recorder extends AudioWorkletProcessor {
     this.previousTime = null;
     this.scheduled = options?.processorOptions?.scheduled === true;
     this.readySent = false; this.startFrame = null;
+    this.sequence = options?.processorOptions?.sequence === true;
+    this.sequenceNext = null; this.sequenceRawEnd = null; this.sequenceClockGaps = 0;
     this.pooled = options?.processorOptions?.pooled === true;
     // External devices can change render timing while their graph is opening.
     // Establish a continuous input clock BEFORE declaring the take started.
@@ -16,7 +18,10 @@ class SY1Recorder extends AudioWorkletProcessor {
     this.pool = this.pooled ? Array.from({length: 8}, () => [new Float32Array(8192), new Float32Array(8192)]) : [];
     this.l = new Float32Array(8192); this.r = new Float32Array(8192);
     this.port.onmessage = (e) => {
-      if (e.data === "stop") { this.flush(true); this.on = false; this.port.postMessage({ done: true }); }
+      if (e.data === "stop") {
+        this.flush(true);this.on=false;
+        this.port.postMessage(this.sequence?{error:"Sequence capture cancelled without renderer stop receipt"}:{done:true});
+      }
       else if (this.on && e.data?.type === "startAt") {
         const frame = e.data.frame;
         if (!this.scheduled || this.startFrame !== null || !Number.isSafeInteger(frame) || frame < 0) {
@@ -56,7 +61,50 @@ class SY1Recorder extends AudioWorkletProcessor {
       this.n = 0;
     }
   }
+  processSequence(inputs,outputs) {
+    if(!this.on)return false;
+    const [L,R]=inputs[0]??[],[lo,hi]=inputs[1]??[];
+    const n=outputs?.[0]?.[0]?.length??0;
+    const raw=typeof currentFrame==="number"?currentFrame:Math.round(currentTime*sampleRate);
+    const fail=(error)=>{
+      this.flush(true);this.on=false;
+      this.port.postMessage({error,sequence:true,clockGaps:this.sequenceClockGaps});return false;
+    };
+    if(!this.readySent&&(!lo||!hi||!lo[0]||!hi[0]))return true;
+    if(!n||!L||!R||!lo||!hi||L.length!==n||R.length!==n||lo.length!==n||hi.length!==n)
+      return fail("Missing or malformed Studio sequence input");
+    if(this.sequenceRawEnd!==null&&raw!==this.sequenceRawEnd)this.sequenceClockGaps++;
+    this.sequenceRawEnd=raw+n;
+    for(let i=0;i<n;i++){
+      const low=lo[i]*65536-1,high=Math.abs(hi[i])*65536-1;
+      if(!Number.isInteger(low)||!Number.isInteger(high)||low<0||high<0||low>=65536||high>=65536)
+        return fail("Invalid Studio sample identity");
+      const frame=high*65536+low,active=hi[i]<0;
+      if(this.sequenceNext!==null&&frame!==this.sequenceNext)
+        return fail("Studio sample sequence discontinuity; recording stopped safely");
+      this.sequenceNext=frame+1;
+      if(!this.readySent){
+        if(active)return fail("Studio capture began before receiver readiness");
+        this.readySent=true;this.port.postMessage({ready:true});
+      }
+      if(!active){
+        if(!this.first){
+          this.flush(true);this.on=false;
+          this.port.postMessage({done:true,endOrdinal:frame,clockGaps:this.sequenceClockGaps});return false;
+        }
+        continue;
+      }
+      if(!Number.isFinite(L[i])||!Number.isFinite(R[i]))return fail("Non-finite Studio capture PCM");
+      if(this.first){this.first=false;this.port.postMessage({start:frame/sampleRate,frame,sequence:true});}
+      if(!this.n)this.chunkFrame=frame;
+      this.l[this.n]=L[i];this.r[this.n]=R[i];this.n++;
+      if(this.n===this.l.length){this.flush();if(!this.on)return false;}
+    }
+    if(this.n>=8064)this.flush();
+    return this.on;
+  }
   process(inputs, outputs) {
+    if(this.sequence)return this.processSequence(inputs,outputs);
     if (!this.on) return false;
     const inp = inputs[0];
     const L = inp && inp[0], R = inp && (inp[1] || inp[0]);

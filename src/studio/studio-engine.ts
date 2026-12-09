@@ -118,6 +118,10 @@ interface LiveRecorderSession {
   startAt: number | null;
   cancelReady?: () => void;
   scheduled?: boolean;
+  sequenceTransport?: SharedStudioTransport;
+  disconnectMarker?: ()=>void;
+  sequenceDone?: boolean;
+  sequenceEndOrdinal?: number;
 }
 
 export interface ScheduledDispatchRecord {
@@ -814,7 +818,7 @@ export class SY1StudioEngine {
           const rec=this.recorder;
           if(rec.captureFault)throw Error(rec.captureFault);
           rec.startAt=startAt;
-          if(rec.scheduled)rec.node.port.postMessage({type:"startAt",frame:transport.startFrame});
+          if(rec.scheduled&&!rec.sequenceTransport)rec.node.port.postMessage({type:"startAt",frame:transport.startFrame});
         }
         this.sharedDrumTake=transport.createDrumTake();
       }
@@ -2077,6 +2081,10 @@ export class SY1StudioEngine {
       if(shared&&this.sharedTransport){
         this.sharedRecordingCycle=this.sharedTransport.position.cycle;
         this.sharedTransport.setCapture(true);
+        if(this.playing&&this.recorder?.sequenceTransport){
+          await this.sharedTransport.armSequenceCapture(true);
+          if(epoch!==this.transportEpoch)return;
+        }
       }
       // Only recording targets return to the existing capture/overdub path.
       // Backing tracks retain their audio-clock scores during punch-in.
@@ -3061,14 +3069,15 @@ export class SY1StudioEngine {
     if(!ok&&shared&&epoch===this.transportEpoch)ok=await ensureRecorderWorklet(ctx);
     if (!ok || epoch!==this.transportEpoch || this.recorder) return false;
 
+    const sequenceTransport=shared&&this.sharedTransport?.sequenceCapture?this.sharedTransport:undefined;
     const node = new AudioWorkletNode(ctx, "sy1-recorder", {
-      numberOfInputs: 1,
+      numberOfInputs: sequenceTransport?2:1,
       numberOfOutputs: 1,
       outputChannelCount: [1],
       channelCount: 2,
       channelCountMode: "explicit",
       channelInterpretation: "speakers",
-      processorOptions: { pooled: this.sharedTransportActive(), scheduled }
+      processorOptions: { pooled: this.sharedTransportActive(), scheduled, sequence:!!sequenceTransport }
     });
     const sink = ctx.createGain();
     sink.gain.value = 0;
@@ -3083,6 +3092,7 @@ export class SY1StudioEngine {
       bpm: this.bpm,
       firstFrame:null,
       scheduled,
+      sequenceTransport,
       startAt:null
     };
 
@@ -3103,12 +3113,13 @@ export class SY1StudioEngine {
     node.onprocessorerror=()=>fault("Studio WAV processor failed");
     node.port.onmessage = (e) => {
       const d = e.data;
-      if(d?.ready===true && scheduled){settleReady?.(true);return;}
+      if(d?.ready===true && (scheduled||sequenceTransport)){settleReady?.(true);return;}
+      if(d?.done&&sequenceTransport){rec.sequenceDone=true;rec.sequenceEndOrdinal=d.endOrdinal;}
       if(d && Number.isFinite(d.start)){
         if(rec.firstFrame!==null || !Number.isSafeInteger(d.frame) || d.frame<0){
           fault("Invalid WAV capture start frame");return;
         }
-        if(scheduled && (rec.startAt===null || d.frame!==Math.round(rec.startAt*ctx.sampleRate))){
+        if(scheduled && !sequenceTransport && (rec.startAt===null || d.frame!==Math.round(rec.startAt*ctx.sampleRate))){
           fault("WAV capture did not start at the scheduled renderer frame");return;
         }
         rec.firstFrame=d.frame;
@@ -3160,7 +3171,8 @@ export class SY1StudioEngine {
 
     this.recorder = rec;
     try{
-      source.connect(node);
+      source.connect(node,0,0);
+      if(sequenceTransport)rec.disconnectMarker=sequenceTransport.connectCaptureMarker(node);
       node.connect(sink);
       sink.connect(ctx.destination);
     }catch(error){
@@ -3176,6 +3188,11 @@ export class SY1StudioEngine {
     if(!ready||epoch!==this.transportEpoch||this.recorder!==rec){
       if(this.recorder===rec)await this.stopLiveMixRecorder();
       return false;
+    }
+    if(sequenceTransport&&scheduled){
+      try{await sequenceTransport.armSequenceCapture(false);}
+      catch(error){if(this.recorder===rec)await this.stopLiveMixRecorder();throw error;}
+      if(epoch!==this.transportEpoch||this.recorder!==rec)return false;
     }
     return true;
   }
@@ -3197,13 +3214,23 @@ export class SY1StudioEngine {
         try {
           rec.node.port.onmessage = null;
           rec.node.port.onmessageerror = null;
+          rec.disconnectMarker?.();
           try { rec.source.disconnect(rec.node); } catch {}
           try { rec.node.disconnect(); } catch {}
           try { rec.sink.disconnect(); } catch {}
           try { rec.node.port.close(); } catch {}
-          const trimmed=rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
-            ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),endFrame)
-            : {chunks:[[],[]],frames:0,missingFrames:0};
+          const seq=rec.sequenceTransport;
+          const startOrdinal=seq?.sequenceStartOrdinal,stopOrdinal=seq?.sequenceStopOrdinal;
+          const exactSequence=!!seq&&acknowledged&&!rec.captureFault&&rec.sequenceDone&&
+            startOrdinal!=null&&stopOrdinal!=null&&stopOrdinal>startOrdinal&&
+            rec.firstFrame===startOrdinal&&rec.sequenceEndOrdinal===stopOrdinal&&rec.frames===stopOrdinal-startOrdinal;
+          const trimmed=seq
+            ? exactSequence?{chunks:rec.chunks,frames:rec.frames,missingFrames:0}:{chunks:[[],[]],frames:0,missingFrames:0}
+            : rec.firstFrame!==null&&rec.startAt!==null&&endAt>rec.startAt
+              ? trimCaptureWindow(rec.chunks,rec.firstFrame,Math.round(rec.startAt*rate),endFrame)
+              : {chunks:[[],[]],frames:0,missingFrames:0};
+          if(seq&&!exactSequence&&(rec.firstFrame!==null||startOrdinal!=null)&&!rec.captureFault)
+            rec.captureFault="Studio sample sequence did not match both renderer boundary receipts";
           if(rec.captureFault)this.liveRecWarning=rec.captureFault;
           if(!acknowledged&&!rec.captureFault&&rec.startAt!==null)this.liveRecWarning="WAV recorder stop acknowledgement missing; partial capture retained";
           if(trimmed.missingFrames>0)this.liveRecWarning=(this.liveRecWarning?this.liveRecWarning+'; ':'')+'Recording audio was incomplete; missing '+trimmed.missingFrames+' frames';
@@ -3224,6 +3251,7 @@ export class SY1StudioEngine {
       // A reported processor fault is terminal; its preceding PCM messages
       // have already arrived in port order. Never wait for a dead processor.
       if(rec.captureFault){finish();return;}
+      if(rec.sequenceTransport&&rec.sequenceDone){finish(true);return;}
       const prev=rec.node.port.onmessage;
       rec.node.port.onmessage=(event)=>{
         if(prev)(prev as any).call(rec.node.port,event);
@@ -3236,8 +3264,11 @@ export class SY1StudioEngine {
       // No extra capture is counted: trimCaptureWindow enforces [start,end).
       timer=setTimeout(()=>finish(),2000);
       try {
-        rec.node.port.postMessage(rec.startAt!==null&&Number.isSafeInteger(endFrame)&&endFrame>=0
-          ? {type:"stopAt",frame:endFrame} : "stop");
+        if(!rec.sequenceTransport)
+          rec.node.port.postMessage(rec.startAt!==null&&Number.isSafeInteger(endFrame)&&endFrame>=0
+            ? {type:"stopAt",frame:endFrame} : "stop");
+        else if(rec.sequenceTransport.sequenceStopOrdinal===null&&rec.startAt===null)
+          rec.node.port.postMessage("stop");
       } catch {finish();}
     });
   }
