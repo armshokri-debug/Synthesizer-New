@@ -158,6 +158,15 @@ function installMixerDisclosure():void{
   // Register only after the actual document event API is available.
   if(disclosureInstalled||typeof document==="undefined"||typeof document.addEventListener!=="function")return;
   disclosureInstalled=true;
+  // Capture the intended state synchronously: Chromium can defer the toggle event
+  // until after a focused-track rerender replaces the details element.
+  document.addEventListener("click",event=>{
+    const target=event.target;
+    if(!(target instanceof Element))return;
+    const summary=target.closest("#st-mixer .st-mix-auto-details > summary");
+    const details=summary?.parentElement;
+    if(details instanceof HTMLDetailsElement)automationExpanded=!details.open;
+  },true);
   document.addEventListener("toggle",event=>{
     const target=event.target;
     if(target instanceof HTMLDetailsElement&&target.isConnected&&target.matches("#st-mixer .st-mix-auto-details"))
