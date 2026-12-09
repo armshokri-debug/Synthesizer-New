@@ -623,7 +623,33 @@ export class SY1StudioEngine {
       }).catch(()=>{if(this.sharedStandby===entry){this.clearSharedStandby();this.completeOpeningPreparation(false);}});
     },delay);
   }
-  private sharedDrumPreview: { id: string; transport: SharedStudioTransport; unsubscribe: () => void } | null = null;
+  private sharedDrumPreview: {
+    id:string;transport:SharedStudioTransport;unsubscribe:()=>void;
+    ready:boolean;dirty:boolean;refresh:ReturnType<typeof setTimeout>|null;
+  } | null = null;
+
+  private queueSharedDrumPreviewRefresh():void {
+    const preview=this.sharedDrumPreview;
+    if(!preview)return;
+    if(!this.getTrack(preview.id)?.isDrumTrack()){this.stopDrumPreview();return;}
+    preview.dirty=true;
+    // Do not rebuild an in-flight graph or synchronously resubscribe during
+    // a track notification. Coalesce a scrub into the newest track snapshot.
+    if(!preview.ready)return;
+    if(preview.refresh!==null)clearTimeout(preview.refresh);
+    preview.refresh=setTimeout(()=>{
+      preview.refresh=null;
+      if(this.sharedDrumPreview!==preview||!preview.dirty)return;
+      if(this.playing||this.recording||this.preparingRecord||!this.getTrack(preview.id)?.isDrumTrack()){
+        this.stopDrumPreview();return;
+      }
+      try{this.startDrumPreview(preview.id);}
+      catch(reason){
+        this.stopDrumPreview();
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:reason instanceof Error?reason.message:String(reason)}));
+      }
+    },120);
+  }
   private sharedPreparing = false;
   private capturingSharedEvent = false;
   private sharedStopping: Promise<void> | null = null;
@@ -1763,6 +1789,7 @@ export class SY1StudioEngine {
     }
     this.bpm = nextBpm;
     for (const t of this.tracks) t.syncTempo(nextBpm);
+    this.queueSharedDrumPreviewRefresh();
     this.notify();
   }
 
@@ -2460,10 +2487,18 @@ export class SY1StudioEngine {
         }));
       }, project);
       const unsubscribe = track.onChange(() => {
-        if (this.sharedDrumPreview?.transport === transport) this.startDrumPreview(id);
+        if (this.sharedDrumPreview?.transport === transport) this.queueSharedDrumPreviewRefresh();
       });
-      this.sharedDrumPreview = { id, transport, unsubscribe };
-      void context.resume().then(() => transport.start(0, 0)).catch(reason => {
+      const preview={id,transport,unsubscribe,ready:false,dirty:false,refresh:null as ReturnType<typeof setTimeout>|null};
+      this.sharedDrumPreview=preview;
+      void context.resume().then(() => {
+        if(this.sharedDrumPreview!==preview)return;
+        return transport.start(0,0);
+      }).then(()=>{
+        if(this.sharedDrumPreview!==preview)return;
+        preview.ready=true;
+        if(preview.dirty)this.queueSharedDrumPreviewRefresh();
+      }).catch(reason => {
         if (this.sharedDrumPreview?.transport === transport) {
           this.stopDrumPreview();
           this.sharedError(reason);
@@ -2502,6 +2537,7 @@ export class SY1StudioEngine {
     if (this.sharedDrumPreview) {
       const preview = this.sharedDrumPreview;
       this.sharedDrumPreview = null;
+      if(preview.refresh!==null)clearTimeout(preview.refresh);
       preview.unsubscribe();
       preview.transport.dispose();
       this.notify();

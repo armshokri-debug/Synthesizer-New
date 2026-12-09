@@ -155,7 +155,10 @@ export class SY1TrackEngine {
 
   private emitChange(contentChanged = true): void {
     if (contentChanged) this.changeRevision++;
-    this.listeners.forEach((cb) => cb());
+    // A listener may remove itself and subscribe its successor. Iterating the
+    // live Set would revisit that successor indefinitely (drum preview edits).
+    // New subscriptions belong to the next notification, removed ones stay removed.
+    for (const cb of [...this.listeners]) if(this.listeners.has(cb)) cb();
   }
 
   private teardownEngineNodes(): void {
@@ -491,6 +494,11 @@ export class SY1TrackEngine {
     if (!fromPreset && !internal && nextVal === before && key !== "lfoSync") {
       return;
     }
+    // A sound edit changes presetId to "custom". Materialize the currently
+    // selected groove first, so the factory pattern cannot disappear.
+    if(!fromPreset&&!internal&&key!=="hold"&&key!=="oriental"&&this.isDrumTrack()&&
+       !normalizeTrackDrumBank(this.patch[STUDIO_DRUM_BANK_KEY]))
+      this.patch[STUDIO_DRUM_BANK_KEY]=this.getTrackDrumBank();
     this.patch[key] = nextVal;
     if (key === "arpOn" && nextVal !== "on") this.liveArpeggiator.stop(true);
     if (key === "arpOn" && nextVal === "on") this.releaseSustained(0);
