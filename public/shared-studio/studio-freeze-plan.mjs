@@ -149,7 +149,8 @@ export function createFreezeWorkerClient(module,workerURL){
     if(m.type==='frozen'){
       if(m.frozen.name)files.add(m.frozen.name);
       p.resolve(m.frozen);
-    }else if(m.type==='tables')p.resolve(m.tables);
+    }else if(m.type==='stem')p.resolve(m.stem);
+    else if(m.type==='tables')p.resolve(m.tables);
     else if(m.type==='graph')p.resolve({memory:m.memory,owner:m.owner});
     else if(m.type==='qualified')p.resolve({budget:m.budget,timings:m.timings});
     else p.reject(Error(m.reason??'Freeze Worker failure'));
@@ -174,6 +175,10 @@ export function createFreezeWorkerClient(module,workerURL){
     qualify(project,rate,budget,tables,profile){
       if(closed||pending)throw Error('Freeze Worker unavailable');
       return request({type:'qualify',project,rate,budget,tables,profile});
+    },
+    renderStem(rate,bpm,frames,track){
+      if(closed||pending)throw Error('Stem Worker unavailable');
+      return request({type:'stem',rate,bpm,frames,track});
     },
     async render(renderRequest){
       if(closed||pending)throw Error('Freeze Worker unavailable');

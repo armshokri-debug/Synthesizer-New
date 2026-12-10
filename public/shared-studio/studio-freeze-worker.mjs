@@ -3,12 +3,13 @@
 // the asset when its notes, patch, automation, tempo or sample rate changes.
 import {FREEZE_PAGE_FRAMES,FREEZE_BANK_SLOTS,splitPreparedAutomation} from './studio-freeze-plan.mjs';
 import {buildStudioTables,createStudioWasm} from './studio-wasm.mjs';
-function renderTrack(module, rate, bpm, frames, track, consume, tables) {
+function renderTrack(module, rate, bpm, frames, track, consume, tables, stem=false) {
   if(!Number.isInteger(frames)||frames<1||!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||frames>Math.floor(2049*60*rate/bpm)||track?.frozen)throw Error('Invalid freeze request');
   // Bake qualified device lanes into pre-fader sound. Mixer automation
   // stays on the mix graph; neither drop nor double-apply a lane.
   const {device}=splitPreparedAutomation(track);
-  const source={...track,automation:Object.keys(device).length?device:undefined,volume:1,pan:0,mute:false,solo:false,midiChannel:0};
+  const source={...track,automation:stem?track.automation:Object.keys(device).length?device:undefined,
+    volume:stem?track.volume:1,pan:stem?track.pan:0,mute:false,solo:false,midiChannel:0};
   const engine=createStudioWasm(module,rate,{format:'sy1-native-studio-playback',version:1,tracks:[source],focusedTrackIndex:0,masterTrimDb:0},undefined,tables);
   try {
     const capacity=Math.min(FREEZE_PAGE_FRAMES,frames);
@@ -26,6 +27,20 @@ export function renderFrozenTrack(module,rate,bpm,frames,track,tables){
   if(!Number.isInteger(frames)||frames<1||frames>128*1024*1024/8)throw Error('Invalid in-memory freeze duration');
   const left=new Float32Array(frames),right=new Float32Array(frames);
   renderTrack(module,rate,bpm,frames,track,(at,l,r)=>{left.set(l,at);right.set(r,at);},tables);
+  return {rate,bpm,left,right};
+}
+// Post-channel-fader and pan, pre-master, no output protection/normalization.
+// Reject unrepresentable PCM instead of silently clipping a 24-bit export.
+export function renderExportStem(module,rate,bpm,frames,track,tables){
+  if(!Number.isInteger(frames)||frames<1||frames>128*1024*1024/8)throw Error('Invalid stem duration');
+  const left=new Float32Array(frames),right=new Float32Array(frames);
+  renderTrack(module,rate,bpm,frames,track,(at,l,r)=>{
+    for(let i=0;i<l.length;i++){
+      if(!Number.isFinite(l[i])||!Number.isFinite(r[i]))throw Error('Non-finite stem PCM');
+      if(Math.abs(l[i])>1||Math.abs(r[i])>1)throw Error('Stem exceeds 0 dBFS; lower channel gain and retry');
+    }
+    left.set(l,at);right.set(r,at);
+  },tables,true);
   return {rate,bpm,left,right};
 }
 function qualifyLiveTracks(module,rate,project,minimum,tables,mark){
@@ -154,6 +169,11 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
         const budget=qualifyLiveTracks(m.module,m.rate,m.project,m.budget,oscillatorTables,mark);
         mark?.('workerReply');
         self.postMessage({type:'qualified',id:m.id,budget,timings});
+        return;
+      }
+      if(m.type==='stem'){
+        const stem=renderExportStem(m.module,m.rate,m.bpm,m.frames,m.track,oscillatorTables);
+        self.postMessage({type:'stem',id:m.id,stem},[stem.left.buffer,stem.right.buffer]);
         return;
       }
       const frozen=m.directory?await renderFile(m,oscillatorTables):renderFrozenTrack(m.module,m.rate,m.bpm,m.frames,m.track,oscillatorTables);

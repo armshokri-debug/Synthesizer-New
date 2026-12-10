@@ -35,7 +35,7 @@ import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-
 import { prepareStudioModules, prepareStudioWorklet } from "../engine/shared/studio-node.mjs";
 import { MAX_WEB_LIVE, DEVICE_AUTOMATION_TARGETS, splitPreparedAutomation } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
-import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
+import {renderSharedArrangement,createSharedStemRenderer} from "../engine/shared/studio-offline.mjs";
 import { preparedPlayback, preparedTrack, type PreparedMacroBinding } from "./prepared-playback";
 import { encodeStudioMidi } from "./midi-io";
 import {
@@ -226,6 +226,7 @@ export class SY1StudioEngine {
   private sharedStandby:{transport:SharedStudioTransport;ready:boolean;context:AudioContext;pending:Promise<void>}|null=null;
   private sharedStandbyTimer:ReturnType<typeof setTimeout>|null=null;
   private projectMutation=false;
+  private sharedStemExporting=false;
   readonly projectSession = new ProjectSession();
   private projectAutomation: ProjectAutomation | undefined;
   /** Stopped-only, generation-checked transaction. Renderer activation is a separate gate. */
@@ -1918,6 +1919,7 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
+    if(this.sharedStemExporting)throw Error('Finish stem export before starting playback.');
     // Only exact qualified shared candidates may render device lanes.
     if(this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1")
       this.assertSharedAutomationRenderer();
@@ -1996,6 +1998,7 @@ export class SY1StudioEngine {
   }
 
   async record(options: { midiOnly?: boolean; patternTrackId?: string; onStart?: (at: number) => void } = {}): Promise<void> {
+    if(this.sharedStemExporting)throw Error("Finish stem export before recording.");
     const sharedAutomationCandidate=this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1";
     const recordingAutomation=this.automationRecordModeValue==="touch"||this.automationRecordModeValue==="latch";
     if(this.nativeSession&&recordingAutomation&&import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE!=="1")
@@ -3987,6 +3990,7 @@ export class SY1StudioEngine {
     includeMuted?: boolean;
     onProgress?: (done: number, total: number, trackName: string) => void;
   } = {}): Promise<StudioStemTake[]> {
+    if(this.hasDeviceAutomation()&&this.isDeviceAutomationEnabled())return this.bounceSharedDeviceStemsWav(options);
     this.assertLocalAutomationRenderer();
     if(this.nativeSession)throw Error("Native stem bounce is not available in this candidate");
     const sampleRate = options.sampleRate || getAudioCtxIfAny()?.sampleRate || 48000;
@@ -4037,6 +4041,60 @@ export class SY1StudioEngine {
 
     if (options.onProgress) options.onProgress(targets.length, targets.length, "Done");
     return stems;
+  }
+
+  private async bounceSharedDeviceStemsWav(options:{
+    sampleRate?:number;bars?:number;tailSec?:number;includeMuted?:boolean;
+    onProgress?:(done:number,total:number,trackName:string)=>void
+  }):Promise<StudioStemTake[]>{
+    if(this.sharedStemExporting||this.projectMutation||this.playing||this.recording||
+       this.preparingRecord||this.finalizingRecord||this.sharedPreparing||this.sharedStopping)
+      throw Error("Stop Studio before exporting device automation stems.");
+    this.assertSharedAutomationRenderer();
+    const generation=this.projectSession.getGeneration();
+    // Freeze the entire export request before the first asynchronous operation.
+    const project=structuredClone(this.exportSharedPlayback()),editable=project.editableProject;
+    const rate=options.sampleRate??getAudioCtxIfAny()?.sampleRate??48000,bpm=editable.bpm;
+    if(!Number.isSafeInteger(rate)||rate<8000||rate>192000)throw Error("Invalid stem sample rate");
+    // First qualified contract: full arrangement with no added tail. Do not
+    // silently ignore caller-specified truncation or tail settings.
+    if((options.bars!==undefined&&options.bars!==editable.bars)||(options.tailSec??0)!==0)
+      throw Error("Device automation stem export currently supports the full arrangement without extra tail.");
+    const frames=Math.ceil(editable.bars*4*60*rate/bpm);
+    const anySolo=project.tracks.some(t=>t.solo);
+    const targets=project.tracks.filter(t=>options.includeMuted||(anySolo?t.solo:!t.mute));
+    if(!targets.length)throw Error("No audible tracks to export as stems.");
+    if(!Number.isSafeInteger(frames)||frames<1||frames*8>128*1024*1024||
+       (frames*6+44)*targets.length>128*1024*1024)
+      throw Error("Stem batch exceeds the 128 MiB export budget. Export fewer tracks or a shorter arrangement.");
+    const current=()=>{
+      if(this.projectMutation||this.projectSession.getGeneration()!==generation)
+        throw Error("Stem export superseded by a project change.");
+    };
+    this.sharedStemExporting=true;
+    let renderer:Awaited<ReturnType<typeof createSharedStemRenderer>>|undefined;
+    try{
+      this.stopDrumPreview();this.clearSharedStandby();
+      renderer=await createSharedStemRenderer();current();
+      const stems:StudioStemTake[]=[];
+      for(const [index,track] of targets.entries()){
+        const metadata=editable.tracks.find(t=>t.id===track.trackId);
+        if(!metadata)throw Error("Stem track disappeared from snapshot");
+        options.onProgress?.(index,targets.length,metadata.name);
+        current();
+        const pcm=await renderer.render(rate,bpm,frames,track);current();
+        if(pcm.rate!==rate||pcm.bpm!==bpm||!(pcm.left instanceof Float32Array)||
+           !(pcm.right instanceof Float32Array)||pcm.left.length!==frames||pcm.right.length!==frames)
+          throw Error("Incomplete shared stem response");
+        const wav=encodeWav([[pcm.left],[pcm.right]],frames,rate);
+        if(wav.size!==44+frames*6)throw Error("Invalid encoded stem length");
+        stems.push({wav,sampleRate:rate,durationSec:frames/rate,frames,bpm,kind:"stem",createdAt:Date.now(),
+          trackId:metadata.id,trackName:metadata.name,presetName:metadata.presetName,
+          filename:`${slugifyFilename(editable.name)}-${String(index+1).padStart(2,"0")}-${slugifyFilename(metadata.name)}-${slugifyFilename(metadata.presetName)}-${Math.round(bpm)}bpm-24bit.wav`});
+      }
+      current();options.onProgress?.(targets.length,targets.length,"Done");current();
+      return stems;
+    }finally{renderer?.dispose();this.sharedStemExporting=false;}
   }
 
   /** Lightweight playhead position readout for 60 Hz rAF without allocating a full StudioTransportSnapshot. */
