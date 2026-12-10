@@ -7,6 +7,46 @@ export const FREEZE_BYTES = 128 * 1024 * 1024;
 // Resource ceiling for the fixed 256 MiB WASM arena, independent of CPU policy.
 export const MAX_WEB_LIVE = 16;
 const fail = reason => { throw Error(reason); };
+// Prepared-only capability gate. Editable project serialization cannot
+// enable device lanes until its renderer, UI and migration are qualified.
+// IDs/ranges mirror studioDeviceAutomationDefs in studio_automation.hpp.
+export const DEVICE_AUTOMATION_TARGETS=Object.freeze({
+  "instrument:cutoff":Object.freeze({id:0,key:"cutoff",min:40,max:18000}),
+  "fx:delayMix":Object.freeze({id:1,key:"delayMix",min:0,max:1}),
+  "fx:revMix":Object.freeze({id:2,key:"revMix",min:0,max:1})
+});
+export function splitPreparedAutomation(track,totalTicks=512*4*480){
+  const mixer=Object.create(null),device=Object.create(null);
+  let count=0;
+  if(!Number.isSafeInteger(totalTicks)||totalTicks<1||totalTicks>512*4*480)fail("Invalid automation project length");
+  if(track.automation===undefined)return {mixer,device,count};
+  const lanes=track.automation;
+  if(!lanes||typeof lanes!=="object"||Array.isArray(lanes)||!Object.keys(lanes).length)fail("Invalid prepared automation");
+  for(const [param,points] of Object.entries(lanes)){
+    const mix=param==="volume"||param==="pan";
+    const def=mix?{min:param==="pan"?-1:0,max:1}:Object.hasOwn(DEVICE_AUTOMATION_TARGETS,param)?DEVICE_AUTOMATION_TARGETS[param]:null;
+    if(!def||(!mix&&(track.deviceAutomationVersion!==1||track.frozen))||
+       !Array.isArray(points)||!points.length||points.length>4096||(count+=points.length)>65536)
+      fail("Invalid or unsupported prepared automation lane");
+    if(!mix){
+      const patch=track.nativePatch?.patch,base=patch?.[def.key];
+      if(!Number.isFinite(base)||base<def.min||base>def.max||
+        (def.key==="cutoff"&&(track.nativePatch?.drumModel||["kashan","shiraz"].includes(track.nativePatch?.machine))))
+        fail("Unsupported device automation target or base");
+    }
+    let previous=-1;
+    for(const point of points){
+      if(!point||!Number.isSafeInteger(point.tick)||point.tick<=previous||point.tick>totalTicks||
+        !Number.isFinite(point.value)||point.value<def.min||point.value>def.max||
+        (point.curve!=="linear"&&point.curve!=="stepped"))fail("Invalid prepared automation point");
+      previous=point.tick;
+    }
+    (mix?mixer:device)[param]=points;
+  }
+  return {mixer,device,count};
+}
+function laneMapOrUndefined(lanes){return Object.keys(lanes).length?lanes:undefined;}
+
 export function planStudioFreeze(project, rate, bpm, frames, {liveIds=[], freezeIds=[], maxLive=4, maxBytes=FREEZE_BYTES,paged=false}={}) {
   if(project?.format!=='sy1-native-studio-playback'||project.version!==1||!Array.isArray(project.tracks)||project.tracks.length<1||project.tracks.length>100||!Number.isInteger(project.focusedTrackIndex)||!project.tracks[project.focusedTrackIndex])fail('Invalid Studio project');
   if(!Number.isFinite(rate)||rate<8000||rate>192000||!Number.isFinite(bpm)||bpm<20||bpm>400||!Number.isSafeInteger(frames)||frames<1||frames>Math.floor(2049*60*rate/bpm)||!Number.isInteger(maxLive)||maxLive<1||maxLive>MAX_WEB_LIVE||!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>FREEZE_BYTES||!Array.isArray(liveIds)||!Array.isArray(freezeIds))fail('Invalid freeze budget');
@@ -23,13 +63,26 @@ export function planStudioFreeze(project, rate, bpm, frames, {liveIds=[], freeze
   if(!frozen.has(focus))live.add(focus);
   for(const id of live)if(frozen.has(id))fail('Unfreeze the track before routing or recording MIDI');
   if(live.size>maxLive)fail('Live/armed MIDI tracks exceed the live DSP budget');
+  const automationLimit=snapshot.editableProject?.bars===undefined?512*4*480:snapshot.editableProject.bars*4*480;
+  let points=0;
+  const automationById=new Map(tracks.map(track=>{
+    const lanes=splitPreparedAutomation(track,automationLimit);
+    if((points+=lanes.count)>65536)fail("Automation project budget exceeded");
+    return [track.trackId,lanes];
+  }));
   const requiredLive=live.size;
   for(const t of tracks)if(live.size<maxLive&&!frozen.has(t.trackId))live.add(t.trackId);
   const bytes=(tracks.length-live.size)*frames*8;
   if(!Number.isSafeInteger(bytes)||(!paged&&bytes>maxBytes))fail('Project exceeds in-memory freeze budget; paged cache required');
   // Include all rendered sound data in the key. Mixer fields, identity and
   // focus do not affect pre-fader audio. Preserve patch insertion order.
-  const jobs=tracks.filter(t=>!live.has(t.trackId)).map(t=>({track:t,key:JSON.stringify([rate,bpm,frames,t.nativePatch,t.events])}));
+  const jobs=tracks.filter(t=>!live.has(t.trackId)).map(t=>{
+    const {device}=automationById.get(t.trackId);
+    // Canonical lane ordering prevents spurious misses on property reordering.
+    // Device automation changes sound before the fader; mixer lanes do not.
+    const soundLanes=Object.keys(device).sort().map(key=>[key,device[key]]);
+    return {track:t,key:JSON.stringify([rate,bpm,frames,t.nativePatch,t.events,soundLanes])};
+  });
   // A full-project cache may not silently cut off later arrangement events.
   const bars=snapshot.editableProject?.bars;
   if(jobs.length&&bars!==undefined&&(!Number.isInteger(bars)||bars<1||bars>512||frames<Math.ceil(bars*4*60*rate/bpm)))fail('Freeze duration must cover the full arrangement');
@@ -68,7 +121,12 @@ export class StudioFreezeCoordinator {
       }
       if(generation!==this.#generation)fail('Freeze preparation cancelled');
       this.#cache=next;
-      const tracks=plan.snapshot.tracks.map(t=>byId.has(t.trackId)?{...t,midiChannel:0,frozen:byId.get(t.trackId)}:t);
+      const tracks=plan.snapshot.tracks.map(t=>{
+        if(!byId.has(t.trackId))return t;
+        const {mixer}=splitPreparedAutomation(t);
+        const {deviceAutomationVersion:qualifiedDeviceVersion,...frozenTrack}=t;
+        return {...frozenTrack,automation:laneMapOrUndefined(mixer),midiChannel:0,frozen:byId.get(t.trackId)};
+      });
       return {project:{...plan.snapshot,tracks},report:{live:plan.live.size,frozen:plan.jobs.length,rendered,reused,bytes:plan.bytes,paged:plan.paged}};
     }finally{this.#busy=false;}
   }
