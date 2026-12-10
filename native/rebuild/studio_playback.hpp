@@ -234,6 +234,21 @@ class StudioPlayback {
        point.value<(pan?-1.:0.)||point.value>1.)return false;
     lane.push_back(point);++automationPoints_;return true;
   }
+  // Setup-only experimental device automation. Existing volume/pan ABI is
+  // unchanged. Frozen audio cannot accept a post-render instrument target.
+  bool appendDeviceAutomationPoint(size_t index,size_t param,double base,StudioAutomationPoint point) {
+    if(index>=count_||playing_||param>=studioDeviceAutomationDefs.size()||
+       automationPoints_>=studioAutomationProjectLimit)return false;
+    const auto& def=studioDeviceAutomationDefs[param];
+    if(!supportsNumericParameter(index,def.key)||!std::isfinite(base)||base<def.lo||base>def.hi||
+       !std::isfinite(point.value)||point.value<def.lo||point.value>def.hi||
+       point.tick<0||point.tick>512*4*ppq)return false;
+    auto& lane=deviceAutomation_[index][param];
+    if(lane.points.size()>=studioAutomationLaneLimit||
+       (!lane.points.empty()&&(point.tick<=lane.points.back().tick||base!=lane.base)))return false;
+    lane.points.push_back(point);lane.base=base;++automationPoints_;
+    return true;
+  }
   size_t trackCount() const noexcept { return count_; }
   size_t liveTrackCount() const noexcept { return liveCount_; }
   size_t liveBudget() const noexcept { return liveBudget_; }
@@ -272,7 +287,10 @@ class StudioPlayback {
       studioMacroSupported(key,tracks_[track].engine->studioMacroMask());
   }
   bool setNumericParameter(size_t track,std::string_view key,double value) noexcept {
-    return supportsNumericParameter(track,key)&&tracks_[track].engine->setLiveParameter(key,value);
+    if(!supportsNumericParameter(track,key))return false;
+    for(size_t p=0;p<studioDeviceAutomationDefs.size();++p)
+      if(key==studioDeviceAutomationDefs[p].key&&!deviceAutomation_[track][p].points.empty())return false;
+    return tracks_[track].engine->setLiveParameter(key,value);
   }
   void setContinuityProject(std::shared_ptr<const std::string> project) {
     continuityProject_=std::move(project);
@@ -550,13 +568,50 @@ class StudioPlayback {
         h.capture->queue->push({h.capture->generation,h.capture->take,h.tick+double(frame-h.frame)*h.ticksPerFrame,
           h.track,{static_cast<uint8_t>(on?0x90:0x80),static_cast<uint8_t>(note),static_cast<uint8_t>(on?std::clamp(std::lround(vel*127),1l,127l):0)},h.capture->cycle,false,true,false,MidiOrigin::arpeggiator,h.capture->frameBase+frame-h.frame});
       });
+      auto& deviceLanes=deviceAutomation_[i];
+      bool deviceActive=false;
+      for(size_t p=0;p<deviceLanes.size();++p){
+        auto& lane=deviceLanes[p];
+        if(lane.points.empty())continue;
+        if(!playing&&lane.active){
+          track.engine->setLiveParameter(studioDeviceAutomationDefs[p].key,lane.base);
+          lane.active=false;
+        }
+        deviceActive|=playing;
+      }
+      const auto applyDeviceAt=[&](int64_t frame)noexcept{
+        int64_t next=std::numeric_limits<int64_t>::max();
+        for(size_t p=0;p<deviceLanes.size();++p){
+          auto& lane=deviceLanes[p];if(lane.points.empty())continue;
+          StudioDeviceAutomationCursor cursor(lane.points,anchor_*ppq,rate_*60/(bpm_*ppq));
+          const auto sample=cursor.at(frame);
+          if(!lane.active||lane.last!=sample.value){
+            track.engine->setLiveParameter(studioDeviceAutomationDefs[p].key,sample.value);
+            lane.last=sample.value;lane.active=true;
+          }
+          next=std::min(next,sample.next);
+        }
+        return next;
+      };
       size_t liveCursor=0;
       for(int start=0;start<frames;) {
         const int n=std::min(scratchFrames,frames-start);
         int done=0;
         auto renderBefore=[&](int offset) noexcept {
-          if(offset>done)track.engine->render(scratchL_.data()+done,scratchR_.data()+done,offset-done);
-          done=offset;
+          if(!deviceActive){
+            if(offset>done)track.engine->render(scratchL_.data()+done,scratchR_.data()+done,offset-done);
+            done=offset;return;
+          }
+          while(done<offset){
+            const auto frame=elapsed_+start+done;
+            const auto next=applyDeviceAt(frame);
+            const int length=int(std::min<int64_t>(offset-done,next-frame));
+            track.engine->render(scratchL_.data()+done,scratchR_.data()+done,length);
+            done+=length;
+          }
+          // The target at a note boundary belongs to that note, not the
+          // preceding sample. Do not apply a target beyond this scratch span.
+          if(offset<n)applyDeviceAt(elapsed_+start+offset);
         };
         auto applyThrough=[&](int offset) noexcept {
           if(automation&&i==focus_)automation->through(*track.engine,liveOffset+start+offset,[&](int at){renderBefore(at-liveOffset-start);});
@@ -798,6 +853,7 @@ class StudioPlayback {
   std::array<float,maxTracks> automationGate_{};
   std::array<bool,maxTracks> automationGateReady_{};
   size_t automationPoints_=0;
+  std::array<std::array<StudioDeviceAutomationLane,studioDeviceAutomationDefs.size()>,maxTracks> deviceAutomation_{};
   std::array<bool,17> liveChannels_{};
   int64_t elapsed_=0;
   bool playing_=false;

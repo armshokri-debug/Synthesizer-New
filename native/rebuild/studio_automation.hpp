@@ -3,6 +3,9 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include <array>
+#include <limits>
+#include <string_view>
 
 namespace sy1::rebuild {
 // Immutable after publication. Compile/validate on the control side; the
@@ -48,5 +51,45 @@ class StudioAutomationCursor {
   const StudioAutomationLane& points_;
   size_t index_=0;
   double fallback_=0;
+};
+// Deliberately small qualification catalog. Stable numeric ABI IDs are
+// independent of host macros and mixer IDs. Never publish unknown targets.
+struct StudioDeviceAutomationDef { std::string_view key; double lo,hi; };
+inline constexpr std::array<StudioDeviceAutomationDef,3> studioDeviceAutomationDefs{{
+  {"cutoff",40.,18000.},{"delayMix",0.,1.},{"revMix",0.,1.}
+}};
+struct StudioDeviceAutomationLane {
+  StudioAutomationLane points;
+  double base=0,last=0;
+  bool active=false;
+};
+class StudioDeviceAutomationCursor {
+ public:
+  static constexpr int64_t cadence=32;
+  StudioDeviceAutomationCursor(const StudioAutomationLane& points,double anchorTick,double samplesPerTick) noexcept
+    :points_(points),anchorTick_(anchorTick),samplesPerTick_(samplesPerTick){}
+  struct Sample { double value; int64_t next; };
+  // Breakpoints use the same nearest-sample conversion as timeline MIDI.
+  // Continuous targets update on a fixed song-span cadence, never a host
+  // callback boundary. The DSP's existing smoothing remains authoritative.
+  Sample at(int64_t frame) const noexcept {
+    const auto right=std::upper_bound(points_.begin(),points_.end(),frame,
+      [&](int64_t f,const StudioAutomationPoint& p){return f<sample(p);});
+    if(right==points_.begin())return {right->value,sample(*right)};
+    const auto& left=*(right-1);
+    if(right==points_.end())return {left.value,std::numeric_limits<int64_t>::max()};
+    const auto end=sample(*right),begin=sample(left);
+    if(left.stepped||end<=begin)return {left.value,end};
+    const auto grid=frame/cadence*cadence;
+    const auto evaluated=std::max(begin,grid);
+    const double ratio=double(evaluated-begin)/double(end-begin);
+    return {left.value+(right->value-left.value)*ratio,std::min(end,grid+cadence)};
+  }
+ private:
+  int64_t sample(const StudioAutomationPoint& p)const noexcept{
+    return std::llround((double(p.tick)-anchorTick_)*samplesPerTick_);
+  }
+  const StudioAutomationLane& points_;
+  double anchorTick_,samplesPerTick_;
 };
 } // namespace sy1::rebuild

@@ -141,6 +141,10 @@ int sy1_web_automation_point(int track,int param,int tick,double value,int stepp
  if(!state||state->ready||track<0||!boolean(param)||!boolean(stepped))return 0;
  return state->playback.appendAutomationPoint(size_t(track),bool(param),{tick,value,bool(stepped)});
 }
+int sy1_web_device_automation_point(int track,int param,double base,int tick,double value,int stepped){
+ if(!state||state->ready||track<0||param<0||!boolean(stepped))return 0;
+ return state->playback.appendDeviceAutomationPoint(size_t(track),size_t(param),base,{tick,value,bool(stepped)});
+}
 int sy1_web_ready(int focus,double trim){
  if(!state||state->ready||state->pending.engine||state->pendingFrozen||!finiteRange(trim,-24,0)||
     focus<0||!state->playback.setFocusedTrack(size_t(focus)))return 0;
