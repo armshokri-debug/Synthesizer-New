@@ -214,6 +214,6 @@ test("multiple accepted input values at the same tick retain only the latest",()
   recorder.moveTouch("t","volume",240,.6);
   recorder.endTouch("t","volume",240,.9);
   const spans=recorder.drainCompleted();
-  expect(spans).toHaveLength(1);
+  expect(spans.length).toBe(1);
   expect(spans[0].points).toEqual([{tick:240,value:.9,curve:"linear"}]);
 });
