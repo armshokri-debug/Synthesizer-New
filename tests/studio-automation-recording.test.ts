@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AutomationRecorder, resolveOwnership, type RecordedSpan } from "../src/studio/automation/recording";
+import { AutomationRecorder, foldRecordedSpan, resolveOwnership, type RecordedSpan } from "../src/studio/automation/recording";
 import { customParamDef, mixerParamDefs } from "../src/studio/automation/model";
 
 const volume = mixerParamDefs()[0];
@@ -216,4 +216,45 @@ test("multiple accepted input values at the same tick retain only the latest",()
   const spans=recorder.drainCompleted();
   expect(spans.length).toBe(1);
   expect(spans[0].points).toEqual([{tick:240,value:.9,curve:"linear"}]);
+});
+
+test("a loop take folds its chronological writes into two bounded arrangement windows",()=>{
+  const recorder=new AutomationRecorder({minTickSpacing:1,valueEpsilon:0});
+  recorder.setMode("touch");recorder.setLoopWindow(1920,3840);
+  recorder.beginTouch("t","volume",volume,3700,.4);
+  recorder.moveTouch("t","volume",3800,.6);
+  recorder.moveTouch("t","volume",1930,.8);
+  recorder.endTouch("t","volume",2420,.9);
+  const span=recorder.drainCompleted()[0];
+  expect(span.loopWindow).toEqual({start:1920,end:3840,wraps:1});
+  const windows=foldRecordedSpan(span);
+  expect(windows.map(p=>p.map(x=>x.tick))).toEqual([[3700,3800,3839],[1920,1930,2420]]);
+  expect(windows[1][0].value).toBeCloseTo(.76,10);
+  expect(windows[1].at(-1)!.value).toBe(.9);
+});
+test("long loop captures fold only the last complete pass and latest partial pass",()=>{
+  const recorder=new AutomationRecorder({minTickSpacing:1,valueEpsilon:0});
+  recorder.setMode("latch");recorder.setLoopWindow(0,480);
+  recorder.beginTouch("t","volume",volume,400,.4);
+  recorder.endTouch("t","volume",450,.5);
+  for(let pass=0;pass<50;pass++){recorder.latchTick("t","volume",10);recorder.latchTick("t","volume",460);}
+  recorder.latchTick("t","volume",20);recorder.release();
+  const windows=foldRecordedSpan(recorder.drainCompleted()[0]);
+  expect(windows.length).toBe(2);
+  expect(windows[0][0].tick).toBe(0);
+  expect(windows[0].at(-1)!.tick).toBe(479);
+  expect(windows[1].at(-1)!.tick).toBe(20);
+});
+test("changing loop bounds seals old coordinates and continues a held latch",()=>{
+  const recorder=new AutomationRecorder({minTickSpacing:1,valueEpsilon:0});
+  recorder.setMode("latch");recorder.setLoopWindow(0,480);
+  recorder.beginTouch("t","volume",volume,400,.4);
+  recorder.endTouch("t","volume",450,.5);
+  recorder.latchTick("t","volume",10);
+  recorder.setLoopWindow(480,960);
+  recorder.latchTick("t","volume",600);recorder.release();
+  const spans=recorder.drainCompleted();
+  expect(spans.length).toBe(2);
+  expect(spans[0].loopWindow).toEqual({start:0,end:480,wraps:1});
+  expect(foldRecordedSpan(spans[1])).toEqual([[{tick:600,value:.5,curve:"linear"}]]);
 });

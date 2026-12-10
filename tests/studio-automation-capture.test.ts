@@ -199,3 +199,21 @@ test("same-tick mixer changes commit the last value without rejecting Stop", asy
   expect(engine.getProjectAutomation()?.[trackId]?.volume??[]).toEqual([]);
   engine.dispose();
 });
+
+test("loop overdub commits bounded arrangement points and preserves lanes outside the loop",()=>{
+  const {engine,trackId,generation}=fixture();
+  engine.setBars(4);engine.setLoopRange(2,2);engine.setLoopEnabled(true);
+  engine.replaceProjectAutomation({[trackId]:{volume:[
+    {tick:0,value:.1,curve:"linear"},{tick:5000,value:.2,curve:"stepped"}]}},generation);
+  engine.setAutomationRecordMode("touch");engine.beginAutomationCapture();
+  const move=(tick:number,value:number)=>{engine.seekToTick(tick);engine.setTrackVolume(trackId,value);engine.automationRecordGesture(trackId,"volume",value);};
+  move(3700,.4);move(3800,.6);move(1930,.8);move(2420,.9);
+  engine.automationRecordPointerUp();engine.finishAutomationCapture();
+  const lane=engine.getProjectAutomation()![trackId].volume;
+  expect(lane.map(p=>p.tick)).toEqual([0,1920,1930,2420,3700,3800,3839,5000]);
+  expect(lane[0].value).toBe(.1);expect(lane.at(-1)!.value).toBe(.2);
+  expect(lane.find(p=>p.tick===2420)!.value).toBe(.9);
+  engine.automationUndo(generation);
+  expect(engine.getProjectAutomation()![trackId].volume.map(p=>p.tick)).toEqual([0,5000]);
+  engine.dispose();
+});

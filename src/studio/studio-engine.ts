@@ -3,7 +3,7 @@ import { ProjectSession } from "./project-session";
 import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
 import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
 import { mixerParamDefs, type AutomationParamDef, type AutomationPoint } from "./automation/model";
-import { AutomationRecorder, type AutomationRecordMode, type RecordedSpan } from "./automation/recording";
+import { AutomationRecorder, foldRecordedSpan, type AutomationRecordMode, type RecordedSpan } from "./automation/recording";
 import { applyAutomationWindow, cancelAutomationWindow, type AutomationParamLike } from "./automation/param-scheduler";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
 import { SYNTH_PARAMS, PARAM_CHOICES } from "../engine/params";
@@ -498,16 +498,19 @@ export class SY1StudioEngine {
     for (const span of spans) {
       if (!span.points.length) continue;
       const trackLanes = lanes[span.trackId] ?? (lanes[span.trackId] = Object.create(null));
-      const existing = trackLanes[span.paramId] ?? [];
-      // Never turn an invalid captured span into a partially committed lane.
-      // Repeated timestamps resolve to the last recorded value, not a second
-      // point; keep strict project validation for every other invariant.
-      const unique=new Map<number,AutomationPoint>();
-      for(const point of span.points)unique.set(point.tick,{...point});
-      const points=[...unique.values()].sort((a,b)=>a.tick-b.tick);
-      const first=points[0].tick,last=points[points.length-1].tick;
-      const outside=existing.filter(point=>point.tick<first||point.tick>last);
-      trackLanes[span.paramId]=[...outside,...points].sort((a,b)=>a.tick-b.tick);
+      // Fold chronological takes before strict persisted validation. Loop
+      // passes overwrite only their actual arrangement windows; the final
+      // pass wins over earlier passes and never writes past the loop end.
+      for(const window of foldRecordedSpan(span)){
+        const existing=trackLanes[span.paramId]??[];
+        const unique=new Map<number,AutomationPoint>();
+        for(const point of window)unique.set(point.tick,{...point});
+        const points=[...unique.values()].sort((a,b)=>a.tick-b.tick);
+        if(!points.length)continue;
+        const first=points[0].tick,last=points[points.length-1].tick;
+        const outside=existing.filter(point=>point.tick<first||point.tick>last);
+        trackLanes[span.paramId]=[...outside,...points].sort((a,b)=>a.tick-b.tick);
+      }
     }
     return lanes;
   }

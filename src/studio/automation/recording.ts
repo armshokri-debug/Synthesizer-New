@@ -29,7 +29,7 @@
  * increasing across passes; playback evaluation wraps with `wrapLoopTick`, so
  * a pass-N write lands on the same musical position.
  */
-import { clampValue, type AutomationParamDef } from "./model";
+import { clampValue, type AutomationParamDef, type AutomationPoint } from "./model";
 
 export type AutomationRecordMode = "read" | "touch" | "latch";
 
@@ -38,6 +38,8 @@ export interface RecordedSpan {
   paramId: string;
   /** Points with absolute arrangement ticks, sorted, monotonically increasing. */
   points: { tick: number; value: number; curve: "linear" | "stepped" }[];
+  /** Original loop coordinates, attached only if this gesture crossed a seam. */
+  loopWindow?: { start: number; end: number; wraps: number };
   /** True when the integrator must resume reading the lane after release. */
   readAgain: boolean;
   /** Latch carry value, or null when not latching. */
@@ -98,11 +100,28 @@ export class AutomationRecorder {
 
   /** Declare the loop window so wrapped transport ticks record monotonically. */
   setLoopWindow(start: number, end: number): void {
-    this.loop = end > start ? { start, end } : null;
+    this.changeLoopWindow(end > start ? { start, end } : null);
   }
 
   clearLoopWindow(): void {
-    this.loop = null;
+    this.changeLoopWindow(null);
+  }
+
+  private changeLoopWindow(next:{start:number;end:number}|null):void{
+    if(this.loop?.start===next?.start&&this.loop?.end===next?.end)return;
+    // The old coordinates must be sealed before switching loop domains.
+    // Retain the active scope and latch value for the next real transport tick.
+    const held=this.held;
+    if(held){
+      this.flushHeld();
+      this.held={...held,points:[],lastRawTick:Number.NaN,lastTick:-1,cycleOffset:0};
+    }
+    this.loop=next;
+  }
+
+  private captureLoopWindow(held:HeldSpan):RecordedSpan["loopWindow"]{
+    if(!this.loop||held.cycleOffset===0)return undefined;
+    return {...this.loop,wraps:held.cycleOffset/(this.loop.end-this.loop.start)};
   }
 
   /** True when a touched control must actually write (deterministic gate). */
@@ -117,7 +136,8 @@ export class AutomationRecorder {
    * pending points queued (safe commit on ownership change).
    */
   beginTouch(trackId: string, paramId: string, def: AutomationParamDef, tick: number, value: number): RecordedSpan {
-    if (this.held && (this.held.trackId !== trackId || this.held.paramId !== paramId)) this.flushHeld();
+    // Re-touching a latched parameter must not discard its earlier pass.
+    if (this.held) this.flushHeld();
     this.held = {
       trackId,
       paramId,
@@ -142,7 +162,9 @@ export class AutomationRecorder {
     const raw = Number.isFinite(tick) ? Math.round(tick) : held.lastRawTick;
     // Loop wrap: a backwards jump inside a declared loop window starts a new
     // pass. The baseline resets so only one increment happens per wrap.
-    if (this.loop && raw < held.lastRawTick) held.cycleOffset += this.loop.end - this.loop.start;
+    if (!Number.isFinite(raw))return this.spanFor(trackId,paramId);
+    if (this.loop && raw < held.lastRawTick && raw>=this.loop.start&&held.lastRawTick<=this.loop.end)
+      held.cycleOffset += this.loop.end - this.loop.start;
     held.lastRawTick = raw;
     const at = Math.max(held.lastTick, raw + held.cycleOffset);
     const previous = held.points[held.points.length - 1];
@@ -189,7 +211,9 @@ export class AutomationRecorder {
     }
     const held = this.held;
     const raw = Number.isFinite(tick) ? Math.round(tick) : held.lastRawTick;
-    if (this.loop && raw < held.lastRawTick) held.cycleOffset += this.loop.end - this.loop.start;
+    if (!Number.isFinite(raw))return this.spanFor(trackId,paramId);
+    if (this.loop && raw < held.lastRawTick && raw>=this.loop.start&&held.lastRawTick<=this.loop.end)
+      held.cycleOffset += this.loop.end - this.loop.start;
     held.lastRawTick = raw;
     const at = Math.max(held.lastTick, raw + held.cycleOffset);
     const last = held.points[held.points.length - 1];
@@ -220,10 +244,11 @@ export class AutomationRecorder {
   private flushHeld(): void {
     if (!this.held) return;
     const held = this.held;
-    this.completed.push({
+    if(held.points.length)this.completed.push({
       trackId: held.trackId,
       paramId: held.paramId,
       points: held.points.map(point => ({ ...point })),
+      loopWindow:this.captureLoopWindow(held),
       readAgain: true,
       latchValue: null
     });
@@ -244,10 +269,49 @@ export class AutomationRecorder {
       trackId,
       paramId,
       points: this.held.points.map(point => ({ ...point })),
+      loopWindow:this.captureLoopWindow(this.held),
       readAgain: false,
       latchValue: this.held.latched ? this.held.lastValue : null
     };
   }
+}
+
+/** Fold chronological recorder points into bounded, ordered overwrite windows.
+ * Loop end is exclusive; the latest pass wins only over its covered range.
+ */
+export function foldRecordedSpan(span:RecordedSpan):AutomationPoint[][] {
+  const points=span.points;
+  if(!points.length)return [];
+  const loop=span.loopWindow;
+  if(!loop||loop.wraps===0)return [points.map(point=>({...point}))];
+  const {start,end,wraps}=loop,width=end-start,first=points[0].tick,last=points[points.length-1].tick;
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||!Number.isSafeInteger(wraps)||start<0||width<1||wraps<1||
+     first>=end||last<start+wraps*width||last>end+wraps*width)
+    throw Error("Invalid automation loop capture coordinates");
+  const valueAt=(tick:number):AutomationPoint=>{
+    let lo=0,hi=points.length-1;
+    while(hi-lo>1){const mid=(lo+hi)>>1;if(points[mid].tick<=tick)lo=mid;else hi=mid;}
+    if(tick<=points[lo].tick)return {...points[lo],tick};
+    if(tick>=points[hi].tick)return {...points[hi],tick};
+    const a=points[lo],b=points[hi];
+    return {tick,value:a.curve==="stepped"?a.value:a.value+(b.value-a.value)*(tick-a.tick)/(b.tick-a.tick),curve:a.curve};
+  };
+  const result:AutomationPoint[][]=[];
+  const append=(from:number,to:number,offset:number)=>{
+    const lo=Math.max(first,from),hi=Math.min(last,to);
+    if(lo>hi)return;
+    const segment=[valueAt(lo),...points.filter(p=>p.tick>lo&&p.tick<hi)];
+    if(hi>lo)segment.push(valueAt(hi));
+    result.push(segment.map(p=>({...p,tick:p.tick-offset})));
+  };
+  // Preserve any initial recording before the loop. A complete later pass
+  // supersedes all earlier passes inside the loop; at most two passes survive.
+  if(first<start)append(first,start-1,0);
+  for(let pass=Math.max(0,wraps-1);pass<=wraps;pass++){
+    const offset=pass*width;
+    append(start+offset,end-1+offset,offset);
+  }
+  return result;
 }
 
 /** Deterministic conflict policy helper: which scope owns the next write. */
