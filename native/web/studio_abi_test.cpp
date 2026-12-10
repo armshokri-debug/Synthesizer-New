@@ -281,4 +281,61 @@ static void automationAbi(double rate){
  sy1_web_destroy();
  std::printf("PASS: automation ABI setup rejection and analytical PCM at %.0f Hz\n",rate);
 }
-int main(){for(double r:{44100.,48000.}){automationAbi(r);arpCapture(r);outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}
+
+// Native ABI runs under the existing callback allocation/deallocation guard.
+// Compare immutable device lanes against independently dispatched controls.
+static Audio deviceAutomationAbi(double rate,int block,bool lanes,bool manual){
+ constexpr int length=8192;
+ constexpr double bpm=120;
+ const int endRamp=int(std::llround(31*rate/960)),step=int(std::llround(73*rate/960));
+ assert(sy1_web_init(rate));assert(sy1_web_track(0,.5,0,0,0,1));
+ const char* keys[]={"cutoff","delayMix","revMix"};
+ const double base[]={1100.,.05,.05},peak[]={4800.,.6,.7},end[]={400.,.1,.2};
+ for(int p=0;p<3;++p)assert(sy1_web_number(keys[p],base[p]));
+ assert(sy1_web_number("delayTime",.05));assert(sy1_web_event(0,144,60,100));
+ assert(sy1_web_event(100,128,60,0));assert(sy1_web_commit_track());
+ if(lanes)for(int p=0;p<3;++p){
+  assert(sy1_web_device_automation_point(0,p,base[p],0,base[p],0));
+  assert(!sy1_web_device_automation_point(0,p,base[p],0,base[p],0));
+  assert(!sy1_web_device_automation_point(0,p,base[p]+1,31,peak[p],1));
+  assert(sy1_web_device_automation_point(0,p,base[p],31,peak[p],1));
+  assert(sy1_web_device_automation_point(0,p,base[p],73,end[p],1));
+ }
+ assert(!sy1_web_device_automation_point(0,3,0,0,0,0));
+ assert(sy1_web_ready(0,0));
+ assert(!sy1_web_device_automation_point(0,0,1100,100,1000,0));
+ int ids[3];for(int p=0;p<3;++p){ids[p]=sy1_web_parameter_id(0,keys[p]);assert(ids[p]>=0);}
+ if(lanes)assert(!sy1_web_set_parameter(0,ids[0],900));
+ Audio result{std::vector<float>(length),std::vector<float>(length)};
+ for(int at=0;at<length;){
+  int n=std::min(block,length-at);
+  if(manual){
+   if(at<endRamp)n=std::min({n,32-at%32,endRamp-at});
+   else if(at<step)n=std::min(n,step-at);
+  }
+  rt=true;
+  if(manual)for(int p=0;p<3;++p){
+   const auto value=at<endRamp?base[p]+(peak[p]-base[p])*double(at/32*32)/endRamp:at<step?peak[p]:end[p];
+   assert(sy1_web_set_parameter(0,ids[p],value));
+  }
+  assert(sy1_web_render(n,at*bpm/(rate*60),bpm,1,0));
+  std::copy_n(sy1_web_left(),n,result[0].data()+at);std::copy_n(sy1_web_right(),n,result[1].data()+at);
+  rt=false;at+=n;
+ }
+ sy1_web_destroy();return result;
+}
+static void verifyDeviceAutomation(double rate){
+ const auto expected=deviceAutomationAbi(rate,32,false,true),staticAudio=deviceAutomationAbi(rate,32,false,false);
+ double change=0,maxError=0;
+ for(int block:{32,127,256}){
+  const auto actual=deviceAutomationAbi(rate,block,true,false);
+  for(int c=0;c<2;++c)for(size_t i=0;i<actual[c].size();++i){
+   assert(std::isfinite(actual[c][i]));
+   maxError=std::max(maxError,double(std::abs(actual[c][i]-expected[c][i])));
+   change=std::max(change,double(std::abs(actual[c][i]-staticAudio[c][i])));
+  }
+ }
+ assert(maxError<1e-6&&change>1e-4);
+ std::printf("PASS device automation ABI %.0f Hz independent schedule, 32/127/256 frames, max error %.9g, nontrivial signal %.9g\n",rate,maxError,change);
+}
+int main(){for(double r:{44100.,48000.}){verifyDeviceAutomation(r);automationAbi(r);arpCapture(r);outgoingTail(r);pageBankSwap(r);assert(renderFrozenPages(false,r)==renderFrozenPages(true,r));for(int b:{32,64,128,256})assert(scoreContinuity(r,b,true)==scoreContinuity(r,b,false));auto ref=run(r,32);for(int b:{64,128,256})assert(run(r,b)==ref);auto loop=clocked(r,32);for(int b:{64,128,256})assert(clocked(r,b)==loop);}assert(allocs==0&&frees==0);std::printf("PASS: shared ABI vs native Studio, outgoing FX tail, atomic live score and exact PCM continuity, two sample rates, four block sizes, exact ABI block invariance, live MIDI, mixer, invalid queue fail-closed; sample-clock loop wrap and live boundary MIDI verified; bit-exact shared freeze backing, page bank switch and underrun detection; observed C++ allocations=%u frees=%u\n",allocs,frees);}

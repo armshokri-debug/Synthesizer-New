@@ -38,6 +38,9 @@ int sy1_web_parameter_id(int track, const char* key);
 int sy1_web_set_parameter(int track, int parameter, double value);
 // Setup only, after track commit and before ready. param: 0 volume, 1 pan.
 int sy1_web_automation_point(int track,int param,int tick,double value,int stepped);
+// Experimental setup-only device lane. 0 cutoff (Hz), 1 delay mix, 2 reverb mix.
+// base is the patch target to restore when stopped; identical for all points.
+int sy1_web_device_automation_point(int track,int param,double base,int tick,double value,int stepped);
 int sy1_web_ready(int focus, double trim_db);
 // A bounded, allocation-free, all-or-none score update on the renderer owner.
 void sy1_web_score_reset(void);
