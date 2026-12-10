@@ -14,7 +14,9 @@ try{
    await e.loadProject({...p,bars:1,bpm:120,focusedTrackId:'a',tracks,automation:undefined});
    e.setTrackMachine('a','sy1');e.setTrackMachine('b','sy1');
    e.replaceProjectAutomation({a:{'instrument:cutoff':lane(1000,5000),'fx:revMix':lane(.1,.4),volume:lane(.2,.3)},b:{'fx:delayMix':lane(.1,.5)}},e.projectSession.getGeneration());
-   const snapshot=JSON.stringify(e.exportProject());
+   // savedAt is generated on every export and is not editable content.
+   const content=()=>{const {savedAt,...editable}=e.exportProject();return JSON.stringify(editable);};
+   const snapshot=content();
    const check=async stems=>Promise.all(stems.map(async s=>{
      const bytes=new Uint8Array(await s.wav.arrayBuffer()),v=new DataView(bytes.buffer);
      const text=(at,n)=>String.fromCharCode(...bytes.subarray(at,at+n));
@@ -25,7 +27,8 @@ try{
    const normal=await check(await e.bounceTrackStemsWav({sampleRate:44100}));
    const all=await check(await e.bounceTrackStemsWav({sampleRate:48000,includeMuted:true}));
    let rejected=false;try{await e.bounceTrackStemsWav({tailSec:1});}catch(err){rejected=String(err).includes('full arrangement');}
-   if(!rejected||JSON.stringify(e.exportProject())!==snapshot)throw Error('Stem export modified project or ignored unsupported range');
+   if(!rejected)throw Error('Stem export ignored unsupported tail range');
+   if(content()!==snapshot)throw Error('Stem export modified editable project content');
    return {normal,all,rejected};
  });
  assert.deepEqual(result.normal.map(t=>t.id),['a']);
