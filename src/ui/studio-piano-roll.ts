@@ -48,7 +48,7 @@ const BLACK_KEY_PC = new Set([1, 3, 6, 8, 10]);
 const DRUM_GRID_ORDER: readonly DrumVoice[] = ["bell", "oh", "tom", "ch", "clap", "snare", "rim", "kick"];
 
 let editWholeTrack=true;
-let editorLane:"velocity"|"volume"|"pan"="velocity";
+let editorLane="velocity";
 const trackWide=(trackId:string)=>editorLane!=="velocity"||editWholeTrack||!studioEngine.regions.current(trackId);
 const editorNotes = (trackId: string) => trackWide(trackId)?studioEngine.regions.wholeTrackNotes(trackId):studioEngine.regions.editorNotes(trackId);
 const editorLength=(trackId:string)=>trackWide(trackId)?studioEngine.getTotalTicks():studioEngine.regions.editorLength(trackId);
@@ -282,6 +282,8 @@ export function renderPianoRollHtml(): string {
   ensureStudioAutomationDock();
   const tr = studioEngine.getTransportSnapshot();
   const track = studioEngine.getFocusedTrack();
+  const automationDefs=studioEngine.getAutomationParamDefs(track.id);
+  if(editorLane!=="velocity"&&!automationDefs.some(def=>def.id===editorLane))editorLane="velocity";
   const mDef = getStudioMachineDef(track.machineId);
   const isDrum = track.isDrumTrack();
   const selectedRegion=studioEngine.regions.current(track.id);
@@ -425,8 +427,7 @@ export function renderPianoRollHtml(): string {
         <div class="st-pr-tb-group st-pr-navigation">
           <label class="st-pr-field"><span>Lane</span><select class="st-select st-pr-select" id="st-pr-lane" aria-label="Piano roll expression and track automation lane">
             <option value="velocity"${editorLane==="velocity"?" selected":""}>Velocity</option>
-            <option value="volume"${editorLane==="volume"?" selected":""}>Automation · Volume</option>
-            <option value="pan"${editorLane==="pan"?" selected":""}>Automation · Pan</option>
+            ${automationDefs.map(def=>`<option value="${escapeHtml(def.id)}"${editorLane===def.id?" selected":""}>Automation · ${escapeHtml(def.label)}</option>`).join("")}
           </select></label>
           <label class="st-pr-field" title="Piano Roll note creation & move snap grid (independent from Arrangement Snap and Quantize)">
             <span>Snap</span>
@@ -1099,7 +1100,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   container.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement | null;
     if (!el) return;
-    if(el.id==="st-pr-lane"&&["velocity","volume","pan"].includes(el.value)){
+    if(el.id==="st-pr-lane"&&(el.value==="velocity"||studioEngine.getAutomationParamDefs(studioEngine.getFocusedTrack().id).some(def=>def.id===el.value))){
       editorLane=el.value as typeof editorLane;
       state.selectedIndices.clear();state.hasInitialScroll=false;
       requestRender();return;

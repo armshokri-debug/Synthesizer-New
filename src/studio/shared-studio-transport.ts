@@ -317,6 +317,8 @@ export class SharedStudioTransport {
       for (const key of new Set([...Object.keys(patch), ...Object.keys(oldPatch)])) {
         const value = patch[key];
         if (value === oldPatch[key]) continue;
+        // A changed base under an immutable device lane requires re-preparation.
+        if(Object.hasOwn(track.automation??{},"instrument:"+key)||Object.hasOwn(track.automation??{},"fx:"+key))return false;
         if (live === undefined || typeof value !== "number" || !Number.isFinite(value) ||
             parameters.length === 256) return false;
         parameters.push({ track: live, key, value });

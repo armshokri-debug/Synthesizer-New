@@ -2,7 +2,7 @@ import { estimateMidiCaptureTime } from "./midi-input-clock";
 import { ProjectSession } from "./project-session";
 import {validateProjectAutomation, hasProjectAutomation, requireAutomationRenderer, type ProjectAutomation} from "./automation-project";
 import {STUDIO_AUTOMATION_PROJECT_VERSION} from "./types";
-import { mixerParamDefs, type AutomationPoint } from "./automation/model";
+import { mixerParamDefs, type AutomationParamDef, type AutomationPoint } from "./automation/model";
 import { AutomationRecorder, type AutomationRecordMode, type RecordedSpan } from "./automation/recording";
 import { applyAutomationWindow, cancelAutomationWindow, type AutomationParamLike } from "./automation/param-scheduler";
 import { getParamMacro, paramNorm } from "../engine/cc-map";
@@ -33,7 +33,7 @@ import { getTempo, onTempoChange, setTempo } from "../engine/tempo";
 
 import { SharedStudioTransport, type StudioStartupTrace } from "./shared-studio-transport";
 import { prepareStudioModules, prepareStudioWorklet } from "../engine/shared/studio-node.mjs";
-import { MAX_WEB_LIVE } from "../engine/shared/studio-freeze-plan.mjs";
+import { MAX_WEB_LIVE, DEVICE_AUTOMATION_TARGETS, splitPreparedAutomation } from "../engine/shared/studio-freeze-plan.mjs";
 import type { NativeStudioSession } from "./native-studio-session";
 import {renderSharedArrangement} from "../engine/shared/studio-offline.mjs";
 import { preparedPlayback, preparedTrack, type PreparedMacroBinding } from "./prepared-playback";
@@ -242,6 +242,39 @@ export class SY1StudioEngine {
     return this.projectAutomation;
   }
 
+  isDeviceAutomationEnabled(): boolean {
+    return this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1"&&
+      import.meta.env?.VITE_MOWJ_DEVICE_AUTOMATION==="1";
+  }
+  hasDeviceAutomation():boolean {
+    return Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan"));
+  }
+  getAutomationParamDefs(trackId:string):AutomationParamDef[]{
+    const defs=mixerParamDefs(),track=this.getTrack(trackId);
+    if(!track||!this.isDeviceAutomationEnabled())return defs;
+    for(const [id,target] of Object.entries(DEVICE_AUTOMATION_TARGETS)){
+      const existing=!!this.projectAutomation?.[trackId]?.[id];
+      const base=Number(track.patch[target.key]);
+      const supported=(target.key!=="cutoff"||(!track.isDrumTrack()&&!["kashan","shiraz"].includes(track.machineId)))&&
+        Number.isFinite(base)&&base>=target.min&&base<=target.max;
+      if(!supported&&!existing)continue;
+      defs.push({id,label:target.key==="cutoff"?"Filter Cutoff":target.key==="delayMix"?"Delay Mix":"Reverb Mix",
+        group:target.key==="cutoff"?"instrument":"fx",min:target.min,max:target.max,
+        defaultValue:supported?base:target.min,unit:target.key==="cutoff"?"Hz":undefined});
+    }
+    return defs;
+  }
+  private assertSharedAutomationRenderer():void{
+    if(!this.hasDeviceAutomation())return;
+    if(!this.isDeviceAutomationEnabled())throw Error("Instrument/FX automation renderer is not enabled.");
+    for(const track of this.tracks){
+      const automation=this.projectAutomation?.[track.id];
+      if(!automation)continue;
+      splitPreparedAutomation({automation,deviceAutomationVersion:1,nativePatch:{machine:track.machineId,
+        drumModel:track.isDrumTrack()?"drums":undefined,patch:track.patch}},this.getTotalTicks());
+    }
+  }
+
   /* Generation-safe automation editing: one lane per atomic, undoable edit.
    * The full persisted map is re-validated on every transaction, nothing is
    * mutated during playback (the commit refuses while the transport runs),
@@ -259,6 +292,12 @@ export class SY1StudioEngine {
   applyAutomationEdit(trackId: string, paramId: string, points: readonly AutomationPoint[], generation: number): void {
     if (generation !== this.projectSession.getGeneration() || this.projectMutation) {
       throw Error("Automation edit superseded by a project change.");
+    }
+    if(points.length&&paramId!=="volume"&&paramId!=="pan"&&this.isDeviceAutomationEnabled()){
+      const track=this.getTrack(trackId);
+      if(!track)throw Error("Unknown automation track");
+      splitPreparedAutomation({automation:{[paramId]:points},deviceAutomationVersion:1,nativePatch:{
+        machine:track.machineId,drumModel:track.isDrumTrack()?"drums":undefined,patch:track.patch}},this.getTotalTicks());
     }
     const before = this.projectAutomation;
     const lanes: Record<string, Record<string, AutomationPoint[]>> = Object.create(null);
@@ -1551,6 +1590,15 @@ export class SY1StudioEngine {
   }
 
   setTrackMachinePreset(id: string, machineId: string, presetId: string): void {
+    // A device lane must never disappear when the user changes instruments.
+    // Keep the current patch and request explicit removal of the lane first.
+    if(this.isDeviceAutomationEnabled()&&this.projectAutomation?.[id]?.["instrument:cutoff"]){
+      const machine=getStudioMachineDef(machineId);
+      if(machine.kind==="drums"||["kashan","shiraz"].includes(machine.id)){
+        window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:"Remove Filter Cutoff automation before choosing an instrument without that control."}));
+        this.notify();return;
+      }
+    }
     if(this.finiteScoreTracks.has(id)||this.finiteDrumCursors.has(id))this.refreshRegionPlayback([id]);
     const t = this.getTrack(id);
     if (!t) return;
@@ -1870,12 +1918,10 @@ export class SY1StudioEngine {
   }
 
   async play(countInSeconds = 0): Promise<void> {
-    // Only freshly built, independently qualified shared candidates may
-    // play mixer lanes. Native and unsupported instrument/FX lanes stay gated.
-    if(this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1"){
-      if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
-        throw Error("Instrument/FX automation renderer is not enabled.");
-    }else this.assertLocalAutomationRenderer();
+    // Only exact qualified shared candidates may render device lanes.
+    if(this.sharedTransportActive()&&import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1")
+      this.assertSharedAutomationRenderer();
+    else this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if (this.sharedTransportActive()) {
       if(this.sharedPlayOperation&&this.sharedPreparing&&!this.sharedStopping)return this.sharedPlayOperation;
@@ -1956,10 +2002,8 @@ export class SY1StudioEngine {
       throw Error("Native Touch/Latch automation recording is not enabled in this build.");
     if(this.sharedTransportActive()&&recordingAutomation&&!sharedAutomationCandidate)
       throw Error("Shared Touch/Latch automation recording is not enabled in this renderer.");
-    if(sharedAutomationCandidate){
-      if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))
-        throw Error("Instrument/FX automation recording is not enabled.");
-    }else this.assertLocalAutomationRenderer();
+    if(sharedAutomationCandidate)this.assertSharedAutomationRenderer();
+    else this.assertLocalAutomationRenderer();
     if(this.projectMutation)throw Error("Wait for the project to finish loading.");
     if(this.nativeSession){try{
       if(options.onStart)throw Error("Native external start callbacks are not yet supported");
@@ -3429,6 +3473,7 @@ export class SY1StudioEngine {
 
   exportSharedPlayback() {
     const editable = this.exportProject();
+    if(this.isDeviceAutomationEnabled())this.assertSharedAutomationRenderer();
     const project = preparedPlayback(editable, data => {
       const track = this.getTrack(data.id);
       if (!track) throw Error("Shared Studio track disappeared");
@@ -3436,7 +3481,9 @@ export class SY1StudioEngine {
     }, STUDIO_MAX_TRACKS);
     const limit = this.getTotalTicks();
     return { ...project, tracks: project.tracks.map(prepared => {
-      if (!this.isLiveDrumEnabled(prepared.trackId)) return prepared;
+      const qualified= this.isDeviceAutomationEnabled()&&Object.keys(prepared.automation??{}).some(param=>param!=="volume"&&param!=="pan")
+        ? {...prepared,deviceAutomationVersion:1 as const}:prepared;
+      if (!this.isLiveDrumEnabled(prepared.trackId)) return qualified;
       const track = this.getTrack(prepared.trackId)!;
       const bank = track.getTrackDrumBank();
       const capturing=this.recording&&track.armed&&this.sharedDrumRecordOrigin!==null;
@@ -3445,7 +3492,7 @@ export class SY1StudioEngine {
       const end=capturing&&editable.loopEnabled?editable.loopEndBar*STUDIO_TICKS_PER_BAR:limit;
       const existing=capturing&&this.recordingMode==="replace"?[]:prepared.events;
       const score=compileSharedDrumScore(bank.patterns[bank.selected],track.patch,editable.bpm,existing,origin,first,end);
-      return { ...prepared, events:score.events, sharedDrumHits:score.hits };
+      return { ...qualified, events:score.events, sharedDrumHits:score.hits };
     }) };
   }
 
@@ -3458,7 +3505,7 @@ export class SY1StudioEngine {
     const bank=track.getTrackDrumBank(), pattern=drumPatternMidi(bank.patterns[bank.selected],track.patch,project.bpm);
     const bars=pattern.length===3*STUDIO_PPQ?3:1;
     const events=Array.from({length:bars*4*STUDIO_PPQ/pattern.length},(_,i)=>pattern.events.map(e=>({...e,tick:e.tick+i*pattern.length}))).flat();
-    const preview={...project,bars,loopEnabled:true,loopStartBar:1,loopEndBar:bars,focusedTrackId:id,
+    const preview={...project,automation:undefined,bars,loopEnabled:true,loopStartBar:1,loopEndBar:bars,focusedTrackId:id,
       tracks:[{...data,events,regions:[],armed:false,midiChannel:0,freezeMode:undefined,mute:false,solo:false}]};
     const payload=preparedPlayback(preview,t=>preparedTrack(t,track,preview.bpm),STUDIO_MAX_TRACKS);
     return {...payload,transport:{format:"sy1-native-studio-transport",version:1,projectId:preview.id,beat:0,bpm:preview.bpm,playing:true,loopEnabled:true,loopStartBar:1,loopEndBar:bars}};
@@ -3884,8 +3931,8 @@ export class SY1StudioEngine {
   async bounceSharedArrangementWav() {
     // The candidate is built with a fresh, matching automation ABI. Older
     // checked-in binaries remain gated until the release qualification.
-    requireAutomationRenderer(this.projectAutomation,import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1");
-    if(Object.values(this.projectAutomation??{}).some(lanes=>Object.keys(lanes).some(param=>param!=="volume"&&param!=="pan")))throw Error("Instrument/FX automation renderer is not enabled.");
+    if(this.hasDeviceAutomation())this.assertSharedAutomationRenderer();
+    else requireAutomationRenderer(this.projectAutomation,import.meta.env?.VITE_MOWJ_SHARED_AUTOMATION==="1");
     const project=this.exportSharedPlayback();
     const bpm=project.editableProject.bpm;
     const rate=getAudioCtxIfAny()?.sampleRate??48000;
