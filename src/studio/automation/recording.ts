@@ -149,7 +149,10 @@ export class AutomationRecorder {
     const movedTick = !previous || at - previous.tick >= this.options.minTickSpacing;
     const movedValue = Number.isNaN(held.lastValue) || Math.abs(clamped - held.lastValue) >= this.options.valueEpsilon;
     if (!previous || movedTick || movedValue) {
-      held.points.push({ tick: at, value: clamped, curve: "linear" });
+      // Browser input and pointer release can share a musical tick. The
+      // last accepted value owns that tick; do not generate invalid duplicates.
+      if(previous&&previous.tick===at)previous.value=clamped;
+      else held.points.push({ tick: at, value: clamped, curve: "linear" });
       held.lastTick = Math.max(held.lastTick, at);
       held.lastValue = clamped;
       this.thin(held);

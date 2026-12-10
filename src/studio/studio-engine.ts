@@ -498,12 +498,15 @@ export class SY1StudioEngine {
       if (!span.points.length) continue;
       const trackLanes = lanes[span.trackId] ?? (lanes[span.trackId] = Object.create(null));
       const existing = trackLanes[span.paramId] ?? [];
-      const first = span.points[0].tick;
-      const last = span.points[span.points.length - 1].tick;
-      const outside = existing.filter(point => point.tick < first || point.tick > last);
-      // The persisted contract requires strictly increasing ticks.
-      trackLanes[span.paramId] = [...outside, ...span.points.map(point => ({ ...point }))]
-        .sort((a, b) => a.tick - b.tick);
+      // Never turn an invalid captured span into a partially committed lane.
+      // Repeated timestamps resolve to the last recorded value, not a second
+      // point; keep strict project validation for every other invariant.
+      const unique=new Map<number,AutomationPoint>();
+      for(const point of span.points)unique.set(point.tick,{...point});
+      const points=[...unique.values()].sort((a,b)=>a.tick-b.tick);
+      const first=points[0].tick,last=points[points.length-1].tick;
+      const outside=existing.filter(point=>point.tick<first||point.tick>last);
+      trackLanes[span.paramId]=[...outside,...points].sort((a,b)=>a.tick-b.tick);
     }
     return lanes;
   }
@@ -2276,7 +2279,10 @@ export class SY1StudioEngine {
       this.finalizingRecord = true;
     }
 
-    this.finishAutomationCapture();
+    // A rejected automation write must not strand transport or prevent the
+    // already accepted PCM/MIDI take from reaching its independent finalizer.
+    let automationFailure:unknown;
+    try{this.finishAutomationCapture();}catch(error){automationFailure=error;}
 
     this.playing = false;
     this.sharedTransport = null;
@@ -2309,6 +2315,11 @@ export class SY1StudioEngine {
     } finally {
       if(captureFinalization && shared) shared.dispose();
       if(wasRecording){this.finalizingRecord = false; this.notify();}
+      if(automationFailure!==undefined){
+        const message="Automation capture rejected; previous lanes preserved: "+String(automationFailure);
+        if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:message}));
+        throw Error(message);
+      }
     }
   }
 

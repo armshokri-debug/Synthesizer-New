@@ -32,7 +32,9 @@ try{
  const prepared=await page.evaluate(()=>SY1_STUDIO.engine.exportSharedPlayback());
  assert.equal(prepared.tracks[0].deviceAutomationVersion,1);
  assert.deepEqual(prepared.tracks[0].automation,saved.automation['device-edit']);
- await page.locator('.mw-edit-tabs [data-st-action="mowj-arrange"]').click();
+ // The arrangement toolbar is hidden in expanded MIDI mode. Use the
+ // persistent Studio navigation button, exactly as a user returns to Arrange.
+ await page.locator('.mw-nav [data-st-action="mowj-arrange"]').click();
  await page.locator('#st-arr-automation').selectOption('instrument:cutoff');
  await page.waitForFunction(()=>document.querySelector('#st-arr-auto-dock [data-auto-body]')?.dataset.autoBody==='device-edit:instrument:cutoff');
  assert.equal(await page.locator('#st-arr-auto-dock [data-auto-point]').count(),2);
@@ -42,6 +44,7 @@ try{
  await page.locator('#st-stop-btn').click();
  await page.waitForFunction(()=>!SY1_STUDIO.engine.getTransportSnapshot().playing);
  // Verify both Play and actual recording with device lanes.
+ await page.evaluate(()=>SY1_STUDIO.engine.setRecordingSettings({countIn:false,mode:'overdub'}));
  await page.locator('#st-rec-btn').click();
  await page.waitForFunction(()=>SY1_STUDIO.engine.getTransportSnapshot().recording&&SY1_STUDIO.engine.getTransportSnapshot().currentTick>650,{},{timeout:25000});
  await page.locator('#st-stop-btn').click();
