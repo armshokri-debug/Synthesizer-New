@@ -29,9 +29,9 @@ export function renderStudioAutomationHtml(trackId: string, color: string, piano
   const automation = studioEngine.getProjectAutomation();
   const totalTicks = studioEngine.getTotalTicks();
   const generation = studioEngine.projectSession.getGeneration();
-  const [volumeDef, panDef] = mixerParamDefs();
+  const defs=piano?studioEngine.getAutomationParamDefs(trackId):mixerParamDefs();
   const lanes: string[] = [];
-  for (const def of [volumeDef, panDef].filter(def=>!piano||def.id===piano.paramId)) {
+  for (const def of defs.filter(def=>!piano||def.id===piano.paramId)) {
     const points = automation?.[trackId]?.[def.id] ?? [];
     const spec: AutoLaneSpec = {
       trackId,
@@ -48,7 +48,7 @@ export function renderStudioAutomationHtml(trackId: string, color: string, piano
   return `<div class="st-auto-dock${piano?" st-pr-auto-dock":""}${piano?.surface==="arrangement"?" st-arr-auto-dock":""}" id="${piano?.surface==="arrangement"?"st-arr-auto-dock":piano?"st-pr-auto-dock":"st-auto-dock"}" data-auto-dock-track="${escapeHtml(trackId)}" data-auto-generation="${generation}" data-auto-grid="${piano?.grid??120}"${piano?` data-auto-param-filter="${escapeHtml(piano.paramId)}" data-auto-width="${piano.width}"${piano.surface?` data-auto-surface="${piano.surface}"`:""} style="width:${piano.width>0?piano.width+"px":"100%"};--clip-color:${color}"`:""}>
     <div class="st-auto-dock-head">
       <span class="st-auto-dock-title">${piano?"Track automation":"Automation"}</span>
-      ${piano?renderAutomationModeHtml():""}
+      ${piano&&(piano.paramId==="volume"||piano.paramId==="pan")?renderAutomationModeHtml():piano?`<span class="st-auto-dock-hint" title="Edit points when stopped. Live device knob writing is not enabled.">${escapeHtml(defs.find(def=>def.id===piano.paramId)?.label??"Device")} · points</span>`:""}
       <button type="button" class="st-btn st-mini-btn" data-auto-undo="1"${studioEngine.canAutomationUndo() ? "" : " disabled"} aria-label="Undo automation edit" title="Undo automation edit">↶</button>
       <button type="button" class="st-btn st-mini-btn" data-auto-redo="1"${studioEngine.canAutomationRedo() ? "" : " disabled"} aria-label="Redo automation edit" title="Redo automation edit">↷</button>
       <span class="st-auto-dock-hint" title="Tap the lane to add a point · drag points to edit · double-tap a point toggles step/linear · Delete removes it">Tap to add · drag to edit</span>
@@ -100,11 +100,10 @@ function dockLaneOf(target: EventTarget | null): { body: HTMLElement; trackId: s
   const dock=body?.closest<HTMLElement>("[data-auto-dock-track]");
   if(!body||!dock||Number(dock.dataset.autoGeneration)!==currentGeneration())return null;
   const key = body.dataset.autoBody ?? "";
-  const sep = key.indexOf(":");
-  if (sep <= 0) return null;
-  const trackId = key.slice(0, sep);
-  const paramId = key.slice(sep + 1);
-  const def = mixerParamDefs().find(item => item.id === paramId);
+  const trackId=dock.dataset.autoDockTrack??"";
+  if(!trackId||!key.startsWith(trackId+":"))return null;
+  const paramId=key.slice(trackId.length+1);
+  const def=studioEngine.getAutomationParamDefs(trackId).find(item=>item.id===paramId);
   if (!def) return null;
   return { body, trackId, paramId, totalTicks: studioEngine.getTotalTicks(), grid:Math.max(0,Number(dock.dataset.autoGrid??120)), def };
 }

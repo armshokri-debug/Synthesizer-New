@@ -97,6 +97,8 @@ export function formatAutoValue(def: AutomationParamDef, value: number): string 
     if (Math.abs(clamped) < 0.04) return "C";
     return clamped < 0 ? `L${Math.round(-clamped * 100)}` : `R${Math.round(clamped * 100)}`;
   }
+  if(def.id==="instrument:cutoff")return `${Math.round(clamped)} Hz`;
+  if(def.id==="fx:delayMix"||def.id==="fx:revMix")return `${Math.round(clamped*100)}%`;
   return `${clamped.toFixed(2)}${def.unit ? ` ${def.unit}` : ""}`;
 }
 

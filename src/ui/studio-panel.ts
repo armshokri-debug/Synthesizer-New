@@ -164,7 +164,7 @@ let studioFavs = new Set<string>();
 
 let arrZoom = 1; // 1..4
 // View-only choice; never persisted as project data.
-let arrAutomation:"off"|"volume"|"pan"="off";
+let arrAutomation="off";
 let arrScrollLeft = 0;
 let arrScrollTop = 0;
 let instPageFilter = "all";
@@ -775,6 +775,8 @@ export function renderStudioHtml(): string {
 
   const laneZoomStyle = arrZoom > 1 ? `min-width:${Math.round(arrZoom * 100)}%` : "";
 
+  const arrangementAutomationDefs=studioEngine.getAutomationParamDefs(focused.id);
+  if(arrAutomation!=="off"&&!arrangementAutomationDefs.some(def=>def.id===arrAutomation))arrAutomation="off";
   if(arrAutomation!=="off")ensureStudioAutomationDock();
   const trackRows = tracks
     .map((t, idx) => {
@@ -806,7 +808,7 @@ export function renderStudioHtml(): string {
           <div class="st-playhead" data-st-playhead="1" style="left:${playheadPct.toFixed(3)}%"></div>
         </div>
       </div>${isFocused&&arrAutomation!=="off"?`<div class="st-arr-auto-row" style="--trk-color:${color}">
-        <div class="st-track-ctl st-arr-auto-label"><strong>Automation</strong><span>${arrAutomation==="volume"?"Volume":"Pan"} · Track</span></div>
+        <div class="st-track-ctl st-arr-auto-label"><strong>Automation</strong><span>${escapeHtml(arrangementAutomationDefs.find(def=>def.id===arrAutomation)?.label??"Automation")} · Track</span></div>
         <div class="st-arr-auto-timeline" style="${laneZoomStyle}">${renderStudioAutomationHtml(t.id,color,{paramId:arrAutomation,grid:studioEngine.regions.grid,width:0,surface:"arrangement"})}</div>
       </div>`:""}`;
     })
@@ -1138,7 +1140,7 @@ export function renderStudioHtml(): string {
               </div>
               <div class="st-arr-tb-right">
                 <label class="st-arr-snap-field st-arr-auto-choice"><span>Automation</span><select class="st-select" id="st-arr-automation" aria-label="Arrangement automation lane">
-                  ${[["off","Hidden"],["volume","Volume"],["pan","Pan"]].map(([value,label])=>`<option value="${value}"${arrAutomation===value?" selected":""}>${label}</option>`).join("")}
+                  ${[["off","Hidden"],...arrangementAutomationDefs.map(def=>[def.id,def.label])].map(([value,label])=>`<option value="${escapeHtml(value)}"${arrAutomation===value?" selected":""}>${escapeHtml(label)}</option>`).join("")}
                 </select></label>
                 ${mowjWeb ? `<label class="mw-snap-field"><span>Snap</span><select id="mw-arr-snap" class="st-select" aria-label="Arrangement snap grid">${STUDIO_REGION_SNAP_OPTIONS.map(opt=>`<option value="${opt.ticks}"${studioEngine.regions.grid===opt.ticks?" selected":""}>${escapeHtml(opt.label)}</option>`).join("")}</select></label>` : ""}
                 <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-out" aria-label="Zoom out timeline">−</button>
@@ -2784,7 +2786,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           exporting = true;
           setStatus("Rendering 24-bit mix…", "info");
           renderStudioPanel();
-          (action==="export-shared-wav"?studioEngine.bounceSharedArrangementWav():studioEngine.bounceArrangementWav())
+          (action==="export-shared-wav"||studioEngine.hasDeviceAutomation()&&studioEngine.isDeviceAutomationEnabled()?studioEngine.bounceSharedArrangementWav():studioEngine.bounceArrangementWav())
             .then((take) => {
               downloadBlob(take.wav, `sy1-studio-${Math.round(take.bpm)}bpm-24bit.wav`);
               setStatus(`Mix WAV ${take.durationSec.toFixed(1)}s · 24-bit · ${take.sampleRate}Hz`, "ok");
@@ -2964,7 +2966,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
       studioEngine.setBars(Number(el.value));
       return;
     }
-    if(el.id==="st-arr-automation"&&["off","volume","pan"].includes(el.value)){
+    if(el.id==="st-arr-automation"&&(el.value==="off"||studioEngine.getAutomationParamDefs(studioEngine.getFocusedTrack().id).some(def=>def.id===el.value))){
       arrAutomation=el.value as typeof arrAutomation;
       renderStudioPanel();return;
     }

@@ -181,3 +181,21 @@ describe("automation capture — Touch/Latch on mixer gestures", () => {
     engine.dispose();
   });
 });
+
+test("same-tick mixer changes commit the last value without rejecting Stop", async()=>{
+  const {engine,trackId,generation}=fixture();
+  engine.setAutomationRecordMode("touch");
+  engine.beginAutomationCapture();
+  engine.setTrackVolume(trackId,.2);
+  engine.automationRecordGesture(trackId,"volume",.2);
+  engine.setTrackVolume(trackId,.8);
+  engine.automationRecordGesture(trackId,"volume",.8);
+  engine.automationRecordPointerUp();
+  await engine.stop();
+  const lane=engine.getProjectAutomation()?.[trackId]?.volume??[];
+  expect(lane.map(p=>p.tick)).toEqual([0]);
+  expect(lane[0].value).toBeCloseTo(.8,10);
+  engine.automationUndo(generation);
+  expect(engine.getProjectAutomation()?.[trackId]?.volume??[]).toEqual([]);
+  engine.dispose();
+});
