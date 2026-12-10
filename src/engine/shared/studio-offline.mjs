@@ -46,3 +46,14 @@ export async function renderSharedArrangement(project, rate, frames, transport, 
     node.port.close();
   }
 }
+
+// One isolated worker/module for a sequential export batch. No AudioContext
+// activation, master limiter, or shared live graph is involved.
+export async function createSharedStemRenderer(base='./shared-studio/'){
+  const url=new URL(base,document.baseURI);
+  const response=await fetch(new URL('studio.wasm',url));
+  if(!response.ok)throw Error('Shared DSP unavailable ('+response.status+')');
+  const module=await WebAssembly.compile(await response.arrayBuffer());
+  const client=createFreezeWorkerClient(module,new URL('studio-freeze-worker.mjs',url));
+  return {render:client.renderStem,dispose:client.dispose};
+}
