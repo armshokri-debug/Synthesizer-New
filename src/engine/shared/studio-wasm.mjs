@@ -1,4 +1,4 @@
-import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,FREEZE_BANK_SLOTS,MAX_WEB_LIVE} from './studio-freeze-plan.mjs';
+import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,FREEZE_BANK_SLOTS,MAX_WEB_LIVE,splitPreparedAutomation,DEVICE_AUTOMATION_TARGETS} from './studio-freeze-plan.mjs';
 const PAGE_BANKS = 2;
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
@@ -110,27 +110,21 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
   let automationPoints=0;
   const automationLimit=project.editableProject?.bars===undefined?512*4*480:project.editableProject.bars*4*480;
   if(!integer(automationLimit,1,512*4*480))throw Error('Invalid automation project length');
-  for(const track of project.tracks){
-    const lanes=track.automation;
-    if(lanes===undefined)continue;
-    if(!lanes||typeof lanes!=='object'||Array.isArray(lanes)||!Object.keys(lanes).length)
-      throw Error('Invalid prepared automation');
-    if(typeof e.sy1_web_automation_point!=='function')throw Error('Studio WASM automation ABI unavailable');
-    for(const [param,points] of Object.entries(lanes)){
-      if((param!=='volume'&&param!=='pan')||!Array.isArray(points)||!points.length||points.length>4096||
-         (automationPoints+=points.length)>65536)throw Error('Invalid or unsupported prepared automation lane');
-      let previous=-1;
-      for(const point of points){
-        if(!point||!integer(point.tick,0,automationLimit)||point.tick<=previous||
-           !num(point.value,param==='pan'?-1:0,1)||
-           (point.curve!=='linear'&&point.curve!=='stepped'))throw Error('Invalid prepared automation point');
-        previous=point.tick;
-      }
-    }
-  }
+  const automationPlans=project.tracks.map(track=>{
+    const lanes=splitPreparedAutomation(track,automationLimit);
+    if((automationPoints+=lanes.count)>65536)throw Error('Automation project budget exceeded');
+    if(Object.keys(lanes.mixer).length&&typeof e.sy1_web_automation_point!=='function')throw Error('Studio WASM automation ABI unavailable');
+    if(Object.keys(lanes.device).length&&typeof e.sy1_web_device_automation_point!=='function')throw Error('Studio WASM device automation ABI unavailable');
+    return lanes;
+  });
   const installAutomation=(index,track)=>{
-    for(const [param,points] of Object.entries(track.automation??{}))
+    const lanes=automationPlans[index];
+    for(const [param,points] of Object.entries(lanes.mixer))
       for(const point of points)check(e.sy1_web_automation_point(index,+(param==='pan'),point.tick,point.value,+(point.curve==='stepped')),'automation point');
+    for(const [param,points] of Object.entries(lanes.device)){
+      const def=DEVICE_AUTOMATION_TARGETS[param],base=track.nativePatch.patch[def.key];
+      for(const point of points)check(e.sy1_web_device_automation_point(index,def.id,base,point.tick,point.value,+(point.curve==='stepped')),'device automation point');
+    }
   };
   // Preflight the fixed memory budget before allocating a single track.
   let liveCount=0, cachedBytes=0, cacheTempo=null;
@@ -275,6 +269,7 @@ function createRenderer(e,memory,project,pageChannels) {
     prepareParameter(track,key,value) {
       if(!integer(track,0,ids.length-1)||!liveTracks[track]||!Number.isFinite(value)||
           typeof key!=='string'||!/^[A-Za-z0-9_]{1,63}$/.test(key))return false;
+      if(Object.hasOwn(project.tracks[track].automation??{},'instrument:'+key)||Object.hasOwn(project.tracks[track].automation??{},'fx:'+key))return false;
       const address=e.sy1_web_text(0);
       const bytes=new Uint8Array(memory,address,key.length+1);
       for(let i=0;i<key.length;i++)bytes[i]=key.charCodeAt(i);
