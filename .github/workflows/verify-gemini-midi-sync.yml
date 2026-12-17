@@ -1,0 +1,76 @@
+name: Verify synced MIDI editor fixes (no deployment)
+on:
+  push:
+    branches: [verify/gemini-midi-1ff7713]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '1ff77130e51cd08d36408edfa277882a9cae8973'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - name: Verify exact synced source scope and unchanged renderer resources
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '1ff77130e51cd08d36408edfa277882a9cae8973'
+          printf '%s\n' src/studio/region-editor.ts src/ui/automation/studio-automation-dock.ts src/ui/studio-panel.ts src/ui/studio-piano-roll.ts src/ui/studio-regions.ts tests/studio-phase6.test.ts | sort > "$RUNNER_TEMP/expected"
+          git diff --name-only '2cc3b0e6a866cb23747b1108e6e4a4baafc28cf4' HEAD | sort | diff - "$RUNNER_TEMP/expected"
+          sha256sum -c native/web/gemini-resources.sha256
+          for file in src/engine/shared/*.mjs; do cmp "$file" "public/shared-studio/$(basename "$file")"; done
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:controls
+      - run: bun test --preload ./tests/vite-worklet-preload.js diagnostics/daw-contract.test.ts
+      - run: npm run test:wasm
+      - run: npm run build:studio
+      - name: Confirm immutable audio assets and seal candidate
+        run: |
+          set -euo pipefail
+          diff -r public/shared-studio dist/shared-studio
+          printf '%s\n' '1ff77130e51cd08d36408edfa277882a9cae8973' > dist/source-commit.txt
+          (cd dist && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Browser regression on both engines
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+          export PW_ROOT="$RUNNER_TEMP/browser/node_modules/playwright"
+          export SY1_CHROME_BIN="$(node -e 'process.stdout.write(require(process.env.PW_ROOT).chromium.executablePath())')"
+          npm run dev -- --strictPort > "$RUNNER_TEMP/dev.log" 2>&1 & dev=$!
+          npm run preview -- --host 127.0.0.1 --port 4178 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 & prod=$!
+          trap 'kill "$dev" "$prod" 2>/dev/null || true' EXIT
+          for port in 3000 4178; do
+            for i in $(seq 1 30); do curl -fsS "http://127.0.0.1:$port/" >/dev/null && break; sleep 1; done
+            curl -fsS "http://127.0.0.1:$port/" >/dev/null
+          done
+          for browser in chromium webkit; do
+            BROWSER="$browser" node scripts/mowj-midi-tools-check.mjs
+            BROWSER="$browser" node scripts/mowj-professional-editor-check.mjs
+            BROWSER="$browser" node scripts/mowj-device-automation-editor-check.mjs
+            BROWSER="$browser" node scripts/mowj-device-stem-check.mjs
+          done
+          for check in mowj-edit-gestures-check mowj-focus-continuity-check mowj-responsive-play-check mowj-drum-record-check mowj-arp-record-check; do
+            node "scripts/$check.mjs"
+          done
+          node scripts/mowj-automation-interaction-check.mjs 'http://127.0.0.1:4178/?studio=1'
+          node scripts/mowj-automation-record-check.mjs 'http://127.0.0.1:4178/?studio=1'
+          SY1_CDP_PORT=19297 node scripts/mowj-shared-transport-check.mjs
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-rc5-midi-verified-web
+          path: dist
+          if-no-files-found: error
