@@ -42,35 +42,96 @@ jobs:
           printf '%s\n' '1ff77130e51cd08d36408edfa277882a9cae8973' > dist/source-commit.txt
           (cd dist && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
           (cd dist && sha256sum -c SHA256SUMS)
-      - name: Browser regression on both engines
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mowj-midi-candidate
+          path: dist
+          if-no-files-found: error
+  browser:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [chromium, webkit, interactions, responsive-play, shared-transport]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '1ff77130e51cd08d36408edfa277882a9cae8973'
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: mowj-midi-candidate
+          path: dist
+      - name: Strict isolated browser regression
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
+          test "$(cat dist/source-commit.txt)" = '1ff77130e51cd08d36408edfa277882a9cae8973'
+          (cd dist && sha256sum -c SHA256SUMS)
           npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
-          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+          browser=chromium
+          if [ "$SUITE" = webkit ]; then browser=webkit; fi
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps "$browser"
           export PW_ROOT="$RUNNER_TEMP/browser/node_modules/playwright"
           export SY1_CHROME_BIN="$(node -e 'process.stdout.write(require(process.env.PW_ROOT).chromium.executablePath())')"
-          npm run dev -- --strictPort > "$RUNNER_TEMP/dev.log" 2>&1 & dev=$!
           npm run preview -- --host 127.0.0.1 --port 4178 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 & prod=$!
-          trap 'kill "$dev" "$prod" 2>/dev/null || true' EXIT
-          for port in 3000 4178; do
-            for i in $(seq 1 30); do curl -fsS "http://127.0.0.1:$port/" >/dev/null && break; sleep 1; done
-            curl -fsS "http://127.0.0.1:$port/" >/dev/null
-          done
-          for browser in chromium webkit; do
-            BROWSER="$browser" node scripts/mowj-midi-tools-check.mjs
-            BROWSER="$browser" node scripts/mowj-professional-editor-check.mjs
-            BROWSER="$browser" node scripts/mowj-device-automation-editor-check.mjs
-            BROWSER="$browser" node scripts/mowj-device-stem-check.mjs
-          done
-          for check in mowj-edit-gestures-check mowj-focus-continuity-check mowj-responsive-play-check mowj-drum-record-check mowj-arp-record-check; do
-            node "scripts/$check.mjs"
-          done
-          node scripts/mowj-automation-interaction-check.mjs 'http://127.0.0.1:4178/?studio=1'
-          node scripts/mowj-automation-record-check.mjs 'http://127.0.0.1:4178/?studio=1'
-          SY1_CDP_PORT=19297 node scripts/mowj-shared-transport-check.mjs
+          trap 'kill "$prod" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4178/source-commit.txt >/dev/null && break; sleep 1; done
+          test "$(curl -fsS http://127.0.0.1:4178/source-commit.txt)" = '1ff77130e51cd08d36408edfa277882a9cae8973'
+          case "$SUITE" in
+            chromium|webkit)
+              for check in mowj-midi-tools-check mowj-professional-editor-check mowj-device-automation-editor-check mowj-device-stem-check; do
+                BROWSER="$SUITE" node "scripts/$check.mjs"
+              done
+              ;;
+            interactions)
+              for check in mowj-edit-gestures-check mowj-focus-continuity-check mowj-drum-record-check mowj-arp-record-check; do
+                node "scripts/$check.mjs"
+              done
+              node scripts/mowj-automation-interaction-check.mjs 'http://127.0.0.1:4178/?studio=1'
+              node scripts/mowj-automation-record-check.mjs 'http://127.0.0.1:4178/?studio=1'
+              ;;
+            responsive-play)
+              # Add diagnostics to the failure payload only. No assertion,
+              # timeout, threshold, or application source is modified.
+              python3 - <<'PY'
+          from pathlib import Path
+          p=Path('scripts/mowj-responsive-play-check.mjs')
+          s=p.read_text()
+          a='mixerId:pcm.mixerId,gap:pcm.gap}));'
+          b='mixerId:pcm.mixerId,gap:pcm.gap,audioDiagnostics:e.getSharedAudioDiagnostics()}));'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          PY
+              node scripts/mowj-responsive-play-check.mjs
+              ;;
+            shared-transport)
+              SY1_CDP_PORT=19297 node scripts/mowj-shared-transport-check.mjs
+              ;;
+            *) exit 1;;
+          esac
           (cd dist && sha256sum -c SHA256SUMS)
+  package:
+    needs: [verify, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mowj-midi-candidate
+          path: site
+      - run: |
+          test "$(cat site/source-commit.txt)" = '1ff77130e51cd08d36408edfa277882a9cae8973'
+          (cd site && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: mowj-rc5-midi-verified-web
-          path: dist
+          path: site
           if-no-files-found: error
