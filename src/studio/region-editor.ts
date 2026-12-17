@@ -248,7 +248,7 @@ export class RegionEditor {
     const affected = new Set([...regions.map(region => region.trackId), ...destinations]);
     const after: Tracks = new Map([...affected].map(id => [id, this.regions(id).filter(region => copy || !this.selected.has(region.id))]));
     const next = regions.map((region, i) => ({
-      ...cloneRegion(region), id: copy ? regionId() : region.id,
+      ...(copy ? cloneRegion(region) : region), id: copy ? regionId() : region.id,
       startTick: region.startTick + preview.shift, trackId: destinations[i]
     }));
     for (const region of next) after.get(region.trackId)!.push(region);

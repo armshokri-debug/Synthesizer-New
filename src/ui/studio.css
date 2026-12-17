@@ -3269,17 +3269,12 @@ html:not(.is-plugin) #sy1-studio .st-mix-strip{background:linear-gradient(180deg
 html:not(.is-plugin) #sy1-studio .st-mix-strip.is-focused{border-color:#d6ad75;}
 html:not(.is-plugin) #sy1-studio .st-mix-meter-fill{background:linear-gradient(0deg,#227d81,#72e6ca,#f7d99a);}
 html:not(.is-plugin) #sy1-studio .st-browser,html:not(.is-plugin) #sy1-studio .st-export-menu,html:not(.is-plugin) #sy1-studio .st-drawer{background:#142530;border-color:#4b5a63;}
-html:not(.is-plugin) #sy1-studio .mw-footer{position:relative;height:clamp(18px,4.2vh,42px);flex:none;isolation:isolate;overflow:hidden;}
 html:not(.is-plugin) #sy1-studio :focus-visible{outline:2px solid #7be5d6;outline-offset:2px;}
 @media(max-width:1250px){html:not(.is-plugin) #sy1-studio .mw-output{display:none;}html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn{padding-inline:7px;}}
-@media(max-width:760px){html:not(.is-plugin) #sy1-studio{--st-hdr-w:155px;}html:not(.is-plugin) #sy1-studio .st-daw{padding:5px;gap:5px;}html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:42px;gap:8px;}html:not(.is-plugin) #sy1-studio .mw-logo{width:81px;padding-right:7px;}html:not(.is-plugin) #sy1-studio .mw-logo svg{width:54px;height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}html:not(.is-plugin) #sy1-studio .mw-logo small{font-size:6px;}html:not(.is-plugin) #sy1-studio .mw-nav{gap:2px;}html:not(.is-plugin) #sy1-studio .mw-nav .st-btn,html:not(.is-plugin) #sy1-studio .mw-nav-current{font-size:11px;letter-spacing:.03em;padding:0 6px;}html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}html:not(.is-plugin) #sy1-studio .st-track-ctl{padding:5px;}html:not(.is-plugin) #sy1-studio .st-topbar{padding:4px;gap:4px;}}
-@media(max-height:520px){html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:36px;}html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}html:not(.is-plugin) #sy1-studio .mw-logo svg{height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}}
+@media(max-width:760px){html:not(.is-plugin) #sy1-studio{--st-hdr-w:155px;}html:not(.is-plugin) #sy1-studio .st-daw{padding:5px;gap:5px;}html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:42px;gap:8px;}html:not(.is-plugin) #sy1-studio .mw-logo{width:81px;padding-right:7px;}html:not(.is-plugin) #sy1-studio .mw-logo svg{width:54px;height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}html:not(.is-plugin) #sy1-studio .mw-logo small{font-size:6px;}html:not(.is-plugin) #sy1-studio .mw-nav{gap:2px;}html:not(.is-plugin) #sy1-studio .mw-nav .st-btn,html:not(.is-plugin) #sy1-studio .mw-nav-current{font-size:11px;letter-spacing:.03em;padding:0 6px;}html:not(.is-plugin) #sy1-studio .st-track-ctl{padding:5px;}html:not(.is-plugin) #sy1-studio .st-topbar{padding:4px;gap:4px;}}
+@media(max-height:520px){html:not(.is-plugin) #sy1-studio .mw-brandbar{min-height:36px;}html:not(.is-plugin) #sy1-studio .mw-logo svg{height:13px;}html:not(.is-plugin) #sy1-studio .mw-logo strong{font-size:15px;}}
 @media(pointer:coarse){html:not(.is-plugin) #sy1-studio .mw-nav button,html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn,html:not(.is-plugin) #sy1-studio .st-dock-tab{min-height:44px;}html:not(.is-plugin) #sy1-studio .st-mini-btn{min-height:32px;}}
 
-/* The exact lower decorative strip, cropped from the approved MOWJ reference.
-   It contains no controls; all controls above remain live DOM elements. */
-html:not(.is-plugin) #sy1-studio .mw-footer {height:clamp(23px,6.6vh,62px);margin-inline:-14px;background:#0b1925 url("./mowj-studio-footer.webp") center bottom / 100% 100% no-repeat;}
-html:not(.is-plugin) #sy1-studio .mw-footer>.mw-wave{display:none;}
 html:not(.is-plugin) #sy1-studio .mw-nav .mw-nav-current{color:#ffe2ae;border-bottom:2px solid #f1c98b;border-radius:0;text-shadow:0 0 16px #f2b96877;}
 html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts{display:flex;align-items:center;gap:6px;flex-shrink:0;}
 html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn{min-height:38px;display:flex;align-items:center;gap:5px;padding:0 10px;text-transform:uppercase;font-size:12px;letter-spacing:.04em;}
@@ -3292,7 +3287,6 @@ html:not(.is-plugin) #sy1-studio .st-track-vol{min-width:25px;}
 @media(max-width:1450px){html:not(.is-plugin) #sy1-studio .mw-output{flex-basis:125px;min-width:70px;}html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn{padding-inline:7px;}html:not(.is-plugin) #sy1-studio .st-tb-right .st-save-state{display:none;}}
 @media(max-width:1250px){html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn span{display:none;}html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts .st-btn{min-width:38px;justify-content:center;}}
 @media(max-width:1023px){html:not(.is-plugin) #sy1-studio .mw-mode-shortcuts{display:none;}html:not(.is-plugin) #sy1-studio .st-tb-left{flex:1 1 0;}}
-@media(max-width:760px),(max-height:520px){html:not(.is-plugin) #sy1-studio .mw-footer{display:none;}}
 @media(max-width:600px){html:not(.is-plugin) #sy1-studio .st-track-mid{flex-wrap:wrap;}html:not(.is-plugin) #sy1-studio .st-track-vol{flex:1 1 50px;}}
 
 /* Match the reference's single-row toolbar and left editor rail. */
@@ -3477,4 +3471,158 @@ html:not(.is-plugin) #sy1-studio .st-dock-head .st-dock-focused { margin-inline-
 }
 @media (pointer: coarse) {
   .st-toolbar-menu > summary { min-height: 40px; }
+}
+
+/* The web workspace gives the two edit surfaces first claim on the viewport. */
+html:not(.is-plugin) #sy1-studio {
+  --st-hdr-w: clamp(128px, 13vw, 220px);
+}
+html:not(.is-plugin) #sy1-studio .st-daw {
+  padding: 4px 8px 6px;
+  gap: 3px;
+}
+html:not(.is-plugin) #sy1-studio .mw-brandbar {
+  min-height: 38px;
+  gap: 12px;
+}
+html:not(.is-plugin) #sy1-studio .mw-logo {
+  width: 100px;
+  border: 0;
+  padding: 0;
+  flex-direction: row;
+  gap: 5px;
+}
+html:not(.is-plugin) #sy1-studio .mw-logo svg { width: 26px; height: 13px; }
+html:not(.is-plugin) #sy1-studio .mw-logo strong { font-size: 13px; }
+html:not(.is-plugin) #sy1-studio .mw-logo small { display: none; }
+html:not(.is-plugin) #sy1-studio .mw-nav { gap: 4px; }
+html:not(.is-plugin) #sy1-studio .mw-nav .st-btn { min-height: 34px; }
+html:not(.is-plugin) #sy1-studio .st-topbar {
+  min-height: 46px;
+  padding: 3px 6px;
+  border-color: transparent;
+  border-radius: 6px;
+  box-shadow: none;
+}
+html:not(.is-plugin) #sy1-studio .st-name-input { padding: 5px 8px; }
+html:not(.is-plugin) #sy1-studio .st-status-strip {
+  padding: 1px 6px;
+  background: transparent;
+  border: 0;
+}
+
+html:not(.is-plugin) #sy1-studio .st-arr-wrap,
+html:not(.is-plugin) #sy1-studio .st-dock {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+html:not(.is-plugin) #sy1-studio .st-arr-toolbar,
+html:not(.is-plugin) #sy1-studio .st-dock-head,
+html:not(.is-plugin) #sy1-studio .st-pr-toolbar {
+  min-height: 34px;
+  padding: 2px 5px;
+  gap: 3px 7px;
+  border-color: #5780932b;
+  background: #142431;
+}
+html:not(.is-plugin) #sy1-studio .mw-edit-tabs {
+  gap: 2px;
+  border: 0;
+  padding: 0;
+  background: none;
+}
+html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn,
+html:not(.is-plugin) #sy1-studio .st-arr-toolbar .st-btn,
+html:not(.is-plugin) #sy1-studio .st-dock-tab,
+html:not(.is-plugin) #sy1-studio .st-pr-tool-grp .st-btn {
+  min-height: 28px;
+  min-width: 26px;
+}
+html:not(.is-plugin) #sy1-studio .st-arr-tb-left,
+html:not(.is-plugin) #sy1-studio .st-arr-tb-right,
+html:not(.is-plugin) #sy1-studio .st-pr-tb-group,
+html:not(.is-plugin) #sy1-studio .st-dock-actions { gap: 3px; }
+html:not(.is-plugin) #sy1-studio .st-arr-tb-right { flex-wrap: wrap; }
+html:not(.is-plugin) #sy1-studio .st-dock-history { display: none; }
+html:not(.is-plugin) #sy1-studio .is-dock-expanded .st-dock-history { display: flex; }
+html:not(.is-plugin) #sy1-studio .st-dock-resizer { height: 7px; flex-basis: 7px; }
+html:not(.is-plugin) #sy1-studio .st-dock-resizer:focus-visible { outline-offset: -2px; }
+
+html:not(.is-plugin) #sy1-studio .st-ruler-row {
+  height: 23px;
+  border-bottom-color: #976c4355;
+}
+html:not(.is-plugin) #sy1-studio .st-ruler-label { font-size: 10px; }
+html:not(.is-plugin) #sy1-studio .st-track {
+  min-height: var(--st-track-row-h, 52px);
+  border-bottom-color: #7f9fb221;
+}
+html:not(.is-plugin) #sy1-studio .st-track-ctl {
+  padding: 2px 6px;
+  gap: 2px;
+  border-right-color: #849eb030;
+}
+html:not(.is-plugin) #sy1-studio .st-machine-sel { font-size: 12px; min-height: 20px; }
+html:not(.is-plugin) #sy1-studio .st-track-focus { flex-basis: 20px; width: 20px; height: 20px; }
+html:not(.is-plugin) #sy1-studio .st-mini-btn { min-width: 22px; min-height: 18px; }
+html:not(.is-plugin) #sy1-studio .st-clip { border-radius: 4px; }
+
+.st-axis-zoom {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  color: #a9c8f3;
+}
+.st-axis-zoom > span { padding-inline: 3px; }
+#sy1-studio .st-axis-zoom > .st-btn,
+#sy1-studio .st-toolbar-menu > summary {
+  min-width: 26px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+}
+#sy1-studio .st-axis-zoom > .st-btn { background: #243451; color: #c6dcff; }
+#sy1-studio .st-toolbar-menu[data-st-toolbar-menu="edit"] > summary { background: #23394d; color: #b8dbfb; }
+#sy1-studio .st-toolbar-menu[data-st-toolbar-menu="timing"] > summary { background: #3a3024; color: #f6d296; }
+#sy1-studio .st-toolbar-menu[data-st-toolbar-menu="expression"] > summary { background: #372e48; color: #e1c8ff; }
+#sy1-studio .st-toolbar-menu[data-st-toolbar-menu="view"] > summary,
+#sy1-studio .st-toolbar-menu[data-st-toolbar-menu="arr-grid"] > summary { background: #183c3c; color: #afe4da; }
+#sy1-studio .st-toolbar-menu[data-st-toolbar-menu="arr-zoom"] > summary { background: #243451; color: #c6dcff; }
+#sy1-studio .st-toolbar-menu[open] > summary { outline: 1px solid currentColor; outline-offset: -1px; }
+#sy1-studio .st-toolbar-menu-panel { padding: 6px; gap: 4px; }
+#sy1-studio .st-toolbar-menu-row + .st-toolbar-menu-row { padding-top: 0; border: 0; }
+html:not(.is-plugin) #sy1-studio .st-pr-vel-bar:not(.is-vel-mode):not(.st-pr-automation-bar) {
+  height: 36px;
+  flex-basis: 36px;
+}
+@media (max-width: 600px) {
+  html:not(.is-plugin) #sy1-studio { --st-hdr-w: 110px; }
+  html:not(.is-plugin) #sy1-studio .st-track-mid { flex-wrap: nowrap; }
+  html:not(.is-plugin) #sy1-studio .st-pr-toolbar-context { display: none; }
+}
+@media (pointer: coarse) {
+  #sy1-studio .st-axis-zoom > .st-btn,
+  #sy1-studio .st-toolbar-menu > summary,
+  html:not(.is-plugin) #sy1-studio .st-pr-tool-grp .st-btn,
+  html:not(.is-plugin) #sy1-studio .st-dock-tab,
+  html:not(.is-plugin) #sy1-studio .mw-edit-tabs .st-btn { min-height: 40px; min-width: 36px; }
+  html:not(.is-plugin) #sy1-studio .st-dock-resizer { height: 14px; flex-basis: 14px; }
+  html:not(.is-plugin) #sy1-studio .st-mini-btn { min-height: 25px; }
+}
+
+html:not(.is-plugin) #sy1-studio .st-pr-toolbar .st-dock-head {
+  flex: 0 1 auto;
+  padding: 0;
+  margin-inline-start: auto;
+  border: 0;
+}
+html:not(.is-plugin) #sy1-studio .st-pr-toolbar.has-dock-controls .st-pr-toolbar-context {
+  display: none;
+}
+@media (max-width: 720px) {
+  html:not(.is-plugin) #sy1-studio .st-pr-toolbar .st-dock-head { margin-inline-start: 0; }
 }

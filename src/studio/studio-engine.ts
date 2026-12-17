@@ -158,7 +158,7 @@ export class SY1StudioEngine {
   private refreshRegionPlayback(trackIds: readonly string[]): void {
     if(this.nativeSession){for(const id of trackIds){const t=this.getTrack(id);if(t?.events.length||t?.getRegions(this.getTotalTicks()).length)this.liveDrums.delete(id);}this.notify();return;}
     for(const id of trackIds){this.getTrack(id)?.cancelFiniteScore();this.finiteScoreTracks.delete(id);this.finiteDrumCursors.delete(id);}
-    if (!this.playing) { this.notify(); return; }
+    if (!this.playing) { this.notify(180); return; }
     const changed = new Set(trackIds);
     if (!changed.size) return;
     const now = this.nowAudioTime();
@@ -1130,11 +1130,11 @@ export class SY1StudioEngine {
     if(this.finiteScoreTracks.size||this.finiteDrumCursors.size)this.refreshRegionPlayback([...this.finiteScoreTracks,...this.finiteDrumCursors.keys()]);
   }
 
-  private notify(): void {
+  private notify(standbyDelay?: number): void {
     if (this.sharedDrumBatch) return;
     this.projectSession.changed();
     if (!this.capturingSharedEvent) this.sharedTransport?.requestSync();
-    this.scheduleSharedStandby();
+    this.scheduleSharedStandby(standbyDelay);
     this.stateListeners.forEach((cb) => cb());
   }
 

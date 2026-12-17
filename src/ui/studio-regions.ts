@@ -1,8 +1,7 @@
-import { regionPlayback, type MidiRegion } from "../studio/midi-regions";
+import { regionEditorNotes, type MidiRegion } from "../studio/midi-regions";
 import { previewMoveRegions, previewResizeRegion } from "../studio/region-editor";
-import { extractNoteSpans } from "../studio/midi-io";
 import { studioEngine } from "../studio/studio-engine";
-import { STUDIO_PPQ, STUDIO_TICKS_PER_BAR, type StudioMidiEvent } from "../studio/types";
+import { STUDIO_PPQ, STUDIO_TICKS_PER_BAR, type StudioMidiEvent, type StudioNoteSpan } from "../studio/types";
 import type { SY1TrackEngine } from "../studio/track-engine";
 import { escapeHtml } from "../engine/params";
 import { studioMenuPositioner, dragGhost } from "./studio-edit-feedback";
@@ -23,8 +22,8 @@ function formatGuideTick(tick: number): string {
 const clipBarsCache = new WeakMap<readonly StudioMidiEvent[], Map<string, string>>();
 const MAX_BARS_CACHE_ENTRIES = 8;
 
-function clipNoteBars(region: MidiRegion, preview: MidiRegion, total: number, color: string, selected: boolean): string {
-  const key = `${region.length}:${preview.length}:${region.offset}:${region.loop ? 1 : 0}:${region.sourceLength}:${selected ? 1 : 0}:${color}:${total}`;
+function clipNoteBars(region: MidiRegion, preview: MidiRegion): string {
+  const key = `${region.length}:${preview.length}:${region.offset}:${region.loop ? 1 : 0}:${region.sourceLength}`;
   let entries = clipBarsCache.get(region.events);
   if (!entries) {
     entries = new Map();
@@ -32,7 +31,31 @@ function clipNoteBars(region: MidiRegion, preview: MidiRegion, total: number, co
   }
   let bars = entries.get(key);
   if (bars === undefined) {
-    const spans = extractNoteSpans(regionPlayback(preview), preview.length).slice(0, 240);
+    const maxBars = 120;
+    const spans = regionEditorNotes(preview).slice(0, maxBars);
+    const firstCycleLength = preview.sourceLength - preview.offset % preview.sourceLength;
+    if (preview.loop && preview.length > firstCycleLength && spans.length < maxBars) {
+      // The strip is a thumbnail. Read one source cycle and sample its
+      // repetitions across the clip instead of flattening the whole loop.
+      const source = regionEditorNotes({ ...preview, offset: 0, length: preview.sourceLength }).slice(0, maxBars);
+      if (source.length) {
+        const remaining = maxBars - spans.length;
+        const cycles = Math.ceil((preview.length - firstCycleLength) / preview.sourceLength);
+        const stride = Math.max(1, Math.ceil(cycles / Math.max(1, Math.floor(remaining / source.length))));
+        for (let cycle = 0; cycle < cycles && spans.length < maxBars; cycle += stride) {
+          const shift = firstCycleLength + cycle * preview.sourceLength;
+          for (const note of source) {
+            if (spans.length >= maxBars || shift + note.startTick >= preview.length) break;
+            const repeated: StudioNoteSpan = {
+              ...note,
+              startTick: shift + note.startTick,
+              endTick: Math.min(preview.length, shift + note.endTick)
+            };
+            spans.push(repeated);
+          }
+        }
+      }
+    }
     const low = spans.reduce((min, span) => Math.min(min, span.midi), 60);
     const high = spans.reduce((max, span) => Math.max(max, span.midi), low + 12);
     bars = spans.map(note => {
@@ -58,7 +81,7 @@ export function renderRegions(track: SY1TrackEngine, total: number, color: strin
     const selected = studioEngine.regions.has(region.id);
     const width = Math.min(region.length, total - region.startTick) / total * 100;
     const preview = { ...region, length: Math.min(region.length, total - region.startTick) };
-    const notes = clipNoteBars(region, preview, total, color, selected);
+    const notes = clipNoteBars(region, preview);
     const name = escapeHtml(track.presetName);
     return `<div class="st-clip st-midi-region${selected ? " is-selected" : ""}" tabindex="0" role="button"
         aria-pressed="${selected}" aria-label="${name} MIDI region${region.loop ? ", looped" : ""}" data-region-id="${escapeHtml(region.id)}"
@@ -335,6 +358,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
   }
 
   container.addEventListener("pointerdown", event => {
+    if (event.isPrimary && event.button === 0) suppressClickUntil = 0;
     const target = event.target as HTMLElement;
     let element = target.closest<HTMLElement>("[data-region-id]");
     if (event.button !== 0 || target.closest(".st-region-more")||studioEngine.getTransportSnapshot().recording) return;
