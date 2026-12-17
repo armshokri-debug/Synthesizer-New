@@ -985,7 +985,7 @@ export function renderStudioHtml(): string {
   </div>`;
   const inlineDock = mowjWeb && !dockCollapsed && activeDockTab === "piano-roll";
   const studioWidth = mowjWeb ? document.getElementById("sy1-studio")?.clientWidth ?? 0 : 0;
-  const editorWidth = Math.max(0, studioWidth - 16 - (browserOpen && studioWidth > 768 ? (studioWidth <= 1120 ? 186 : 228) : 0));
+  const editorWidth = Math.max(0, studioWidth - 16 - (browserOpen && studioWidth > 768 ? (studioWidth <= 1120 ? 212 : 228) : 0));
   let dockContent="";
   if(!dockCollapsed){
     if(activeDockTab==="piano-roll")dockContent=renderPianoRollHtml(inlineDock ? dockHeadHtml : "", editorWidth);
