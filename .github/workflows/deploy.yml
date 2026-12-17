@@ -1,61 +1,83 @@
-name: Deploy to GitHub Pages
-
+name: Promote verified MOWJ RC5 to GitHub Pages
 on:
   push:
     branches: [main]
+    paths: ['.github/workflows/deploy.yml']
   workflow_dispatch:
-
+    inputs:
+      target:
+        description: 'Exact pinned release (previous restores the prior root and iPad)'
+        type: choice
+        options: [rc5, previous]
+        default: rc5
 permissions:
   contents: read
   actions: read
   pages: write
   id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: false
-
+env:
+  RC5_SHA: 'a2f8e623bd51640954d446af0798740588bec80b'
+  RC5_RUN: '50026242282'
+  RC5_ARTIFACT: '17104275338'
+  ROOT_ARTIFACT: '15600415038'
+  IPAD_ARTIFACT: '15992807422'
+  PREVIOUS_IPAD_SHA: '4c622a52c80c5bfebcc65c8f5b333eb25f599acd'
+  BASE_URL: 'https://armshokri-debug.github.io/Synthesizer-New/'
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  stage:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.before == '830cffdd692c0a77539442d26df34ec3f39af836')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
-      release: ${{ steps.release.outputs.publish }}
-      index_hash: ${{ steps.release.outputs.index_hash }}
-      wasm_hash: ${{ steps.release.outputs.wasm_hash }}
-      recorder_hash: ${{ steps.release.outputs.recorder_hash }}
+      target: ${{ steps.stage.outputs.target }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
           persist-credentials: false
-      - id: release
-        name: Stage explicitly authorized, previously verified iPad candidate
-        if: github.event_name == 'push' && github.event.before == '0dcf6da1ea12a1f2935259fa6e8fe664dab4776f'
+      - id: stage
+        name: Verify immutable RC5 evidence and reconstruct prior deploy
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target || 'rc5' }}
         shell: bash
         run: |
           set -euo pipefail
-          candidate='4c622a52c80c5bfebcc65c8f5b333eb25f599acd'
-          test "$(git rev-parse HEAD^)" = "$candidate"
-          test "$(git diff --name-only "$candidate" HEAD)" = '.github/workflows/deploy.yml'
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47662584206" --jq .head_sha)" = "$candidate"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47662584206" --jq .conclusion)" = success
-          gh run download 46873966979 --repo "$GITHUB_REPOSITORY" --name mowj-studio-web --dir "$RUNNER_TEMP/stable"
-          gh run download 47662584206 --repo "$GITHUB_REPOSITORY" --name mowj-studio-architecture-candidate --dir "$RUNNER_TEMP/candidate"
-          test "$(cat "$RUNNER_TEMP/candidate/source-commit.txt")" = "$candidate"
-          test -s "$RUNNER_TEMP/candidate/index.html"
-          test -s "$RUNNER_TEMP/candidate/shared-studio/studio.wasm"
-          curl -fsSL --retry 3 'https://armshokri-debug.github.io/Synthesizer-New/?mowj-root-check=1' -o "$RUNNER_TEMP/root-live.html"
-          cmp "$RUNNER_TEMP/stable/index.html" "$RUNNER_TEMP/root-live.html"
-          code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/previous-ipad.txt" -w '%{http_code}' 'https://armshokri-debug.github.io/Synthesizer-New/ipad/source-commit.txt?release-check=1')
-          case "$code" in
-            200) test "$(cat "$RUNNER_TEMP/previous-ipad.txt")" = '0301222b3b21c46a05037947031f07bf531bc47a' ;;
-            404) echo 'Previous iPad revision missing; refusing deployment'; exit 1 ;;
-            *) echo "Refusing unexpected iPad response $code"; exit 1 ;;
-          esac
-          test ! -e "$RUNNER_TEMP/stable/ipad"
-          python3 - "$RUNNER_TEMP/stable/sw.js" <<'PY'
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$(git rev-parse HEAD^)" = '830cffdd692c0a77539442d26df34ec3f39af836'
+            test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/deploy.yml'
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RC5_RUN" --jq .head_sha)" = "$RC5_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RC5_RUN" --jq .conclusion)" = success
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RC5_RUN/jobs" > "$RUNNER_TEMP/jobs.json"
+          python3 - "$RUNNER_TEMP/jobs.json" <<'PY'
+          import json,sys
+          jobs=json.load(open(sys.argv[1]))['jobs']
+          expected={'verify','restore (chromium)','restore (webkit)','soak (44100)','soak (48000)','package'}
+          assert {j['name'] for j in jobs}==expected and all(j['conclusion']=='success' for j in jobs),jobs
+          PY
+          download() {
+            local id="$1" digest="$2" dest="$3" zip="$RUNNER_TEMP/$1.zip"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq .expired)" = false
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq .digest)" = "sha256:$digest"
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
+            echo "$digest  $zip" | sha256sum -c -
+            mkdir -p "$dest"
+            unzip -q "$zip" -d "$dest"
+          }
+          download "$RC5_ARTIFACT" d12634f917480b68a31f30fdbf35b9fe99637cb774472aa36509409a185be0a5 "$RUNNER_TEMP/rc5"
+          download "$ROOT_ARTIFACT" 4492dcb513842bf239b3657ad6618a47c57a5af0b7c496542c377ac304fd35f9 "$RUNNER_TEMP/previous"
+          test ! -e "$RUNNER_TEMP/previous/ipad"
+          download "$IPAD_ARTIFACT" 845fdca559167a0f71cc397881feccbcbb4539475c5b4a0b96908392915e6ddd "$RUNNER_TEMP/previous/ipad"
+          test "$(cat "$RUNNER_TEMP/rc5/source-commit.txt")" = "$RC5_SHA"
+          test "$(cat "$RUNNER_TEMP/previous/ipad/source-commit.txt")" = "$PREVIOUS_IPAD_SHA"
+          (cd "$RUNNER_TEMP/rc5" && sha256sum -c SHA256SUMS)
+          # Reconstruct the exact root service worker guard applied by the
+          # previous verified Pages release (run 47776874739).
+          python3 - "$RUNNER_TEMP/previous/sw.js" <<'PY'
           import sys
           from pathlib import Path
           p=Path(sys.argv[1])
@@ -64,63 +86,110 @@ jobs:
           assert s.count(anchor)==1
           p.write_text(s.replace(anchor,anchor+'\n  if (req.url.startsWith(new URL("ipad/", self.registration.scope).href)) return;'))
           PY
-          mv "$RUNNER_TEMP/stable" dist
-          mv "$RUNNER_TEMP/candidate" dist/ipad
-          echo "index_hash=$(sha256sum dist/ipad/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "wasm_hash=$(sha256sum dist/ipad/shared-studio/studio.wasm | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          test -s dist/ipad/sy1-recorder-worklet.js
-          echo "recorder_hash=$(sha256sum dist/ipad/sy1-recorder-worklet.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
-        if: steps.release.outputs.publish != 'true'
+          # Both public paths get identical tested payloads. No rebuild or
+          # source-branch merge and no launcher files in the public directory.
+          mkdir -p "$RUNNER_TEMP/next"
+          cp -a "$RUNNER_TEMP/rc5/." "$RUNNER_TEMP/next/"
+          mkdir "$RUNNER_TEMP/next/ipad"
+          cp -a "$RUNNER_TEMP/rc5/." "$RUNNER_TEMP/next/ipad/"
+          # Compare the live release against known inventories BEFORE publish;
+          # a changed or missing baseline fails closed rather than overwriting.
+          python3 - "$RUNNER_TEMP/previous" "$RUNNER_TEMP/next" <<'PY'
+          import hashlib,sys,os,urllib.request,urllib.parse,concurrent.futures
+          from pathlib import Path
+          previous,next_site=map(Path,sys.argv[1:])
+          base=os.environ['BASE_URL']
+          def compare(site):
+              paths=['index.html','sw.js','ipad/index.html','ipad/sw.js','ipad/source-commit.txt','ipad/shared-studio/studio.wasm','ipad/sy1-recorder-worklet.js']
+              paths += [p.relative_to(site).as_posix() for p in (site/'assets').glob('*') if p.is_file()]
+              for rel in ['shared-studio/studio.wasm','sy1-recorder-worklet.js','source-commit.txt']:
+                  if (site/rel).is_file(): paths.append(rel)
+              def check(rel):
+                  p=site/rel
+                  if not p.is_file(): return False
+                  url=base+urllib.parse.quote(rel)+'?promotion-preflight='+os.environ['GITHUB_SHA']
+                  try:
+                      with urllib.request.urlopen(url,timeout=25) as response:
+                          return hashlib.sha256(response.read()).digest()==hashlib.sha256(p.read_bytes()).digest()
+                  except Exception: return False
+              with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                  mismatches=[rel for rel,ok in zip(paths,pool.map(check,paths)) if not ok]
+              print(site.name,'baseline mismatch:',mismatches)
+              return not mismatches
+          if not compare(previous) and not compare(next_site):
+              raise SystemExit('HOLD: live release does not match either pinned inventory')
+          PY
+          case "$TARGET" in
+            rc5) cp -a "$RUNNER_TEMP/next" "$RUNNER_TEMP/site";;
+            previous) cp -a "$RUNNER_TEMP/previous" "$RUNNER_TEMP/site";;
+            *) exit 1;;
+          esac
+          (cd "$RUNNER_TEMP/previous" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/previous-SHA256SUMS")
+          (cd "$RUNNER_TEMP/site" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/published-SHA256SUMS")
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: 22
-      - if: steps.release.outputs.publish != 'true'
-        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-      - if: steps.release.outputs.publish != 'true'
-        run: npm run lint
-      - if: steps.release.outputs.publish != 'true'
-        run: npm run build
+          name: previous-pages-rollback
+          path: |
+            ${{ runner.temp }}/previous/
+            ${{ runner.temp }}/previous-SHA256SUMS
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published-pages-manifest
+          path: ${{ runner.temp }}/published-SHA256SUMS
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
-
+          path: ${{ runner.temp }}/site
   deploy:
-    if: github.event_name == 'workflow_dispatch' || needs.build.outputs.release == 'true'
-    needs: build
-    runs-on: ubuntu-latest
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-
-  verify-ipad:
-    needs: [build, deploy]
-    if: needs.build.outputs.release == 'true'
-    runs-on: ubuntu-latest
-    env:
-      INDEX_HASH: ${{ needs.build.outputs.index_hash }}
-      WASM_HASH: ${{ needs.build.outputs.wasm_hash }}
-      RECORDER_HASH: ${{ needs.build.outputs.recorder_hash }}
+  verify:
+    needs: [stage, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - name: Confirm live HTTPS revision and exact verified bytes
-        shell: bash
+      - uses: actions/download-artifact@v4
+        with:
+          name: published-pages-manifest
+          path: ${{ runner.temp }}/manifest
+      - name: Verify public HTTPS bytes and both entry points
+        env:
+          TARGET: ${{ needs.stage.outputs.target }}
         run: |
           set -euo pipefail
-          url='https://armshokri-debug.github.io/Synthesizer-New/ipad/'
-          for i in $(seq 1 12); do
-            if curl -fsSL "${url}source-commit.txt?rev=$GITHUB_SHA" -o revision && test "$(cat revision)" = '4c622a52c80c5bfebcc65c8f5b333eb25f599acd'; then
-              break
-            fi
-            sleep 5
-          done
-          test "$(cat revision)" = '4c622a52c80c5bfebcc65c8f5b333eb25f599acd'
-          curl -fsSL "${url}?rev=$GITHUB_SHA" -o index.html
-          curl -fsSL "${url}shared-studio/studio.wasm?rev=$GITHUB_SHA" -o studio.wasm
-          echo "$INDEX_HASH  index.html" | sha256sum -c -
-          echo "$WASM_HASH  studio.wasm" | sha256sum -c -
-          curl -fsSL "${url}sy1-recorder-worklet.js?rev=$GITHUB_SHA" -o recorder.js
-          echo "$RECORDER_HASH  recorder.js" | sha256sum -c -
-          echo "Verified: $url"
+          python3 - "$RUNNER_TEMP/manifest/published-SHA256SUMS" <<'PY'
+          import concurrent.futures,hashlib,os,sys,time,urllib.parse,urllib.request
+          base=os.environ['BASE_URL']
+          manifest={}
+          for line in open(sys.argv[1]):
+              digest,path=line.rstrip('\n').split('  ',1)
+              manifest[path.removeprefix('./')]=digest
+          paths=[p for p in manifest if not p.startswith('.')]
+          def verify(rel):
+              url=base+urllib.parse.quote(rel)+'?release='+os.environ['GITHUB_SHA']
+              for _ in range(4):
+                  try:
+                      with urllib.request.urlopen(url,timeout=30) as response:
+                          if hashlib.sha256(response.read()).hexdigest()==manifest[rel]: return rel,True
+                  except Exception: pass
+                  time.sleep(3)
+              return rel,False
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+              failures=[p for p,ok in pool.map(verify,paths) if not ok]
+          assert not failures, 'Published bytes differ: '+str(failures)
+          if os.environ['TARGET']=='rc5':
+              for prefix in ['', 'ipad/']:
+                  with urllib.request.urlopen(base+prefix+'source-commit.txt?release='+os.environ['GITHUB_SHA'],timeout=30) as response:
+                      assert response.read().decode().strip()==os.environ['RC5_SHA']
+          print('PASS exact HTTPS inventory:',len(paths),'files; root and iPad:',os.environ['TARGET'])
+          PY
