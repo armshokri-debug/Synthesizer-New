@@ -363,9 +363,19 @@ export class SharedStudioTransport {
   }
   async refreshStandby(project:PlaybackProject,tick:number):Promise<boolean>{
     if(this.matchesPrepared(project,tick))return true;
-    // Before the first Play, an edited workload or expired probe must be
-    // qualified afresh. Do not adopt a stale initial graph via a score edit.
-    if(this.firstPreparationAt!==null)return this.renewInitialStandby(project,tick);
+    if (this.firstPreparationAt !== null) {
+      const signature = this.signature(project, tick);
+      if (this.preparedSignature === signature) return this.renewInitialStandby(project, tick);
+      // Qualify the edited workload in the existing session. Its worker,
+      // compiled module, oscillator tables and unaffected freeze pages are reusable.
+      const began = Date.now();
+      if (!await this.replace(project, tick, true) || this.disposed ||
+          this.session?.isPreparationCurrent(this.graph!.report) !== true) return false;
+      this.firstPreparationAt = began;
+      this.preparedSignature = signature;
+      this.transportKey = this.controlKey();
+      return this.freshInitialPreparation();
+    }
     const graph=this.graph;
     if(!graph||this.disposed||!this.preparedSignature||this.syncing)return false;
     if(!await this.updateGraph(graph,project)||this.disposed||graph!==this.graph)return false;
@@ -468,7 +478,7 @@ export class SharedStudioTransport {
 
   private async replace(project: PlaybackProject, tick: number, parked=false, mark?: (label:string)=>void): Promise<boolean> {
     const session = this.session;
-    if (!session) return false;
+    if (!session || (parked && this.running)) return false;
     const revision = this.transportRevision;
     const controlKey = this.controlKey();
     const command = this.command(tick / STUDIO_PPQ, false);
@@ -491,7 +501,8 @@ export class SharedStudioTransport {
       const previousGain = this.graphGain;
       let cutover = 0;
       let drainOutgoing = false;
-      if (previous) {
+      if (parked && (this.running || revision !== this.transportRevision || this.controlKey() !== controlKey)) return false;
+      if (previous && !parked) {
         if (this.sequenceGraph||this.engine.hasSharedLiveNotes(previous.liveIndices) || this.engine.isRecording() ||
             revision !== this.transportRevision || this.controlKey() !== controlKey ||
             (this.running && !this.position.playing)) return false;
@@ -514,7 +525,7 @@ export class SharedStudioTransport {
         }
       }
       const gain = this.context.createGain();
-      gain.gain.value = previous ? 0 : 1;
+      gain.gain.value = previous && !parked ? 0 : 1;
       next.node.port.addEventListener("message", ({ data }) => {
         if (this.graph !== next) return;
         if (data?.type === "clock") {
@@ -588,7 +599,10 @@ export class SharedStudioTransport {
       this.cutoverFrame = cutover;
       next.node.connect(gain);
       gain.connect(this.output);
-      if (previous && previousGain) {
+      if (previous && parked) {
+        previous.dispose();
+        previousGain?.disconnect();
+      } else if (previous && previousGain) {
         const rate = this.context.sampleRate;
         const start = cutover / rate, end = (cutover + Math.ceil(rate * 0.008)) / rate;
         gain.gain.setValueAtTime(0, start);

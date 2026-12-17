@@ -1,7 +1,7 @@
 name: MOWJ compact MIDI preview
 on:
   push:
-    branches: [dev/mowj-compact-midi]
+    branches: [dev/mowj-compact-midi, dev/mowj-editing-workspace]
   workflow_dispatch:
 permissions:
   contents: read

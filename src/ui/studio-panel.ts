@@ -73,6 +73,10 @@ let dockExpanded = false;
 let dockCollapsed = true;
 let dockPinnedOpen = false;
 let dockHeightPx = 326;
+
+function dockHeightLimit(): number {
+  return Math.max(190, Math.round(window.innerHeight * 0.72));
+}
 let instrumentFocusMode = false;
 // Two sibling views: the original hardware shell owns the instrument.
 let standaloneInstrumentContents:DocumentFragment|null=null;
@@ -176,6 +180,7 @@ let browserFavsOnly = false;
 let studioFavs = new Set<string>();
 
 let arrZoom = 1; // 1..4
+let trackRowHeight = 52;
 // View-only choice; never persisted as project data.
 let arrAutomation="off";
 let arrScrollLeft = 0;
@@ -799,6 +804,15 @@ export function renderStudioHtml(): string {
                 <input type="range" class="st-range st-arr-zoom-range" id="st-arr-zoom" min="1" max="4" step="0.25" value="${arrZoom.toFixed(2)}" aria-label="Arrangement horizontal zoom" />
                 <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-in" aria-label="Zoom in timeline">+</button>
                 <button type="button" class="st-btn st-tiny-btn${arrZoom === 1 ? " is-active" : ""}" data-st-action="arr-zoom-fit">Fit</button>`;
+  const arrangementZoom = mowjWeb ? `<div class="st-axis-zoom" role="group" aria-label="Arrangement time zoom">
+    <span aria-hidden="true">↔</span>
+    <button type="button" class="st-btn st-tiny-btn" id="st-arr-time-out" data-st-action="arr-zoom-out" aria-label="Zoom out arrangement time">−</button>
+    <button type="button" class="st-btn st-tiny-btn" id="st-arr-time-in" data-st-action="arr-zoom-in" aria-label="Zoom in arrangement time">+</button>
+  </div><div class="st-axis-zoom" role="group" aria-label="Track height zoom">
+    <span aria-hidden="true">↕</span>
+    <button type="button" class="st-btn st-tiny-btn" id="st-arr-height-out" data-st-action="arr-height-out" aria-label="Decrease track height">−</button>
+    <button type="button" class="st-btn st-tiny-btn" id="st-arr-height-in" data-st-action="arr-height-in" aria-label="Increase track height">+</button>
+  </div>` : "";
   const trackRows = tracks
     .map((t, idx) => {
       const color = trackColor(idx);
@@ -834,12 +848,6 @@ export function renderStudioHtml(): string {
       </div>`:""}`;
     })
     .join("");
-
-  let dockContent="";
-  if(!dockCollapsed){
-    if(activeDockTab==="piano-roll")dockContent=renderPianoRollHtml();
-    else if(activeDockTab==="mixer")dockContent=renderMixerHtml(tracks, focused, getMasterVolume(), studioEngine.getMasterTrimDb(), trackColor);
-  }
 
   const canUndo = studioEngine.regions.canUndo() && !tr.recording;
   const canRedo = studioEngine.regions.canRedo() && !tr.recording;
@@ -954,11 +962,41 @@ export function renderStudioHtml(): string {
                 <button type="button" class="st-dock-tab${activeDockTab === "mixer" && !dockCollapsed ? " is-active" : ""}" id="st-tab-mixer" role="tab" aria-selected="${activeDockTab === "mixer" && !dockCollapsed}" data-st-action="dock-tab" data-st-dock-tab="mixer" aria-label="Mixer">${stIcon("mixer")}<span class="st-dock-label">Mixer</span></button>
 
               </div>`;
+  const dockHeadHtml = `<div class="st-dock-head">
+    ${dockTabsHtml}
+    <div class="st-dock-focused">
+      <span class="st-dock-track-name">${escapeHtml(focusedMachine.name)}</span>
+      <select class="st-select st-dock-preset-sel" data-st-select="preset" data-track-id="${escapeHtml(focused.id)}" aria-label="${escapeHtml(focusedMachine.name)} preset">
+        ${presetGroupsHtml(focused.machineId, focused.presetId)}
+      </select>
+    </div>
+    <div class="st-dock-actions">
+      <div class="st-seg st-dock-history" role="group" aria-label="Edit history">
+        <button type="button" class="st-btn st-tiny-btn st-hist-btn" data-st-action="undo" aria-label="Undo" title="Undo (Cmd/Ctrl+Z)"${canUndo ? "" : " disabled"}>${stIcon("undo")}</button>
+        <button type="button" class="st-btn st-tiny-btn st-hist-btn" data-st-action="redo" aria-label="Redo" title="Redo (Shift+Cmd/Ctrl+Z)"${canRedo ? "" : " disabled"}>${stIcon("redo")}</button>
+      </div>
+      ${
+        !dockCollapsed
+          ? `<button type="button" class="st-btn st-tiny-btn${dockExpanded ? " is-active" : ""}" id="st-dock-expand" data-st-action="dock-expand" aria-pressed="${dockExpanded}" title="Toggle full-height focused view">${dockExpanded ? "Split" : "Expand"}</button>`
+          : ""
+      }
+      <button type="button" class="st-btn st-tiny-btn" id="st-dock-collapse" data-st-action="dock-collapse" aria-pressed="${dockCollapsed}" title="Collapse or expand bottom panel">${dockCollapsed ? "Open" : "Close"}</button>
+    </div>
+  </div>`;
+  const inlineDock = mowjWeb && !dockCollapsed && activeDockTab === "piano-roll";
+  const studioWidth = mowjWeb ? document.getElementById("sy1-studio")?.clientWidth ?? 0 : 0;
+  const editorWidth = Math.max(0, studioWidth - 16 - (browserOpen && studioWidth > 768 ? (studioWidth <= 1120 ? 186 : 228) : 0));
+  let dockContent="";
+  if(!dockCollapsed){
+    if(activeDockTab==="piano-roll")dockContent=renderPianoRollHtml(inlineDock ? dockHeadHtml : "", editorWidth);
+    else if(activeDockTab==="mixer")dockContent=renderMixerHtml(tracks, focused, getMasterVolume(), studioEngine.getMasterTrimDb(), trackColor);
+  }
+
   const instrumentNav=`<button type="button" class="st-btn st-ghost-btn" id="st-tab-instrument" data-st-action="open-track-instrument" title="Return to Instrument" aria-label="Instrument">${stIcon("instrument")}<span>Instrument</span></button>`;
   const topbarLeftHtml=`${mowjWeb ? "" : instrumentNav}<input type="text" class="st-name-input" id="st-project-name" value="${escapeHtml(tr.projectName)}" maxlength="80" aria-label="Project name" placeholder="Untitled Project"/>`;
 
   return `
-    <div class="st-daw${dockExpanded ? " is-dock-expanded" : ""}${dockCollapsed && !instrumentFocusMode ? " is-dock-collapsed" : ""}" dir="ltr" style="--st-dock-h:${dockHeightPx}px">
+    <div class="st-daw${dockExpanded ? " is-dock-expanded" : ""}${dockCollapsed && !instrumentFocusMode ? " is-dock-collapsed" : ""}" dir="ltr" style="--st-dock-h:${dockHeightPx}px;--st-track-row-h:${trackRowHeight}px">
       ${mowjWeb ? `<div class="mw-brandbar" aria-label="MOWJ Studio navigation"><div class="mw-logo" aria-label="MOWJ Studio"><svg viewBox="0 0 120 29" aria-hidden="true"><defs><linearGradient id="mw-logo-g"><stop stop-color="#a97a40"/><stop offset=".46" stop-color="#fff0ca"/><stop offset="1" stop-color="#a97a40"/></linearGradient></defs><path d="M2 25C24 19 29 0 46 3S69 31 90 18 105 13 118 19C94 12 85 34 61 19S33 9 2 25Z" fill="url(#mw-logo-g)"/><path d="M5 24C30 10 39 5 54 14S75 27 95 19 108 17 118 19" fill="none" stroke="#fff1d2" stroke-width=".8"/></svg><strong>MOWJ</strong><small>STUDIO</small></div><nav class="mw-nav">${instrumentNav}<button type="button" class="st-btn mw-nav-current" aria-current="page" data-st-action="mowj-arrange">Studio</button><button type="button" class="st-btn mw-nav-browser" data-st-action="toggle-browser" aria-pressed="${browserOpen}">Browser</button></nav><svg class="mw-wave" viewBox="0 0 1000 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="mw-wave-color"><stop stop-color="#b48349" stop-opacity=".08"/><stop offset=".37" stop-color="#f6ce8c"/><stop offset=".72" stop-color="#2b9ba8"/><stop offset="1" stop-color="#2b9ba8" stop-opacity=".04"/></linearGradient></defs><g fill="none" stroke="url(#mw-wave-color)" stroke-width=".8"><path opacity="0.24" d="M0 50 C125 68, 190 3, 340 15 S520 78, 680 35 S850 3,1000 44"/><path opacity="0.28" d="M0 51.1 C125 68.35, 190 5, 340 17.7 S520 76.7, 680 35.4 S850 5,1000 44.7"/><path opacity="0.33" d="M0 52.2 C125 68.7, 190 7, 340 20.4 S520 75.4, 680 35.8 S850 7,1000 45.4"/><path opacity="0.38" d="M0 53.3 C125 69.05, 190 9, 340 23.1 S520 74.1, 680 36.2 S850 9,1000 46.1"/><path opacity="0.42" d="M0 54.4 C125 69.4, 190 11, 340 25.8 S520 72.8, 680 36.6 S850 11,1000 46.8"/><path opacity="0.46" d="M0 55.5 C125 69.75, 190 13, 340 28.5 S520 71.5, 680 37 S850 13,1000 47.5"/><path opacity="0.51" d="M0 56.6 C125 70.1, 190 15, 340 31.200000000000003 S520 70.2, 680 37.4 S850 15,1000 48.2"/><path opacity="0.55" d="M0 57.7 C125 70.45, 190 17, 340 33.900000000000006 S520 68.9, 680 37.8 S850 17,1000 48.9"/><path opacity="0.60" d="M0 58.8 C125 70.8, 190 19, 340 36.6 S520 67.6, 680 38.2 S850 19,1000 49.6"/><path opacity="0.65" d="M0 59.9 C125 71.15, 190 21, 340 39.3 S520 66.3, 680 38.6 S850 21,1000 50.3"/><path opacity="0.69" d="M0 61 C125 71.5, 190 23, 340 42 S520 65, 680 39 S850 23,1000 51"/><path opacity="0.73" d="M0 62.1 C125 71.85, 190 25, 340 44.7 S520 63.7, 680 39.4 S850 25,1000 51.7"/><path opacity="0.78" d="M0 63.2 C125 72.2, 190 27, 340 47.400000000000006 S520 62.4, 680 39.8 S850 27,1000 52.4"/></g></svg></div>` : ""}
       <header class="st-topbar">
         <div class="st-tb-left">
@@ -1169,7 +1207,7 @@ export function renderStudioHtml(): string {
                   <div class="st-toolbar-menu-panel" popover="manual" aria-labelledby="st-arr-zoom-menu">
                     <div class="st-toolbar-menu-row">${arrZoomControls}</div>
                   </div>
-                </details>` : arrGridControls + arrZoomControls}
+                </details>${arrangementZoom}` : arrGridControls + arrZoomControls}
               </div>
             </div>
 
@@ -1195,39 +1233,18 @@ export function renderStudioHtml(): string {
             </div>
           </section>
 
-          <div class="st-dock-resizer" id="st-dock-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize bottom editor panel" title="Drag to resize · Double-click to reset height"${dockCollapsed && !instrumentFocusMode ? " hidden" : ""}>
+          <div class="st-dock-resizer" id="st-dock-resizer" role="separator" tabindex="0" aria-controls="st-dock" aria-valuemin="190" aria-valuemax="${dockHeightLimit()}" aria-valuenow="${dockHeightPx}" aria-orientation="horizontal" aria-label="Resize bottom editor panel" title="Drag to resize · Double-click to reset height"${dockCollapsed && !instrumentFocusMode ? " hidden" : ""}>
             <span class="st-dock-grip"></span>
           </div>
 
           <section class="st-dock" id="st-dock" aria-label="Studio Bottom Editor">
-            <div class="st-dock-head">
-              ${dockTabsHtml}
-              <div class="st-dock-focused">
-                <span class="st-dock-track-name">${escapeHtml(focusedMachine.name)}</span>
-                <select class="st-select st-dock-preset-sel" data-st-select="preset" data-track-id="${escapeHtml(focused.id)}" aria-label="${escapeHtml(focusedMachine.name)} preset">
-                  ${presetGroupsHtml(focused.machineId, focused.presetId)}
-                </select>
-              </div>
-              <div class="st-dock-actions">
-                <div class="st-seg st-dock-history" role="group" aria-label="Edit history">
-                  <button type="button" class="st-btn st-tiny-btn st-hist-btn" data-st-action="undo" aria-label="Undo" title="Undo (Cmd/Ctrl+Z)"${canUndo ? "" : " disabled"}>${stIcon("undo")}</button>
-                  <button type="button" class="st-btn st-tiny-btn st-hist-btn" data-st-action="redo" aria-label="Redo" title="Redo (Shift+Cmd/Ctrl+Z)"${canRedo ? "" : " disabled"}>${stIcon("redo")}</button>
-                </div>
-                ${
-                  !dockCollapsed
-                    ? `<button type="button" class="st-btn st-tiny-btn${dockExpanded ? " is-active" : ""}" id="st-dock-expand" data-st-action="dock-expand" aria-pressed="${dockExpanded}" title="Toggle full-height focused view">${dockExpanded ? "Split" : "Expand"}</button>`
-                    : ""
-                }
-                <button type="button" class="st-btn st-tiny-btn" id="st-dock-collapse" data-st-action="dock-collapse" aria-pressed="${dockCollapsed}" title="Collapse or expand bottom panel">${dockCollapsed ? "Open" : "Close"}</button>
-              </div>
-            </div>
+            ${inlineDock ? "" : dockHeadHtml}
             <div class="st-dock-body" id="st-dock-body"${dockCollapsed && !instrumentFocusMode ? " hidden" : ""}>
               ${dockContent}
             </div>
           </section>
         </div>
       </div>
-      ${mowjWeb ? `<div class="mw-footer" aria-hidden="true">${`<svg class="mw-wave" viewBox="0 0 1000 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="mw-footer-color"><stop stop-color="#b48349" stop-opacity=".08"/><stop offset=".37" stop-color="#f6ce8c"/><stop offset=".72" stop-color="#2b9ba8"/><stop offset="1" stop-color="#2b9ba8" stop-opacity=".04"/></linearGradient></defs><g fill="none" stroke="url(#mw-footer-color)" stroke-width=".8"><path opacity="0.24" d="M0 50 C125 68, 190 3, 340 15 S520 78, 680 35 S850 3,1000 44"/><path opacity="0.28" d="M0 51.1 C125 68.35, 190 5, 340 17.7 S520 76.7, 680 35.4 S850 5,1000 44.7"/><path opacity="0.33" d="M0 52.2 C125 68.7, 190 7, 340 20.4 S520 75.4, 680 35.8 S850 7,1000 45.4"/><path opacity="0.38" d="M0 53.3 C125 69.05, 190 9, 340 23.1 S520 74.1, 680 36.2 S850 9,1000 46.1"/><path opacity="0.42" d="M0 54.4 C125 69.4, 190 11, 340 25.8 S520 72.8, 680 36.6 S850 11,1000 46.8"/><path opacity="0.46" d="M0 55.5 C125 69.75, 190 13, 340 28.5 S520 71.5, 680 37 S850 13,1000 47.5"/><path opacity="0.51" d="M0 56.6 C125 70.1, 190 15, 340 31.200000000000003 S520 70.2, 680 37.4 S850 15,1000 48.2"/><path opacity="0.55" d="M0 57.7 C125 70.45, 190 17, 340 33.900000000000006 S520 68.9, 680 37.8 S850 17,1000 48.9"/><path opacity="0.60" d="M0 58.8 C125 70.8, 190 19, 340 36.6 S520 67.6, 680 38.2 S850 19,1000 49.6"/><path opacity="0.65" d="M0 59.9 C125 71.15, 190 21, 340 39.3 S520 66.3, 680 38.6 S850 21,1000 50.3"/><path opacity="0.69" d="M0 61 C125 71.5, 190 23, 340 42 S520 65, 680 39 S850 23,1000 51"/><path opacity="0.73" d="M0 62.1 C125 71.85, 190 25, 340 44.7 S520 63.7, 680 39.4 S850 25,1000 51.7"/><path opacity="0.78" d="M0 63.2 C125 72.2, 190 27, 340 47.400000000000006 S520 62.4, 680 39.8 S850 27,1000 52.4"/></g></svg>`}</div>` : ""}
       ${activeDialogHtml}
     </div>`;
 }
@@ -1415,7 +1432,7 @@ export function renderStudioPanel(): void {
   if (arpTrackKey && !studioArpTrack()) arpTrackKey = null;
   const previousOrientalScroll = container.querySelector<HTMLElement>(".oriental-pop")?.scrollTop ?? 0;
   const toolbarMenu = captureStudioToolbarMenu(container);
-  const restoreMenuControl = activeEl?.closest("[data-st-toolbar-menu]") && activeEl.id;
+  const restoreMenuControl = activeEl?.closest("[data-st-toolbar-menu], .st-axis-zoom, #st-dock-resizer") && activeEl.id;
   restoreStandaloneInstrumentHost();container.innerHTML=renderStudioHtml();
   restoreStudioToolbarMenu(container, toolbarMenu);
   const orientalPop = container.querySelector<HTMLElement>(".oriental-pop");
@@ -1519,6 +1536,9 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
   const container = document.getElementById("sy1-studio");
   if (!container) return;
   bindStudioToolbarMenus();
+  window.addEventListener("resize", () => {
+    if (!document.documentElement.classList.contains("is-plugin") && !container.hidden && !instrumentFocusMode) renderStudioPanel();
+  });
   const eventRoot=container.parentElement!;
   // The chooser must survive every Studio render. Safari requires the picker
   // to be opened in the actual user gesture, before any async save.
@@ -2195,6 +2215,11 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           break;
         case "arr-zoom-out":
           arrZoom = Math.max(1, Math.round((arrZoom - 0.5) * 100) / 100);
+          renderStudioPanel();
+          break;
+        case "arr-height-in":
+        case "arr-height-out":
+          trackRowHeight = Math.max(44, Math.min(92, trackRowHeight + (action === "arr-height-in" ? 8 : -8)));
           renderStudioPanel();
           break;
         case "arr-zoom-fit":
@@ -3307,9 +3332,9 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
     if (dockResizeDrag && e.pointerId === dockResizeDrag.pointerId) {
       e.preventDefault();
       const delta = dockResizeDrag.startY - e.clientY;
-      const maxH = Math.max(260, Math.round(window.innerHeight * 0.72));
-      dockHeightPx = Math.max(190, Math.min(maxH, Math.round(dockResizeDrag.startHeight + delta)));
+      dockHeightPx = Math.max(190, Math.min(dockHeightLimit(), Math.round(dockResizeDrag.startHeight + delta)));
       dockResizeDrag.dawEl.style.setProperty("--st-dock-h", `${dockHeightPx}px`);
+      container.querySelector("#st-dock-resizer")?.setAttribute("aria-valuenow", String(dockHeightPx));
       return;
     }
     if (loopDrag && e.pointerId === loopDrag.pointerId) {
@@ -3439,6 +3464,13 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
 
   // Arrow keys adjust focused embedded synth knob
   eventRoot.addEventListener("keydown", (e) => {
+    if (e.target instanceof HTMLElement && e.target.id === "st-dock-resizer"
+        && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      dockHeightPx = Math.max(190, Math.min(dockHeightLimit(), dockHeightPx + (e.key === "ArrowUp" ? 20 : -20)));
+      renderStudioPanel();
+      return;
+    }
     if(!projectTarget(e.target))return;
     if (exportMenuOpen && e.key === "Escape") {
       e.preventDefault();
@@ -3485,7 +3517,7 @@ export function showStudioPanel(): void {
     mowjInitialSplit = true;
     dockCollapsed = false;
     dockPinnedOpen = true;
-    dockHeightPx = Math.max(190, Math.min(380, Math.round(window.innerHeight * .42)));
+    dockHeightPx = Math.max(190, Math.round(window.innerHeight * .45));
   } else if (!dockPinnedOpen && studioEngine.regions.selection().length === 0) {
     dockCollapsed = true;
   }

@@ -110,6 +110,7 @@ export interface PianoRollState {
   humanizeSeed: number;
   clipboard: NoteClipboard | null;
   zoom: number;
+  pitchZoom: number;
   selectedIndices: Set<number>;
   multiSelectMode: boolean;
   drawMode: boolean;
@@ -131,6 +132,7 @@ const state: PianoRollState = {
   humanizeSeed: 1,
   clipboard: null,
   zoom: 1,
+  pitchZoom: 1,
   selectedIndices: new Set<number>(),
   multiSelectMode: false,
   drawMode: false,
@@ -280,7 +282,7 @@ function formatNoteDisplayLabel(noteName: string, velMidi: number, widthPx: numb
   return widthPx >= 28 ? noteName : "";
 }
 
-export function renderPianoRollHtml(): string {
+export function renderPianoRollHtml(dockHeadHtml = "", editorWidth = 0): string {
   ensureStudioAutomationDock();
   const tr = studioEngine.getTransportSnapshot();
   const track = studioEngine.getFocusedTrack();
@@ -309,10 +311,11 @@ export function renderPianoRollHtml(): string {
     if (idx < 0 || idx >= spans.length) state.selectedIndices.delete(idx);
   });
 
-  const { rowHeight, keyColWidth, rows, midiToRowIndex } = buildRowsForTrack(spans);
+  const { rowHeight: baseRowHeight, keyColWidth, rows, midiToRowIndex } = buildRowsForTrack(spans);
+  const rowHeight = Math.max(12, Math.round(baseRowHeight * state.pitchZoom));
   const rowCount = rows.length;
   const gridHeight = rowCount * rowHeight;
-  const gridWidth = Math.max(480, (totalTicks / STUDIO_TICKS_PER_BAR) * barWidthPx());
+  const gridWidth = Math.max(480, (editorWidth - keyColWidth) * state.zoom, (totalTicks / STUDIO_TICKS_PER_BAR) * barWidthPx());
   const bpx = (gridWidth / totalTicks) * STUDIO_TICKS_PER_BAR;
   const playheadPct = Math.max(0, Math.min(100, ((tr.currentTick - (region?.startTick ?? 0)) / totalTicks) * 100));
 
@@ -408,7 +411,7 @@ export function renderPianoRollHtml(): string {
 
   return `
     <div class="st-pr${isDrum ? " is-drum-mode" : ""}${state.velMode ? " is-vel-mode" : ""}${state.multiSelectMode ? " is-select-mode" : ""}" id="st-piano-roll" data-pr-mode="${isDrum ? "drums" : "synth"}" data-pr-vel-mode="${state.velMode ? "1" : "0"}" data-pr-select-mode="${state.multiSelectMode ? "1" : "0"}" data-pr-tool="${state.velMode?'velocity':state.drawMode?'pencil':'pointer'}" data-pr-rows="${rowMidiAttr}" data-pr-row-h="${rowHeight}" data-pr-width="${gridWidth}" data-pr-total-ticks="${totalTicks}"${region ? ` data-pr-origin="${region.startTick}"` : ""}>
-      <div class="st-pr-toolbar">
+      <div class="st-pr-toolbar${dockHeadHtml ? " has-dock-controls" : ""}">
         <div class="st-pr-tb-group">
           <div class="st-pr-tool-grp" role="group" aria-label="MIDI editing tool">
             <button type="button" class="st-btn st-pr-btn${!state.drawMode&&!state.velMode?' is-active':''}" id="st-pr-pointer" data-pr-action="pointer-tool" aria-pressed="${!state.drawMode&&!state.velMode}" title="Select, move and resize notes; empty grid never adds notes"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 2l10 8-5 1-2 4z" fill="currentColor"/></svg>Pointer</button>
@@ -491,13 +494,21 @@ export function renderPianoRollHtml(): string {
             <select class="st-select st-pr-select" id="st-pr-snap" aria-label="Piano roll snap grid">
               ${snapOptionsHtml}
             </select>
-          </label>
-                <button type="button" class="st-btn st-pr-btn" data-pr-action="zoom-out" aria-label="Zoom out piano roll">−</button>
-          <span class="st-pr-zoom-lbl">${Math.round(state.zoom * 100)}%</span>
-          <button type="button" class="st-btn st-pr-btn" data-pr-action="zoom-in" aria-label="Zoom in piano roll">+</button></div>
+          </label></div>
             </div>
           </details>
+          <div class="st-axis-zoom" role="group" aria-label="Piano Roll time zoom">
+            <span aria-hidden="true">↔</span>
+            <button type="button" class="st-btn st-pr-btn" id="st-pr-time-out" data-pr-action="zoom-out" aria-label="Zoom out piano roll time">−</button>
+            <button type="button" class="st-btn st-pr-btn" id="st-pr-time-in" data-pr-action="zoom-in" aria-label="Zoom in piano roll time">+</button>
+          </div>
+          <div class="st-axis-zoom" role="group" aria-label="Piano Roll pitch zoom">
+            <span aria-hidden="true">↕</span>
+            <button type="button" class="st-btn st-pr-btn" id="st-pr-pitch-out" data-pr-action="zoom-pitch-out" aria-label="Zoom out piano roll pitch">−</button>
+            <button type="button" class="st-btn st-pr-btn" id="st-pr-pitch-in" data-pr-action="zoom-pitch-in" aria-label="Zoom in piano roll pitch">+</button>
+          </div>
         </div>
+        ${dockHeadHtml}
         <div class="st-pr-toolbar-context">
           <span class="st-pr-track-badge">${region ? (region.loop ? "Loop source" : "Region source") : "Track MIDI"}</span>
           <span class="st-pr-meta">${spans.length} ${isDrum ? (spans.length === 1 ? "hit" : "hits") : spans.length === 1 ? "note" : "notes"}${state.selectedIndices.size > 0 ? ` · ${state.selectedIndices.size} sel` : ""}</span>
@@ -1203,7 +1214,9 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     const btn = target.closest<HTMLElement>("[data-pr-action]");
     if (btn) {
       const action = btn.getAttribute("data-pr-action");
-      container.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});
+      const prRoot = btn.closest<HTMLElement>("#st-piano-roll");
+      if (!prRoot) return;
+      if (!btn.closest(".st-axis-zoom")) prRoot.querySelector<HTMLElement>("#st-pr-grid")?.focus({ preventScroll: true });
       switch (action) {
         case "pointer-tool":
           state.drawMode=false;state.velMode=false;state.multiSelectMode=false;requestRender();break;
@@ -1273,13 +1286,28 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
           requestRender();
           break;
         case "zoom-in":
-          setPianoRollZoom(state.zoom + 0.25);
+        case "zoom-out": {
+          const previousZoom = state.zoom;
+          setPianoRollZoom(previousZoom + (action === "zoom-in" ? 0.25 : -0.25));
+          const scroll = prRoot.querySelector<HTMLElement>("#st-pr-scroll");
+          if (scroll) state.scrollLeft = scroll.scrollLeft * state.zoom / previousZoom;
           requestRender();
           break;
-        case "zoom-out":
-          setPianoRollZoom(state.zoom - 0.25);
+        }
+        case "zoom-pitch-in":
+        case "zoom-pitch-out": {
+          const previousHeight = Number(prRoot.dataset.prRowH) || PR_ROW_HEIGHT;
+          const baseHeight = prRoot.dataset.prMode === "drums" ? PR_DRUM_ROW_HEIGHT : PR_ROW_HEIGHT;
+          state.pitchZoom = Math.max(0.75, Math.min(2.5, state.pitchZoom + (action === "zoom-pitch-in" ? 0.25 : -0.25)));
+          const nextHeight = Math.max(12, Math.round(baseHeight * state.pitchZoom));
+          const scroll = prRoot.querySelector<HTMLElement>("#st-pr-scroll");
+          if (scroll) {
+            const center = scroll.clientHeight / 2;
+            state.scrollTop = Math.max(0, (scroll.scrollTop + center) * nextHeight / previousHeight - center);
+          }
           requestRender();
           break;
+        }
       }
       return;
     }
