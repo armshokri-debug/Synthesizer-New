@@ -104,6 +104,7 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   const oldPanel=host.querySelector<HTMLElement>(".synth-panel");
   const prev=oldPanel?.dataset.page===instPageFilter&&oldPanel?.dataset.trackId===studioEngine.getFocusedTrack().id&&oldPanel?.dataset.machine===studioEngine.getFocusedTrack().machineId?host.querySelector<HTMLElement>(".synth-sections")?.scrollTop||0:0;
   const focusedKnob=document.activeElement?.closest<HTMLElement>(".st-inst-knob")?.dataset.stParam;
+  const focusedPiano=document.activeElement?.id==="st-pr-grid";
   const library=host.querySelector(".lib-pop");
   host.dataset.studioInstrument="true";container.hidden=true;container.replaceChildren();host.hidden=false;
   document.documentElement.classList.add("is-studio","is-studio-instrument");
@@ -113,7 +114,7 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   if(webCityUI()){
     cachedPlayheadEls=Array.from(host.querySelectorAll<HTMLElement>("[data-st-playhead]"));
     cachedClockEl=null;lastPlayheadPctStr="";
-    if(cityMidiVisible()){syncPianoRollScroll(host);updatePlayheadOnly();startPlayheadLoop();}
+    if(cityMidiVisible()){syncPianoRollScroll(host);if(focusedPiano)host.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});updatePlayheadOnly();startPlayheadLoop();}
   }
   const sections=host.querySelector<HTMLElement>(".synth-sections");if(sections)sections.scrollTop=prev;
   if(focusedKnob)host.querySelector<HTMLElement>(`.st-inst-knob[data-st-param="${CSS.escape(focusedKnob)}"]`)?.focus({preventScroll:true});
@@ -1381,6 +1382,7 @@ export function renderStudioPanel(): void {
   // Preserve active search input focus & caret across browser search updates
   const activeEl = document.activeElement as HTMLInputElement | null;
   const restoreNoteFocus = activeEl?.id === "st-pr-grid";
+  const restorePianoControl = activeEl?.closest("#st-piano-roll") && activeEl.id ? activeEl.id : null;
   const restoreSearch = activeEl?.id === "st-browser-search";
   const searchSelStart = restoreSearch ? activeEl.selectionStart : null;
   const searchSelEnd = restoreSearch ? activeEl.selectionEnd : null;
@@ -1424,7 +1426,8 @@ export function renderStudioPanel(): void {
 
   if (activeDockTab === "piano-roll" && !dockCollapsed) {
     syncPianoRollScroll(container);
-    if (restoreNoteFocus) container.querySelector<HTMLElement>("#st-pr-grid")?.focus({ preventScroll: true });
+    if(restorePianoControl)container.querySelector<HTMLElement>("#"+CSS.escape(restorePianoControl))?.focus({preventScroll:true});
+    else if(restoreNoteFocus)container.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});
   }
 
   if (exportMenuOpen) {
