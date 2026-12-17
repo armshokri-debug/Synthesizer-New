@@ -3371,3 +3371,12 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
 .st-arr-auto-dock .st-auto-dock-head{min-height:30px;flex-wrap:wrap;}
 .st-arr-auto-choice{flex:0 0 auto;white-space:nowrap;}
 @media(pointer:coarse){.st-arr-auto-choice select{min-height:36px;}}
+
+/* Visible explicit MIDI tools */
+.st-pr-tool-grp{display:inline-flex;align-items:center;gap:3px;flex:none;}
+.st-pr-tool-grp .st-pr-btn{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;}
+.st-pr[data-pr-tool="pointer"] .st-pr-grid:not(.is-marquee-active){cursor:default;}
+.st-pr[data-pr-tool="pencil"] .st-pr-grid{cursor:crosshair;}
+.st-pr[data-pr-tool="velocity"] .st-pr-grid{cursor:default;}
+.st-pr-tool-grp .st-pr-btn[aria-pressed="true"]{outline:1px solid currentColor;outline-offset:-2px;}
+@media(pointer:coarse){.st-pr-tool-grp .st-pr-btn{min-height:44px;}}
