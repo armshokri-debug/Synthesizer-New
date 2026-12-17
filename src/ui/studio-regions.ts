@@ -357,7 +357,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     const id = element.dataset.regionId!;
     const region = position && editor.regions(position.trackId).find(item => item.id === id);
     if (!position || !region) return;
-    const edge = target.closest<HTMLElement>("[data-region-edge]")?.dataset.regionEdge as "left" | "right" | "loop" | undefined;
+    const edge = event.altKey ? undefined : target.closest<HTMLElement>("[data-region-edge]")?.dataset.regionEdge as "left" | "right" | "loop" | undefined;
     const movingRegions = header?editor.regions(position.trackId):!edge && editor.has(id) && editor.selectedRegions().length > 0
       ? editor.selectedRegions()
       : [region];
@@ -446,7 +446,12 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
       if(change.header)editor.selectMany(change.movingRegions.map(r=>r.id));
       else if (!editor.has(region.id)) editor.select(region.id);
       if (change.edge) editor.resize(region.id, change.edge, (change.edge === "left" ? region.startTick : region.startTick + region.length) + delta);
-      else if(!event.altKey||delta!==0||destination!==0)editor.move(delta,destination,event.altKey);
+      else {
+        const preview = event.altKey ? previewMoveRegions(change.movingRegions, delta, delta === 0 ? 0 : editor.grid, change.totalTicks) : null;
+        if (!event.altKey || destination !== 0 || (preview && preview.shift !== 0)) {
+          editor.move(delta, destination, event.altKey);
+        }
+      }
     });
   }
   container.addEventListener("pointerup", event => finish(event, true), true);
@@ -477,7 +482,7 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if (!element) {
       if (target.closest("[data-st-lane], [data-st-action='focus-track']") && editor.selection().length) {
         editor.clearSelection();
-        if (target.closest("[data-st-action='focus-track']")) setTimeout(controls.render, 0);
+        setTimeout(controls.render, 0);
       }
       return;
     }
@@ -554,13 +559,14 @@ export function bindRegionControls(container: HTMLElement, controls: RegionContr
     if (target.closest("input, select, textarea, [contenteditable], [data-auto-dock-track]")) return;
     const modifier = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
-    const noteEditor = target.closest("#st-piano-roll");
+    const expandedNoteEditor = !!document.querySelector(".st-daw.is-dock-expanded #st-piano-roll")?.getClientRects().length;
+    const noteEditor = !!(target.closest("#st-piano-roll") || (target === document.body && expandedNoteEditor));
     // Note and arrangement shortcuts must never run for the same keypress.
     const selected = editor.selection().length > 0;
     const focusedId = target.closest<HTMLElement>("[data-region-id]")?.dataset.regionId;
     let action: (() => void) | undefined;
-    if (modifier && key === "z") action = event.shiftKey ? () => editor.redo() : () => editor.undo();
-    else if (modifier && key === "y") action = () => editor.redo();
+    if (!noteEditor && modifier && key === "z") action = event.shiftKey ? () => editor.redo() : () => editor.undo();
+    else if (!noteEditor && modifier && key === "y") action = () => editor.redo();
     else if(!noteEditor&&modifier&&key==="a")action=()=>editor.selectAll();
     else if(!noteEditor&&key==="escape"&&selected)action=()=>editor.clearSelection();
     else if (!noteEditor && modifier && key === "v" && editor.canPaste()) action = () => event.shiftKey ? editor.pasteInPlace(studioEngine.getFocusedTrack().id) : editor.paste(studioEngine.getFocusedTrack().id, studioEngine.getCurrentTick());

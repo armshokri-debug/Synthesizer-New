@@ -1177,11 +1177,13 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     e.stopPropagation();
     if (e.key === "Enter") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       commitNumericVelocityInput(target.value);
-      target.blur();
+      container.querySelector<HTMLElement>("#st-pr-grid")?.focus({ preventScroll: true });
     } else if (e.key === "Escape") {
       e.preventDefault();
-      target.blur();
+      e.stopImmediatePropagation();
+      container.querySelector<HTMLElement>("#st-pr-grid")?.focus({ preventScroll: true });
       requestRender();
     }
   });
@@ -1333,9 +1335,15 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
   const noteMenu=document.createElement("div");
   noteMenu.className="st-region-menu st-note-context";noteMenu.hidden=true;document.body.append(noteMenu);
   const noteMenuPosition=studioMenuPositioner(noteMenu);
-  const closeNoteMenu=()=>noteMenuPosition.close();
+  const closeNoteMenu=()=>{
+    const wasOpen=!noteMenu.hidden;
+    const active=document.activeElement;
+    const shouldFocusGrid=wasOpen&&(noteMenu.contains(active)||!active||active===document.body);
+    noteMenuPosition.close();
+    if(shouldFocusGrid)container.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});
+  };
   document.addEventListener("pointerdown",e=>{if(!noteMenu.contains(e.target as Node))closeNoteMenu();});
-  document.addEventListener("keydown",e=>{if(e.key==="Escape")closeNoteMenu();});
+  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!noteMenu.hidden){e.preventDefault();e.stopImmediatePropagation();closeNoteMenu();}},true);
   document.addEventListener("sy1-view-change",closeNoteMenu);
   const openNoteMenu=(clientX:number,clientY:number)=>{
     noteMenu.replaceChildren();
@@ -1494,6 +1502,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     const keyBtn = target.closest<HTMLElement>("[data-pr-key]");
     if (keyBtn) {
       e.preventDefault();
+      container.querySelector<HTMLElement>("#st-pr-grid")?.focus({ preventScroll: true });
       const midi = Number(keyBtn.getAttribute("data-pr-key"));
       if (!Number.isFinite(midi)) return;
       studioEngine.prepareAudioSync();
@@ -1939,6 +1948,7 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       const drag = velDrag;
       velDrag = null;
       if (!e || e.type === "pointercancel") { requestRender(); return; }
+      if (drag.changed) suppressGridClickUntil = performance.now() + 350;
       const updated = drag.workingSpans.map((s) => ({ ...s }));
       const anchor = updated[drag.index];
       if (anchor) previewNote(anchor.midi, anchor.velocity, 160);
@@ -1951,6 +1961,9 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
       drag.el.classList.remove("is-dragging");
       clearNoteGhosts(drag);
       if (!e || e.type !== "pointerup") { requestRender(); return; }
+      if (drag.moved || drag.toggleOffOnTapUp !== null || drag.collapseToIndexOnTapUp !== null) {
+        suppressGridClickUntil = performance.now() + 350;
+      }
 
       if (drag.mode === "velocity") {
         if (!drag.moved || drag.lastDeltaMidi === 0) {
@@ -2085,49 +2098,91 @@ export function bindPianoRollEvents(container: HTMLElement, requestRender: () =>
     if(noteDrag)event.preventDefault();
   },true);
 
-  document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented||e.isComposing||!studioEngine.isActive() || container.hidden || !container.querySelector('#st-piano-roll')) return;
+  const undoRedoPianoRoll = (redo: boolean) => {
+    if (redo ? !studioEngine.regions.canRedo() : !studioEngine.regions.canUndo()) return;
+    try {
+      if (redo) studioEngine.regions.redo();
+      else studioEngine.regions.undo();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+    const len = editorNotes(studioEngine.getFocusedTrack().id).length;
+    state.selectedIndices = new Set([...state.selectedIndices].filter((idx) => idx >= 0 && idx < len));
+    container.querySelector<HTMLElement>("#st-pr-grid")?.focus({ preventScroll: true });
+    requestRender();
+  };
+
+  const activePianoRollRoot = (): HTMLElement | null => {
     const active = document.activeElement as HTMLElement | null;
-    if(active?.closest("[data-auto-dock-track]"))return;
-    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
+    if (active?.closest("[contenteditable], [data-auto-dock-track]")) return null;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return null;
+    const direct = active?.closest<HTMLElement>("#st-piano-roll");
+    if (direct && direct.getClientRects().length) return direct;
+    if (!active || active === document.body) {
+      const exclusive = document.querySelector<HTMLElement>(".st-daw.is-dock-expanded #st-piano-roll, #sy1-panel[data-studio-instrument] #st-piano-roll");
+      if (exclusive && exclusive.getClientRects().length) return exclusive;
+    }
+    return null;
+  };
+
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.isComposing || !studioEngine.isActive() || container.hidden || !container.querySelector("#st-piano-roll")) return;
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
-    const root=active?.closest<HTMLElement>("#st-piano-roll");
-    if(!root||!root.getClientRects().length||active?.closest("[contenteditable]"))return;
-    if(!mod&&!e.altKey&&!e.shiftKey&&key==="b"){
-      e.preventDefault();e.stopImmediatePropagation();
-      if(!e.repeat){state.drawMode=!state.drawMode;state.velMode=false;state.multiSelectMode=false;requestRender();}
+    const root = activePianoRollRoot();
+    if (!root) return;
+    if (mod && !e.altKey && ((key === "z") || (key === "y" && !e.shiftKey))) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) undoRedoPianoRoll(e.shiftKey || key === "y");
       return;
     }
-    if (mod && key === "a" && active?.closest("#st-piano-roll")) {
+    if (!mod && !e.altKey && !e.shiftKey && key === "b") {
       e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) { state.drawMode = !state.drawMode; state.velMode = false; state.multiSelectMode = false; requestRender(); }
+      return;
+    }
+    if (mod && key === "a") {
+      e.preventDefault();
+      e.stopPropagation();
       selectAllPianoRollNotes();
       requestRender();
       return;
     }
-    if(e.key==="Escape"&&(noteDrag||marqueeDrag||longPressPending)){endPointerOps();e.preventDefault();e.stopImmediatePropagation();return;}
-    if (e.key === "Escape" && (state.selectedIndices.size > 0 || state.multiSelectMode) && active?.closest("#st-piano-roll")) {
+    if (e.key === "Escape" && (noteDrag || marqueeDrag || longPressPending)) {
+      endPointerOps();
       e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (e.key === "Escape" && (state.selectedIndices.size > 0 || state.multiSelectMode)) {
+      e.preventDefault();
+      e.stopPropagation();
       state.selectedIndices.clear();
       state.multiSelectMode = false;
       requestRender();
       return;
     }
-    if(mod&&key==="v"&&state.clipboard&&active?.closest("#st-piano-roll")){
-      e.preventDefault();e.stopPropagation();pasteSelectedNotes();return;
+    if (mod && key === "v" && state.clipboard) {
+      e.preventDefault();
+      e.stopPropagation();
+      pasteSelectedNotes();
+      return;
     }
-    if (state.selectedIndices.size === 0 || !active?.closest("#st-piano-roll")) return;
-    if(mod&&key==="c"){e.preventDefault();e.stopPropagation();copySelectedNotes();return;}
-    if(mod&&key==="x"){e.preventDefault();e.stopPropagation();cutSelectedNotes();return;}
-    if(!mod&&!e.altKey&&!e.shiftKey){
-      if(e.key==="ArrowLeft"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(-1,0);return;}
-      if(e.key==="ArrowRight"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(1,0);return;}
-      if(e.key==="ArrowUp"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(0,-1);return;}
-      if(e.key==="ArrowDown"){e.preventDefault();e.stopPropagation();nudgeSelectedNotes(0,1);return;}
+    if (state.selectedIndices.size === 0) return;
+    if (mod && key === "c") { e.preventDefault(); e.stopPropagation(); copySelectedNotes(); return; }
+    if (mod && key === "x") { e.preventDefault(); e.stopPropagation(); cutSelectedNotes(); return; }
+    if (!mod && !e.altKey && !e.shiftKey) {
+      if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); nudgeSelectedNotes(-1, 0); return; }
+      if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); nudgeSelectedNotes(1, 0); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); nudgeSelectedNotes(0, -1); return; }
+      if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); nudgeSelectedNotes(0, 1); return; }
     }
-    if(mod&&key==="d"){e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)duplicateSelectedNotes();return;}
+    if (mod && key === "d") { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) duplicateSelectedNotes(); return; }
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     e.preventDefault();
+    e.stopPropagation();
     deleteSelectedNotes();
-  });
+  }, true);
 }

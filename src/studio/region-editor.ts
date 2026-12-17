@@ -241,7 +241,7 @@ export class RegionEditor {
     this.assertEditable();
     const regions = this.selectedRegions();
     const preview = previewMoveRegions(regions, delta, delta===0?0:this.grid, this.host.length());
-    if (!preview || (!preview.shift && !trackDelta && !copy)) return;
+    if (!preview || (!preview.shift && !trackDelta)) return;
     const trackIds = this.host.tracks().map(track => track.id);
     const destinations = regions.map(region => trackIds[trackIds.indexOf(region.trackId) + trackDelta]);
     if (destinations.some(id => !id)) throw new Error("Selection cannot move outside the track list.");

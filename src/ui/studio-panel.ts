@@ -59,7 +59,7 @@ import {
   updateStudioVectorPadDOM
 } from "./studio-instrument";
 import { bindPianoRollEvents, renderPianoRollHtml, syncPianoRollScroll, isPianoRollNoteGestureActive } from "./studio-piano-roll";
-import { isStudioAutomationGestureActive, ensureStudioAutomationDock, renderStudioAutomationHtml } from "./automation/studio-automation-dock";
+import { captureAutomationFocus, restoreAutomationFocus, isStudioAutomationGestureActive, ensureStudioAutomationDock, renderStudioAutomationHtml } from "./automation/studio-automation-dock";
 
 export type StudioDockTab = "piano-roll" | "mixer" | "instrument";
 type StatusTone = "info" | "ok" | "error";
@@ -103,8 +103,11 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   }
   const oldPanel=host.querySelector<HTMLElement>(".synth-panel");
   const prev=oldPanel?.dataset.page===instPageFilter&&oldPanel?.dataset.trackId===studioEngine.getFocusedTrack().id&&oldPanel?.dataset.machine===studioEngine.getFocusedTrack().machineId?host.querySelector<HTMLElement>(".synth-sections")?.scrollTop||0:0;
-  const focusedKnob=document.activeElement?.closest<HTMLElement>(".st-inst-knob")?.dataset.stParam;
-  const focusedPiano=document.activeElement?.id==="st-pr-grid";
+  const activeEl=document.activeElement as HTMLElement|null;
+  const focusedKnob=activeEl?.closest<HTMLElement>(".st-inst-knob")?.dataset.stParam;
+  const focusedPiano=activeEl?.id==="st-pr-grid";
+  const restorePianoControl=activeEl?.closest("#st-piano-roll")&&activeEl.id?activeEl.id:null;
+  const restoreAutoFocus=captureAutomationFocus(activeEl);
   const library=host.querySelector(".lib-pop");
   host.dataset.studioInstrument="true";container.hidden=true;container.replaceChildren();host.hidden=false;
   document.documentElement.classList.add("is-studio","is-studio-instrument");
@@ -114,7 +117,13 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   if(webCityUI()){
     cachedPlayheadEls=Array.from(host.querySelectorAll<HTMLElement>("[data-st-playhead]"));
     cachedClockEl=null;lastPlayheadPctStr="";
-    if(cityMidiVisible()){syncPianoRollScroll(host);if(focusedPiano)host.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});updatePlayheadOnly();startPlayheadLoop();}
+    if(cityMidiVisible()){
+      syncPianoRollScroll(host);
+      if(restoreAutoFocus)restoreAutomationFocus(restoreAutoFocus,host);
+      else if(restorePianoControl)host.querySelector<HTMLElement>("#"+CSS.escape(restorePianoControl))?.focus({preventScroll:true});
+      else if(focusedPiano)host.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});
+      updatePlayheadOnly();startPlayheadLoop();
+    }
   }
   const sections=host.querySelector<HTMLElement>(".synth-sections");if(sections)sections.scrollTop=prev;
   if(focusedKnob)host.querySelector<HTMLElement>(`.st-inst-knob[data-st-param="${CSS.escape(focusedKnob)}"]`)?.focus({preventScroll:true});
@@ -1381,6 +1390,7 @@ export function renderStudioPanel(): void {
 
   // Preserve active search input focus & caret across browser search updates
   const activeEl = document.activeElement as HTMLInputElement | null;
+  const restoreAutoFocus = captureAutomationFocus(activeEl);
   const restoreNoteFocus = activeEl?.id === "st-pr-grid";
   const restorePianoControl = activeEl?.closest("#st-piano-roll") && activeEl.id ? activeEl.id : null;
   const restoreSearch = activeEl?.id === "st-browser-search";
@@ -1426,8 +1436,11 @@ export function renderStudioPanel(): void {
 
   if (activeDockTab === "piano-roll" && !dockCollapsed) {
     syncPianoRollScroll(container);
-    if(restorePianoControl)container.querySelector<HTMLElement>("#"+CSS.escape(restorePianoControl))?.focus({preventScroll:true});
+    if(restoreAutoFocus)restoreAutomationFocus(restoreAutoFocus,container);
+    else if(restorePianoControl)container.querySelector<HTMLElement>("#"+CSS.escape(restorePianoControl))?.focus({preventScroll:true});
     else if(restoreNoteFocus)container.querySelector<HTMLElement>("#st-pr-grid")?.focus({preventScroll:true});
+  } else if (restoreAutoFocus) {
+    restoreAutomationFocus(restoreAutoFocus, container);
   }
 
   if (exportMenuOpen) {
@@ -1639,7 +1652,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
         return;
       }
       if (!hasActiveModal()) {
-        if ((e.code === "Space" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing && !exportMenuOpen && !openDrawerVisible && !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],.lib-pop,.mb-pop,.conn-pop,.daw-sheet,.st-region-menu,summary, .sk, [role=slider]"))) {
+        if ((e.code === "Space" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing && !exportMenuOpen && !openDrawerVisible && !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],.lib-pop,.mb-pop,.conn-pop,.daw-sheet,.st-region-menu,.st-note-context,summary, .sk, [role=slider]"))) {
           e.preventDefault();e.stopImmediatePropagation();
           if(!e.repeat)runTransportAction(()=>studioEngine.togglePlayback());
           return;
@@ -1652,7 +1665,11 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
           e.preventDefault(); e.stopPropagation(); closeStudioOriental(); renderStudioPanel();
           document.getElementById("kb-oriental")?.focus(); return;
         }
-        if (e.key === "Escape" && instrumentFocusMode && !exportMenuOpen && !openDrawerVisible) {
+        const escTarget = e.target as Element | null;
+        const pianoHandlesEsc = escTarget?.id === "st-pr-vel-input" ||
+          !!document.querySelector(".st-note-context:not([hidden]), #st-pr-marquee") ||
+          (!!document.querySelector("#sy1-panel[data-studio-instrument] #st-piano-roll") && !!document.querySelector("#st-pr-notes .st-pr-note.is-selected"));
+        if (e.key === "Escape" && instrumentFocusMode && !exportMenuOpen && !openDrawerVisible && !pianoHandlesEsc) {
           e.preventDefault();
           e.stopPropagation();
           exitInstrumentFocusMode(true);

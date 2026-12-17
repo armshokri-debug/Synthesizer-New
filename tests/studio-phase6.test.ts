@@ -166,6 +166,18 @@ describe("Phase 6 MIDI regions", () => {
     expect(editor.regions(target.id)).toEqual(copied);
     engine.dispose();
   });
+
+  test("Option-drag copy with zero snapped shift is a no-op and never stacks overlapping clones", () => {
+    const { engine, track, editor, legacy } = setup();
+    editor.grid = bar;
+    editor.select(legacy.id);
+    editor.move(240, 0, true);
+    expect(editor.regions(track.id).length).toBe(1);
+    expect(editor.canUndo()).toBe(false);
+    editor.move(bar, 0, true);
+    expect(editor.regions(track.id).map(r => r.startTick)).toEqual([0, bar]);
+    engine.dispose();
+  });
   test("Piano Roll only edits the chosen source and preserves hidden notes and controllers", () => {
     const { engine, track, editor, legacy } = setup();
     editor.duplicate();

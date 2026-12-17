@@ -162,6 +162,11 @@ function onPointerDown(event: PointerEvent): void {
   const tick = pointEl ? Math.round(Number(pointEl.dataset.autoPoint)) : -1;
   selectedTick = tick >= 0 ? tick : null;
   selectedScope = tick >= 0 ? {trackId:lane.trackId,paramId:lane.paramId,generation:currentGeneration()} : null;
+  const scopeKey = `${lane.trackId}:${lane.paramId}`;
+  for (const el of document.querySelectorAll<HTMLElement>("[data-auto-point]")) {
+    const match = tick >= 0 && el.closest("[data-auto-body]")?.getAttribute("data-auto-body") === scopeKey && Math.round(Number(el.dataset.autoPoint)) === tick;
+    el.classList.toggle("is-selected", el === pointEl || match);
+  }
   (pointEl??lane.body).focus({preventScroll:true});
   drag = {
     body: lane.body,
@@ -223,6 +228,8 @@ function onPointerUp(event: PointerEvent): void {
       points.push({ tick: position.tick, value: position.value, curve: "linear" });
       points.sort((a, b) => a.tick - b.tick);
       commitLane(current.trackId, current.paramId, points);
+      selectedTick = position.tick;
+      selectedScope = { trackId: current.trackId, paramId: current.paramId, generation: current.generation };
     }
     rerenderDock();
   } catch (error) {
@@ -283,16 +290,84 @@ function onDblClick(event: MouseEvent): void {
   }
 }
 
+export interface AutomationFocusSnapshot {
+  trackId: string;
+  paramFilter: string;
+  surface: string;
+  kind: "undo" | "redo" | "mode" | "body" | "point";
+  bodyKey?: string;
+  pointTick?: string;
+}
+
+export function captureAutomationFocus(active: Element | null = typeof document !== "undefined" ? document.activeElement : null): AutomationFocusSnapshot | null {
+  if (!(active instanceof HTMLElement)) return null;
+  const dock = active.closest<HTMLElement>("[data-auto-dock-track]");
+  const trackId = dock?.dataset.autoDockTrack;
+  if (!dock || !trackId) return null;
+  let kind: AutomationFocusSnapshot["kind"] | null = null;
+  let bodyKey: string | undefined;
+  let pointTick: string | undefined;
+  if (active.matches("[data-auto-undo]")) kind = "undo";
+  else if (active.matches("[data-auto-redo]")) kind = "redo";
+  else if (active.matches("[data-auto-record-mode]")) kind = "mode";
+  else if (active.matches("[data-auto-point]")) {
+    kind = "point";
+    bodyKey = active.closest<HTMLElement>("[data-auto-body]")?.dataset.autoBody;
+    pointTick = active.dataset.autoPoint;
+  } else if (active.matches("[data-auto-body]")) {
+    kind = "body";
+    bodyKey = active.dataset.autoBody;
+  }
+  if (!kind) return null;
+  return {
+    trackId,
+    paramFilter: dock.dataset.autoParamFilter ?? "",
+    surface: dock.dataset.autoSurface ?? "",
+    kind,
+    bodyKey,
+    pointTick
+  };
+}
+
+export function restoreAutomationFocus(snapshot: AutomationFocusSnapshot | null, scope: ParentNode = document): void {
+  if (!snapshot) return;
+  const docks = Array.from(scope.querySelectorAll<HTMLElement>("[data-auto-dock-track]"));
+  const nextDock = docks.find(d =>
+    d.dataset.autoDockTrack === snapshot.trackId &&
+    (d.dataset.autoParamFilter ?? "") === snapshot.paramFilter &&
+    (d.dataset.autoSurface ?? "") === snapshot.surface
+  ) ?? docks.find(d => d.dataset.autoDockTrack === snapshot.trackId);
+  if (!nextDock) return;
+  let target: HTMLElement | null = null;
+  if (snapshot.kind === "undo") {
+    target = nextDock.querySelector<HTMLElement>("[data-auto-undo]:not(:disabled)") ?? nextDock.querySelector<HTMLElement>("[data-auto-redo]:not(:disabled)") ?? nextDock.querySelector<HTMLElement>("[data-auto-body]");
+  } else if (snapshot.kind === "redo") {
+    target = nextDock.querySelector<HTMLElement>("[data-auto-redo]:not(:disabled)") ?? nextDock.querySelector<HTMLElement>("[data-auto-undo]:not(:disabled)") ?? nextDock.querySelector<HTMLElement>("[data-auto-body]");
+  } else if (snapshot.kind === "mode") {
+    target = nextDock.querySelector<HTMLElement>("[data-auto-record-mode]");
+  } else if (snapshot.kind === "point" && snapshot.bodyKey) {
+    const b = nextDock.querySelector<HTMLElement>(`[data-auto-body="${CSS.escape(snapshot.bodyKey)}"]`);
+    target = (snapshot.pointTick ? b?.querySelector<HTMLElement>(`[data-auto-point="${CSS.escape(snapshot.pointTick)}"]`) : null) ?? b ?? nextDock.querySelector<HTMLElement>("[data-auto-body]");
+  } else if (snapshot.kind === "body" && snapshot.bodyKey) {
+    target = nextDock.querySelector<HTMLElement>(`[data-auto-body="${CSS.escape(snapshot.bodyKey)}"]`);
+  }
+  target?.focus({ preventScroll: true });
+}
+
 function rerenderDock(): void {
   if (typeof document === "undefined") return;
+  const active = document.activeElement;
   for(const dock of document.querySelectorAll<HTMLElement>("[data-auto-dock-track]")){
     const trackId=dock.dataset.autoDockTrack;
     if(!trackId||Number(dock.dataset.autoGeneration)!==currentGeneration()||trackId!==studioEngine.getFocusedTrack().id)continue;
+    const snapshot = active && dock.contains(active) ? captureAutomationFocus(active) : null;
     const color=getComputedStyle(dock).getPropertyValue("--clip-color").trim()||"#f0a233";
     const piano=dock.dataset.autoParamFilter?{paramId:dock.dataset.autoParamFilter,grid:Number(dock.dataset.autoGrid),width:Number(dock.dataset.autoWidth),surface:dock.dataset.autoSurface==="arrangement"?"arrangement" as const:undefined}:undefined;
     const parent=dock.parentElement,scrollLeft=parent?.scrollLeft??0;
+    const markerParent=parent;
     dock.outerHTML=renderStudioAutomationHtml(trackId,color,piano);
     if(parent)parent.scrollLeft=scrollLeft;
+    if (snapshot && markerParent) restoreAutomationFocus(snapshot, markerParent);
   }
 }
 
