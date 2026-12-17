@@ -1,15 +1,15 @@
-name: Publish verified compact MIDI to GitHub Pages
+name: Publish the verified editing workspace to GitHub Pages
 on:
   push:
-    branches: [main, release/compact-midi-pages]
+    branches: [main, release/mowj-editing-workspace]
     paths: ['.github/workflows/publish-compact-midi.yml']
   workflow_dispatch:
     inputs:
       target:
         description: 'Pinned release for both root and iPad'
         type: choice
-        options: [compact, rc5]
-        default: compact
+        options: [workspace, compact, rc5]
+        default: workspace
 permissions:
   contents: read
   actions: read
@@ -25,10 +25,13 @@ env:
   COMPACT_SHA: 'b7017c88ecb22562c93e05844a73aeb24c068f6d'
   COMPACT_RUN: '50075800200'
   COMPACT_ARTIFACT: '17125947837'
+  WORKSPACE_SHA: 'd2798bf20020c5826dc31e1aa614244c669a412c'
+  WORKSPACE_RUN: '50087729793'
+  WORKSPACE_ARTIFACT: '17133285338'
   BASE_URL: 'https://armshokri-debug.github.io/Synthesizer-New/'
 jobs:
   stage:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/compact-midi-pages'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/mowj-editing-workspace'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -42,15 +45,15 @@ jobs:
         name: Verify pinned release evidence and stage both entry points
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target || 'compact' }}
+          TARGET: ${{ inputs.target || 'workspace' }}
           EVENT_BEFORE: ${{ github.event.before }}
         shell: bash
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$COMPACT_SHA" "$GITHUB_SHA"
+          git merge-base --is-ancestor "$WORKSPACE_SHA" "$GITHUB_SHA"
           if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then
-            test "$EVENT_BEFORE" = '1ff77130e51cd08d36408edfa277882a9cae8973'
-            test "$(git diff --name-only "$COMPACT_SHA" "$GITHUB_SHA")" = '.github/workflows/publish-compact-midi.yml'
+            test "$EVENT_BEFORE" = '6945a11d692bcd3ff93339ffaedf74151ac28086'
+            test "$(git diff --name-only "$WORKSPACE_SHA" "$GITHUB_SHA")" = '.github/workflows/publish-compact-midi.yml'
           fi
           verify_run() {
             local id="$1" sha="$2"
@@ -66,6 +69,7 @@ jobs:
           }
           verify_run "$RC5_RUN" "$RC5_SHA" verify 'restore (chromium)' 'restore (webkit)' 'soak (44100)' 'soak (48000)' package
           verify_run "$COMPACT_RUN" "$COMPACT_SHA" build 'browser (chromium)' 'browser (webkit)'
+          verify_run "$WORKSPACE_RUN" "$WORKSPACE_SHA" build 'browser (chromium)' 'browser (webkit)'
           download() {
             local id="$1" digest="$2" dest="$3" zip="$RUNNER_TEMP/$1.zip"
             test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq .expired)" = false
@@ -75,8 +79,9 @@ jobs:
             mkdir -p "$dest"
             unzip -q "$zip" -d "$dest"
           }
-          download "$RC5_ARTIFACT" d12634f917480b68a31f30fdbf35b9fe99637cb774472aa36509409a185be0a5 "$RUNNER_TEMP/previous"
-          download "$COMPACT_ARTIFACT" 2e2286bf7fef833ce963fd3a37ec91db09a1bba1cc3c844a19274a72872dbe62 "$RUNNER_TEMP/next"
+          download "$RC5_ARTIFACT" d12634f917480b68a31f30fdbf35b9fe99637cb774472aa36509409a185be0a5 "$RUNNER_TEMP/rc5"
+          download "$COMPACT_ARTIFACT" 2e2286bf7fef833ce963fd3a37ec91db09a1bba1cc3c844a19274a72872dbe62 "$RUNNER_TEMP/previous"
+          download "$WORKSPACE_ARTIFACT" b4d70d98310683e62fa8445860e4343f055f561d4f801d4959b7e60f172a2472 "$RUNNER_TEMP/next"
           prepare_site() {
             local directory="$1" sha="$2"
             test "$(cat "$directory/source-commit.txt")" = "$sha"
@@ -86,14 +91,15 @@ jobs:
             cp -a "$directory/." "$RUNNER_TEMP/duplicate/"
             mv "$RUNNER_TEMP/duplicate" "$directory/ipad"
           }
-          prepare_site "$RUNNER_TEMP/previous" "$RC5_SHA"
-          prepare_site "$RUNNER_TEMP/next" "$COMPACT_SHA"
+          prepare_site "$RUNNER_TEMP/rc5" "$RC5_SHA"
+          prepare_site "$RUNNER_TEMP/previous" "$COMPACT_SHA"
+          prepare_site "$RUNNER_TEMP/next" "$WORKSPACE_SHA"
           # Compare the live release against known inventories BEFORE publish;
           # a changed or missing baseline fails closed rather than overwriting.
-          python3 - "$RUNNER_TEMP/previous" "$RUNNER_TEMP/next" <<'PY'
+          python3 - "$RUNNER_TEMP/previous" "$RUNNER_TEMP/next" "$RUNNER_TEMP/rc5" <<'PY'
           import hashlib,sys,os,urllib.request,urllib.parse,concurrent.futures
           from pathlib import Path
-          previous,next_site=map(Path,sys.argv[1:])
+          sites=map(Path,sys.argv[1:])
           base=os.environ['BASE_URL']
           def compare(site):
               paths=[p.relative_to(site).as_posix() for p in site.rglob('*')
@@ -110,12 +116,13 @@ jobs:
                   mismatches=[rel for rel,ok in zip(paths,pool.map(check,paths)) if not ok]
               print(site.name,'baseline mismatch:',mismatches)
               return not mismatches
-          if not compare(previous) and not compare(next_site):
+          if not any(compare(site) for site in sites):
               raise SystemExit('HOLD: live release does not match either pinned inventory')
           PY
           case "$TARGET" in
-            compact) cp -a "$RUNNER_TEMP/next" "$RUNNER_TEMP/site";;
-            rc5) cp -a "$RUNNER_TEMP/previous" "$RUNNER_TEMP/site";;
+            workspace) cp -a "$RUNNER_TEMP/next" "$RUNNER_TEMP/site";;
+            compact) cp -a "$RUNNER_TEMP/previous" "$RUNNER_TEMP/site";;
+            rc5) cp -a "$RUNNER_TEMP/rc5" "$RUNNER_TEMP/site";;
             *) exit 1;;
           esac
           (cd "$RUNNER_TEMP/previous" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/previous-SHA256SUMS")
@@ -183,7 +190,7 @@ jobs:
           with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
               failures=[p for p,ok in pool.map(verify,paths) if not ok]
           assert not failures, 'Published bytes differ: '+str(failures)
-          expected=os.environ['COMPACT_SHA' if os.environ['TARGET']=='compact' else 'RC5_SHA']
+          expected=os.environ[{'workspace':'WORKSPACE_SHA','compact':'COMPACT_SHA','rc5':'RC5_SHA'}[os.environ['TARGET']]]
           for prefix in ['', 'ipad/']:
               with urllib.request.urlopen(base+prefix+'source-commit.txt?release='+os.environ['GITHUB_SHA'],timeout=30) as response:
                   assert response.read().decode().strip()==expected
