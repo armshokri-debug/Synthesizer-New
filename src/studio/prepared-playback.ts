@@ -34,5 +34,8 @@ export function preparedPlayback(project: StudioProjectData, resolve: (data: Stu
   const focus = project.tracks.findIndex(t => t.id === project.focusedTrackId);
   if (focus < 0 || project.tracks.length < 1 || project.tracks.length > limit) throw Error('Invalid native Studio project layout');
   return {format:'sy1-native-studio-playback', version:1, masterTrimDb:project.masterTrimDb??0,
-    focusedTrackIndex:focus, editableProject:project, tracks:project.tracks.map(resolve)};
+    focusedTrackIndex:focus, editableProject:project, tracks:project.tracks.map(data=>{
+      const track=resolve(data),automation=project.automation?.[data.id];
+      return automation?{...track,automation}:{...track,automation:undefined};
+    })};
 }

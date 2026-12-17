@@ -1,0 +1,24 @@
+name: RC1 legacy MIDI input timing (no deployment)
+on:
+  push:
+    branches: [dev/rc1-midi-input-timing, integration/mowj-studio-rc2]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.3
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:controls
+      - run: npm run build:studio
+      - run: bun test --preload ./tests/vite-worklet-preload.js diagnostics/daw-contract.test.ts

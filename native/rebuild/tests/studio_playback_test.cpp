@@ -218,7 +218,56 @@ static Audio wavCaptureRun(double rate,int block,bool capture,bool click,bool lo
  if(capture)assert(q->overflowTake()==0&&q->framesFor(17)==offset);
  return a;
 }
+// Synthetic pre-fader stereo PCM removes synth randomness from mixer proof.
+static Audio automationFrozen(double rate,int block,bool loop,bool automated,bool constant=false){
+ auto s=std::make_unique<StudioPlayback>(rate);
+ StudioPlaybackTrack t;
+ t.frozen=std::make_shared<StudioFrozenAudio>();
+ auto& f=*t.frozen;f.rate=rate;f.bpm=120;
+ f.left.assign(size_t(rate),.25f);f.right.assign(size_t(rate),-.125f);
+ t.volume=.5;t.pan=0;
+ if(automated){
+   t.volumeAutomation=constant?StudioAutomationLane{{0,.5,true}}:StudioAutomationLane{{0,.2,false},{48,.8,true},{96,.4,true}};
+   t.panAutomation=constant?StudioAutomationLane{{0,0,true}}:StudioAutomationLane{{0,-1,false},{48,0,false},{96,1,true}};
+ }
+ assert(s->addTrack(std::move(t)));
+ assert(s->configureLocal(0,120,true,loop,0,.2,.2));
+ const int length=int(std::llround(.2*rate/2));
+ Audio a{std::vector<float>(length*(loop?3:1)),std::vector<float>(length*(loop?3:1))};
+ for(int i=0;i<int(a.first.size());i+=block){
+   const auto n=std::min(block,int(a.first.size())-i);
+   rendering=true;s->renderLocal(a.first.data()+i,a.second.data()+i,n);rendering=false;
+   assert(!s->takePageMiss());
+ }
+ return a;
+}
+static void automationRegression(){
+ assert(!validStudioAutomation({{1,.5,false},{1,.6,true}},0,1));
+ assert(!validStudioAutomation({{0,1.1,false}},0,1));
+ assert(!validStudioAutomation({{-1,.5,false}},0,1));
+ assert(!validStudioAutomation(StudioAutomationLane(4097),0,1));
+ for(double rate:{44100.,48000.}){
+   for(bool loop:{false,true}){
+     const auto a=automationFrozen(rate,32,loop,true);
+     const auto staticMix=automationFrozen(rate,32,loop,false);
+     assert(automationFrozen(rate,32,loop,true,true)==staticMix);
+     for(int block:{64,128,256,257})assert(automationFrozen(rate,block,loop,true)==a);
+     const int middle=int(std::llround(rate*.05));
+     assert(std::abs(a.first[0]-.025f)<1e-6&&std::abs(a.second[0])<1e-6);
+     assert(std::abs(a.first[middle]-.2f)<1e-6&&std::abs(a.second[middle]+.1f)<1e-6);
+     if(loop){const int length=int(std::llround(rate*.1));for(int j=0;j<length;++j){
+       assert(a.first[j]==a.first[length+j]&&a.second[j]==a.second[length+j]);
+     }}
+   }
+ }
+ // Test control-domain interpolation without DSP or allocation.
+ const StudioAutomationLane lane{{0,0,false},{48,1,true},{96,.25,true}};
+ StudioAutomationCursor cursor(lane,0,0);
+ assert(cursor.value(24)==.5&&cursor.value(48)==1&&cursor.value(95.5)==1&&cursor.value(96)==.25);
+ std::puts("PASS: native automation frozen PCM, constant equivalence, ramps, loop and callback partition invariance");
+}
 int main(){
+ automationRegression();
  for(double rate:{44100.,48000.})for(int block:{32,64,128,256})removedTrackTail(rate,block);
  std::puts("PASS: removed Native track drains its effect tail without callback allocation");
  for(double rate:{44100.,48000.})for(int block:{32,64,128,256})for(int cut:{997,11357}){

@@ -1,5 +1,6 @@
 import { parseScalableStudioProjectJson, validateScalableStudioProject, serializeStudioProject, STUDIO_MAX_IMPORT_BYTES } from './project-io';
 import { preparedPlayback, preparedTrack } from './prepared-playback';
+import { requireAutomationRenderer } from './automation-project';
 import { SY1TrackEngine } from './track-engine';
 import type { StudioProjectData } from './types';
 import type { createScalableStudioSession } from '../engine/shared/studio-node.mjs';
@@ -19,6 +20,7 @@ export function saveScalableProject(raw: unknown): string {
 }
 export function exportScalablePlayback(raw: unknown) {
   const project = readScalableProject(raw);
+  requireAutomationRenderer(project.automation);
   return preparedPlayback(project, data => {
     // Resolve the same machine, tuning and drum-bank defaults as V12 restore.
     const track = new SY1TrackEngine({id:data.id,name:data.name,machineId:data.machineId,presetId:data.presetId,

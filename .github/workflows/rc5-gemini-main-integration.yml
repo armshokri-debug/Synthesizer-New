@@ -1,0 +1,168 @@
+name: Integrate exact RC5 source into main for Gemini
+on:
+  push:
+    branches: [integration/rc5-gemini-main]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc5-gemini-main-integration
+  cancel-in-progress: false
+env:
+  EXPECTED_MAIN: 'c929609e245f8154c525f25a0a4456678971dbce'
+  RC5_SHA: 'a2f8e623bd51640954d446af0798740588bec80b'
+  RC5_RUN: '50026242282'
+  RC5_ARTIFACT: '17104275338'
+  RC5_DIGEST: 'd12634f917480b68a31f30fdbf35b9fe99637cb774472aa36509409a185be0a5'
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - name: Check both merge parents, pinned release and exact site artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = "$EXPECTED_MAIN"
+          test "$(git rev-parse HEAD^2)" = "$RC5_SHA"
+          git show "$EXPECTED_MAIN:.github/workflows/deploy.yml" | cmp - .github/workflows/deploy.yml
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_MAIN"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RC5_RUN" --jq .head_sha)" = "$RC5_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RC5_RUN" --jq .conclusion)" = success
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RC5_RUN/jobs" > "$RUNNER_TEMP/jobs.json"
+          python3 - "$RUNNER_TEMP/jobs.json" <<'PY'
+          import json,sys
+          jobs=json.load(open(sys.argv[1]))['jobs']
+          assert {j['name'] for j in jobs}=={'verify','restore (chromium)','restore (webkit)','soak (44100)','soak (48000)','package'}
+          assert all(j['conclusion']=='success' for j in jobs)
+          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$RC5_ARTIFACT" --jq .digest)" = "sha256:$RC5_DIGEST"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$RC5_ARTIFACT/zip" -o "$RUNNER_TEMP/rc5.zip"
+          echo "$RC5_DIGEST  $RUNNER_TEMP/rc5.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/rc5.zip" -d "$RUNNER_TEMP/qualified"
+          test "$(cat "$RUNNER_TEMP/qualified/source-commit.txt")" = "$RC5_SHA"
+          (cd "$RUNNER_TEMP/qualified" && sha256sum -c SHA256SUMS)
+          for file in src/engine/shared/*.mjs; do cmp "$file" "$RUNNER_TEMP/qualified/shared-studio/$(basename "$file")"; done
+          # The pre-existing checked-in adapter files are already identical.
+          # Replace only the three generated binaries, then pin the entire set.
+          for file in studio.wasm studio-shared-prepare.wasm studio-shared-attach.wasm; do
+            cp "$RUNNER_TEMP/qualified/shared-studio/$file" "public/shared-studio/$file"
+          done
+          diff -r "$RUNNER_TEMP/qualified/shared-studio" public/shared-studio
+          find public/shared-studio -type f -print0 | sort -z | xargs -0 sha256sum > native/web/gemini-resources.sha256
+          sha256sum -c native/web/gemini-resources.sha256
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:controls
+      - run: bun test --preload ./tests/vite-worklet-preload.js diagnostics/daw-contract.test.ts
+      - run: npm run test:wasm
+      - name: Verify exact checked-in automation ABI at both sample rates
+        run: |
+          set -euo pipefail
+          node native/web/automation-wasm-test.mjs public/shared-studio/studio.wasm
+          node native/web/device-automation-wasm-test.mjs public/shared-studio/studio.wasm
+          node native/web/device-automation-freeze-test.mjs public/shared-studio/studio.wasm
+          node native/web/device-automation-stem-test.mjs public/shared-studio/studio.wasm
+          node native/web/automation-adapter-test.mjs public/shared-studio
+      - name: Reproduce the already qualified browser bundle from repository defaults
+        run: |
+          set -euo pipefail
+          npm run build:studio
+          diff -r --exclude=source-commit.txt --exclude=SHA256SUMS "$RUNNER_TEMP/qualified" dist
+      - name: Validate fresh-clone Gemini dev and built web on both browser engines
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+          export PW_ROOT="$RUNNER_TEMP/browser/node_modules/playwright"
+          npm run dev -- --strictPort > "$RUNNER_TEMP/dev.log" 2>&1 & dev=$!
+          npm run preview -- --host 127.0.0.1 --port 4178 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 & prod=$!
+          trap 'kill "$dev" "$prod" 2>/dev/null || true' EXIT
+          for port in 3000 4178; do
+            for i in $(seq 1 30); do curl -fsS "http://127.0.0.1:$port/" >/dev/null && break; sleep 1; done
+            curl -fsS "http://127.0.0.1:$port/" >/dev/null
+          done
+          for browser in chromium webkit; do
+            BROWSER="$browser" MOWJ_CHECK_OVERLAPPING_RESTART=1 node scripts/gemini-engine-parity.mjs
+            BROWSER="$browser" node scripts/mowj-midi-tools-check.mjs
+            BROWSER="$browser" node scripts/mowj-device-automation-editor-check.mjs
+            BROWSER="$browser" node scripts/mowj-device-stem-check.mjs
+          done
+      - id: tree
+        name: Seal only verified binary assets and manifest
+        run: |
+          set -euo pipefail
+          sha256sum -c native/web/gemini-resources.sha256
+          git add -- public/shared-studio/studio.wasm public/shared-studio/studio-shared-prepare.wasm public/shared-studio/studio-shared-attach.wasm native/web/gemini-resources.sha256
+          test -z "$(git diff --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+          git diff --cached --name-only
+          tree="$(git write-tree)"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/sealed"
+          cp -a public/shared-studio "$RUNNER_TEMP/sealed/"
+          cp native/web/gemini-resources.sha256 "$RUNNER_TEMP/sealed/"
+          printf '%s\n' "$tree" > "$RUNNER_TEMP/sealed/tree.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-main-resource-set
+          path: ${{ runner.temp }}/sealed
+          if-no-files-found: error
+  promote:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-main-resource-set
+          path: ${{ runner.temp }}/sealed
+      - name: Fast-forward main only to the exact validated tree (owner authorized)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_TREE: ${{ needs.verify.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(cat "$RUNNER_TEMP/sealed/tree.txt")" = "$VERIFIED_TREE"
+          test "$(git rev-parse HEAD^1)" = "$EXPECTED_MAIN"
+          test "$(git rev-parse HEAD^2)" = "$RC5_SHA"
+          for file in studio.wasm studio-shared-prepare.wasm studio-shared-attach.wasm; do
+            cp "$RUNNER_TEMP/sealed/shared-studio/$file" "public/shared-studio/$file"
+          done
+          cp "$RUNNER_TEMP/sealed/gemini-resources.sha256" native/web/
+          sha256sum -c native/web/gemini-resources.sha256
+          git add -- public/shared-studio/studio.wasm public/shared-studio/studio-shared-prepare.wasm public/shared-studio/studio-shared-attach.wasm native/web/gemini-resources.sha256
+          test "$(git write-tree)" = "$VERIFIED_TREE"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Vendor exact qualified RC5 WASM resources for Gemini main'
+          test "$(git rev-parse HEAD^{tree})" = "$VERIFIED_TREE"
+          git show "$EXPECTED_MAIN:.github/workflows/deploy.yml" | cmp - .github/workflows/deploy.yml
+          gh auth setup-git
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_MAIN"
+          # No force; a concurrently advanced main is never overwritten.
+          git push origin HEAD:refs/heads/main
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+          echo "PROMOTED_MAIN=$(git rev-parse HEAD)"

@@ -1,0 +1,43 @@
+name: RC2 independent render clock and PCM forensic control (no deployment)
+on:
+  push:
+    branches: [diagnostics/rc2-render-clock]
+    paths:
+      - 'scripts/rc2-render-clock-control.mjs'
+      - '.github/workflows/rc2-clock-forensics.yml'
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        rate: [44100, 48000]
+        mode: [steady, churn]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the same pinned Chromium as RC2
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Independent source and receiver sample sequence
+        env:
+          PW_ROOT: ${{ runner.temp }}/browser/node_modules/playwright
+        run: |
+          set -euo pipefail
+          node scripts/rc2-render-clock-control.mjs ${{ matrix.rate }} ${{ matrix.mode }} 2>&1 | tee clock-control.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clock-control-${{ matrix.rate }}-${{ matrix.mode }}
+          path: |
+            clock-control.json
+            clock-control.log
+          if-no-files-found: error

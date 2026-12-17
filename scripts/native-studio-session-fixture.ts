@@ -4,6 +4,7 @@ import {createNativeStudioControl} from '../src/studio/native-studio-control';
 import {createNativeStudioSession} from '../src/studio/native-studio-session';
 import {projectRecordedStudioTake, type NativeCaptureFrame} from '../src/studio/native-studio-take';
 const engine=new SY1StudioEngine({isolatedTempo:true,initialBpm:120});
+assert.equal(import.meta.env?.VITE_SY1_NATIVE_STUDIO_CANDIDATE,'1','Run this fixture with the native candidate loader flag');
 const messages:{name:string,args:any}[]=[],errors:string[]=[];
 const send=(name:string,args:unknown)=>{messages.push({name,args});return true;};
 const control=createNativeStudioControl(engine,send);
@@ -40,6 +41,7 @@ try{
   engine.setBpm(96);await flush();assert.equal(messages.at(-1)?.args.transport.bpm,96);
   engine.setRecordingSettings({countIn:true,metronome:true,clickVolume:.4});await flush();
   engine.setTrackArmed(engine.getTracks()[0].id,false);await flush();
+  engine.setAutomationRecordMode('touch');
   await engine.record();const take=messages.at(-1)?.args.take;assert.ok(take>0);
   assert.equal(messages.at(-1)?.args.armedMask,1);
   assert.equal(engine.getTracks()[0].armed,true);
@@ -47,6 +49,13 @@ try{
   session.frame({beat:4,playing:true,countInBeat:3});assert.equal(engine.getCountInBeat(),3);
   session.frame({beat:4,playing:true,countInBeat:0});assert.equal(engine.getCountInBeat(),0);
   session.frame({beat:4,playing:true});assert.equal(engine.getTransportSnapshot().recording,true);
+  const automationTrack=engine.getTracks()[0];
+  engine.setTrackVolume(automationTrack.id,.4);
+  engine.automationRecordGesture(automationTrack.id,'volume',.4);
+  session.frame({beat:4.5,playing:true});
+  engine.setTrackVolume(automationTrack.id,.8);
+  engine.automationRecordGesture(automationTrack.id,'volume',.8);
+  engine.automationRecordPointerUp();
   engine.liveNoteOn(60,.8);
   engine.liveNoteOn(64,.8);
   const releaseIndex=messages.length;
@@ -54,9 +63,14 @@ try{
   assert.deepEqual(messages.slice(releaseIndex),[{name:'noteOff',args:[60]},{name:'noteOff',args:[64]}]);
   assert.equal(engine.isFocusedNoteSounding(60),false);
   assert.equal(engine.getTransportSnapshot().recording,true);
-  // Stop is sent immediately on its own acknowledged native channel.
-  await engine.pause();
-  assert.deepEqual(messages.at(-1),{name:'nativeStudioEndTake',args:take});
+  // Stop is synchronous; a queued mixer notification may follow it while
+  // the async pause resolves. Assert ordering, not the last message after await.
+  const stopIndex=messages.length;
+  const stopping=engine.pause();
+  assert.deepEqual(messages[stopIndex],{name:'nativeStudioEndTake',args:take});
+  await stopping;
+  assert.ok(messages.slice(stopIndex+1).every(m=>m.name==='nativeStudioMixer'));
+  assert.equal(messages.filter(m=>m.name==='nativeStudioEndTake'&&m.args===take).length,1);
   const count=messages.length;await engine.pause();assert.equal(messages.length,count);
   session.audioFrame({completedTake:take,audioFile:{take,frames:2,rate:48000,path:'/fixture/recorded.wav',error:''}});
   const wav=engine.getNativeLiveTake();assert.equal(wav?.frames,2);assert.equal(wav?.sampleRate,48000);assert.equal(wav?.path,'/fixture/recorded.wav');
@@ -65,6 +79,11 @@ try{
   assert.equal(messages.at(-1)?.args.tracks[0].volume,.31);
   commit({completedTake:take,overflowTake:0,completedBeat:5,completedCycle:0,events:[{take,generation:1,track:0,cycle:0,tick:1930,midi:[144,60,100]}]});
   session.frame({beat:5,playing:false});await flush();assert.equal(engine.getTransportSnapshot().recording,false);
+  const automationGraph=messages.filter(m=>m.name==='nativeStudioLocalPlayback').at(-1)?.args;
+  const recordedLane=automationGraph?.editableProject?.automation?.[automationTrack.id]?.volume;
+  assert.deepEqual(recordedLane?.map((point:any)=>point.value),[.4,.8]);
+  assert.deepEqual(automationGraph?.tracks?.[0]?.automation?.volume?.map((point:any)=>point.value),[.4,.8]);
+  engine.setAutomationRecordMode('off');
   assert.ok(engine.getTracks()[0].events.some(e=>e.type==='noteOn'&&e.midi===60));
   assert.equal(await engine.ensureAudio(),null);assert.equal(engine.prepareAudioSync(),null);
   const drum=engine.getTracks()[0];engine.setTrackMachine(drum.id,'bushehr');await flush();

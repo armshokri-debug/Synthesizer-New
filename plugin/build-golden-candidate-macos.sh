@@ -21,13 +21,14 @@ for tool in bun cmake ctest npm node xcrun; do
   command -v "$tool" >/dev/null || { echo "Missing local tool: $tool" >&2; exit 1; }
 done
 xcrun --sdk macosx --find clang >/dev/null
-test -x "$SY1_PLUGINVAL"
-if [[ -n "${SY1_VST3_VALIDATOR:-}" ]]; then test -x "$SY1_VST3_VALIDATOR"; fi
-test -f "$SY1_TYPESCRIPT_PATH"
+test -x "$SY1_PLUGINVAL" || { echo "pluginval executable missing: $SY1_PLUGINVAL" >&2; exit 1; }
+if [[ -n "${SY1_VST3_VALIDATOR:-}" ]]; then test -x "$SY1_VST3_VALIDATOR" || { echo "Steinberg validator missing: $SY1_VST3_VALIDATOR" >&2; exit 1; }; fi
+test -f "$SY1_TYPESCRIPT_PATH" || { echo "TypeScript compiler missing: $SY1_TYPESCRIPT_PATH" >&2; exit 1; }
 
 export SY1_ARCH="${SY1_ARCH:-$(uname -m)}"
 case "$SY1_ARCH" in arm64|x86_64) ;; *) echo "Unsupported architecture: $SY1_ARCH" >&2; exit 1 ;; esac
-export SY1_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/SY1-Product-Validation.XXXXXX")"
+export SY1_BUILD_DIR="${SY1_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/SY1-Product-Validation.XXXXXX")}"
+mkdir -p "$SY1_BUILD_DIR"
 echo "Validation directory: $SY1_BUILD_DIR"
 exec > >(tee "$SY1_BUILD_DIR/validation.log") 2>&1
 cd "$root"
@@ -50,7 +51,7 @@ npm run build
 VITE_SY1_NATIVE_STUDIO_CANDIDATE=1 bash plugin/prepare.sh
 export SY1_STUDIO_PROJECT_FIXTURE="$SY1_BUILD_DIR/studio-project.json"
 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-payload-fixture.ts "$SY1_STUDIO_PROJECT_FIXTURE"
-node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-session-fixture.ts
+VITE_SY1_NATIVE_STUDIO_CANDIDATE=1 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-session-fixture.ts
 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-studio-take-fixture.ts
 node --loader ./scripts/control-fixture-loader.mjs ./scripts/native-host-cc-fixture.ts
 bun test --preload ./tests/vite-url-preload.ts

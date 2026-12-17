@@ -151,7 +151,7 @@ async function constructNode(context,project,module,base,playbackOptions={},allo
   startupMark?.('nodeCreateStart');
   let node;
   try { node=new AudioWorkletNode(context,'sy1-shared-studio-experimental',{
-    numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    numberOfInputs:0,numberOfOutputs:playbackOptions.sequenceCapture?2:1,outputChannelCount:playbackOptions.sequenceCapture?[2,2]:[2],
     processorOptions:{...playbackOptions,module:shared?.module??module,project:renderProject,
       sharedMemory:shared?.memory,sharedOwner:shared?.owner,
       freezePages:shared?undefined:initialPages?.freezePages,pageEpoch:initialPages?.pageEpoch}
@@ -322,14 +322,23 @@ export async function createScalableStudioSession(context,base='./shared-studio/
       if(closed||busy||!canPrepare())throw Error('Scalable Studio must be suspended and available');
       busy=true;
       try{
+        // One immutable workload owns both admission and graph construction.
+        // The caller can edit its project while the qualification Worker runs.
+        project=structuredClone(project);
         const rate=context.sampleRate;
         const freezeOptions={paged:true,...options};
+        freezeOptions.liveIds=freezeOptions.liveIds?.slice();
+        freezeOptions.freezeIds=freezeOptions.freezeIds?.slice();
+        // Preserve the planner's defaults when the caller supplied no selection.
+        if(freezeOptions.liveIds===undefined)delete freezeOptions.liveIds;
+        if(freezeOptions.freezeIds===undefined)delete freezeOptions.freezeIds;
         let liveBudget=freezeOptions.maxLive??4;
         let qualificationRecord=null,probe=null;
         const preparationEpoch=epoch();
         const assertQualificationCurrent=()=>{
-          if(qualificationRecord&&(!valid(qualificationRecord,qualificationRecord.key)||
-            preparationEpoch!==epoch()))throw Error('Studio capacity qualification expired or invalidated');
+          if(preparationEpoch!==epoch()||
+            (qualificationRecord&&!valid(qualificationRecord,qualificationRecord.key)))
+            throw Error('Studio capacity qualification expired or invalidated');
         };
         if(measureCapacity && freezeOptions.maxLive===undefined){
           const plan=planStudioFreeze(project,rate,bpm,frames,{...freezeOptions,maxLive:MAX_WEB_LIVE});
@@ -341,7 +350,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
             const minimum=Math.max(1,plan.requiredLive);
             const key=JSON.stringify([rate,bpm,minimum,sharedPreparation,
               globalThis.crossOriginIsolated===true,tracks.map(t=>[
-                t.trackId,t.nativePatch,t.midiChannel,byId.get(t.trackId).events
+                t.trackId,t.nativePatch,t.midiChannel,byId.get(t.trackId).events,t.automation,t.deviceAutomationVersion
               ])]);
             probe={project:{format:project.format,version:project.version,tracks,focusedTrackIndex:0,masterTrimDb:0},rate,minimum};
             const prior=[localQualification,cache?.qualification].find(record=>valid(record,key));
@@ -366,6 +375,7 @@ export async function createScalableStudioSession(context,base='./shared-studio/
         mark?.('freezePreparationStart');
         const result=await coordinator.prepare(project,rate,bpm,frames,request=>worker.render({...request,tables}),{...freezeOptions,maxLive:liveBudget});
         if(closed||!canPrepare())throw Error('Scalable Studio preparation cancelled');
+        assertQualificationCurrent();
         mark?.('freezePreparationEnd');
         const isolated=sharedPreparation&&globalThis.crossOriginIsolated===true&&typeof SharedArrayBuffer==='function';
         if(!isolated && prepareTables && !tables && result.report.live){

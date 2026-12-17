@@ -422,7 +422,7 @@ export function initKeyboardInteractions(): void {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
     // Process only key events delivered to the WebView. Host-focused keys arrive as MIDI.
     const target = e.target as HTMLElement | null;
-    if (target?.closest?.(".sk, .st-knob, input, textarea, select")) return;
+    if (e.defaultPrevented||target?.closest?.(".sk, .st-knob, input, textarea, select, [contenteditable], #st-piano-roll, .st-note-context")) return;
 
     const k = e.key.toLowerCase();
     const isDrums = isTargetDrums();

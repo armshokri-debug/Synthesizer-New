@@ -14,6 +14,7 @@ import { getAnalogState } from "./engine/analog";
 import "./ui/skins.css";
 import "./ui/keyboard.css";
 import "./ui/studio.css";
+import "./ui/studio-mixer.css";
 import "./ui/yazd-design.css";
 import "./ui/tehran-design.css";
 import "./ui/bushehr-design.css";
@@ -78,6 +79,7 @@ import {
   importStudioProjectJson,
   initStudioPanel,
   isStudioInstrumentFocusOpen,
+  isStudioProjectTransitionPending,
   isStudioPlayheadLoopActive,
   renderStudioPanel,
   refreshCityInstrumentView,
@@ -248,6 +250,8 @@ function initApp(): void {
   if (!plugin||nativeCandidate) {
     let synthRecording: ReturnType<typeof initSynthRecording>|null=null;
     let nativeRestoreDone=!nativeCandidate;
+    let webRestorePending=!nativeCandidate;
+    let queuedStudioOpen=false;
     const instrumentPageTitle = document.title;
     let lastStudioKbSig = "";
     const studioKeyboardSig = () => {
@@ -257,6 +261,14 @@ function initApp(): void {
 
     const enterStudioMode = () => {
       if(!nativeRestoreDone)return;
+      if(webRestorePending){
+        // The global gesture capture already unlocks the existing context.
+        // Never expose or prepare the default project while storage is pending.
+        queuedStudioOpen=true;
+        const button=document.getElementById("open-studio-btn");
+        if(button){button.textContent="Loading project…";button.setAttribute("aria-busy","true");}
+        return;
+      }
       // Standalone drum playback must not continue alongside the project.
       if(!nativeSession?.isCapturing()){
         stopDrums();
@@ -270,11 +282,11 @@ function initApp(): void {
       studioEngine.setKeyHighlightListener(syncKeyboardHighlights);
       lastStudioKbSig = studioKeyboardSig();
       setKeyboardTarget({
-        noteOn: (m, v) => studioEngine.liveNoteOn(m, v),
+        noteOn: (m, v) => {if(!isStudioProjectTransitionPending())studioEngine.liveNoteOn(m,v);},
         noteOff: (m) => studioEngine.liveNoteOff(m),
         setPitchBend: (n) => studioEngine.livePitchBend(n),
         setModWheel: (n) => studioEngine.liveModWheel(n),
-        prepareAudio: () => { studioEngine.prepareAudioSync(); },
+        prepareAudio: () => { if(!isStudioProjectTransitionPending())studioEngine.prepareAudioSync(); },
         isNoteSounding: (m) => studioEngine.isFocusedNoteSounding(m),
         releasePhysical: (notes) => {
           if (!nativeSession) { studioEngine.releaseKeyboardNotes(notes); return; }
@@ -285,6 +297,7 @@ function initApp(): void {
         },
         getHold: () => studioEngine.getFocusedTrack().patch.hold === "on",
         toggleHold: () => {
+          if(isStudioProjectTransitionPending())return;
           const ft = studioEngine.getFocusedTrack();
           ft.setParam("hold", ft.patch.hold === "on" ? "off" : "on");
         },
@@ -300,23 +313,24 @@ function initApp(): void {
           return getDrumLabelsForTrack(ft.machineId, ft.patch, ft.presetId)[v];
         }
       });
-      setMidiInputInterceptor((cmd, d1, d2, ch) => {
+      setMidiInputInterceptor((cmd, d1, d2, ch, receivedAtMs) => {
+        if(isStudioProjectTransitionPending())return true;
         if (cmd === 0x90) {
-          if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch);
-          else studioEngine.liveNoteOff(d1, ch);
+          if (d2 > 0) studioEngine.liveNoteOn(d1, d2 / 127, ch, receivedAtMs);
+          else studioEngine.liveNoteOff(d1, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0x80) {
-          studioEngine.liveNoteOff(d1, ch);
+          studioEngine.liveNoteOff(d1, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0xe0) {
           const val14 = (d2 << 7) | d1;
-          studioEngine.livePitchBend((val14 - 8192) / 8192, ch);
+          studioEngine.livePitchBend((val14 - 8192) / 8192, ch, receivedAtMs);
           return true;
         }
         if (cmd === 0xb0 && (d1 === 64 || d1 === 1)) {
-          studioEngine.liveCC(d1, d2, ch);
+          studioEngine.liveCC(d1, d2, ch, receivedAtMs);
           return true;
         }
         return false;
@@ -325,6 +339,7 @@ function initApp(): void {
     };
 
     const exitStudioMode = () => {
+      queuedStudioOpen=false;
       studioEngine.setActive(false);
       if(studioEngine.isActive())return;
       if (!plugin) document.title = instrumentPageTitle;
@@ -342,7 +357,12 @@ function initApp(): void {
     initStudioPanel({onClose:exitStudioMode,instrumentHeader:()=>({output:projectMasterKnob(),connections:""}),closeInstrumentMenus:()=>{closeProjectLibrary(false);closeProjectMachineBrowser(false);},exportInstrumentPattern:()=>exportProjectDrumMidi(false)});
     setStudioOpenHandler(enterStudioMode);
     if(!plugin&&import.meta.env.VITE_MOWJ_IPAD_PREVIEW==="1")studioEngine.prewarmSharedResources();
-    const readyHydrate = nativeCandidate ? (restoreNativeProject?.()??Promise.resolve()).then(()=>{nativeRestoreDone=true;return true;}).catch(error=>{window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));return false;}) : hydrateStudioFromStorage();
+    const readyHydrate = nativeCandidate ? (restoreNativeProject?.()??Promise.resolve()).then(()=>{nativeRestoreDone=true;return true;}).catch(error=>{window.dispatchEvent(new CustomEvent("sy1-studio-take-error",{detail:String(error)}));return false;}) : hydrateStudioFromStorage().finally(()=>{
+      webRestorePending=false;
+      const button=document.getElementById("open-studio-btn");
+      if(button){button.textContent="Studio";button.removeAttribute("aria-busy");}
+      if(queuedStudioOpen){queuedStudioOpen=false;enterStudioMode();}
+    });
     if(!nativeCandidate)synthRecording = initSynthRecording(studioEngine, { ready: readyHydrate, openStudio: enterStudioMode, autosave: scheduleAutosave, save: saveStudioProjectNow });
     setMidiInputInterceptor((cmd,d1,d2,ch)=>synthRecording?.captureController(cmd,d1,d2,ch)??false);
     studioEngine.onChange(() => {

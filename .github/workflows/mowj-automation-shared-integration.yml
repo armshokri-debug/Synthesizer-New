@@ -1,0 +1,54 @@
+name: Shared automation integration qualification (no deployment)
+on:
+  push:
+    branches: [dev/automation-shared-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.3'
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:controls
+      - name: Verify pinned resources and exact adapter mirrors
+        run: |
+          sha256sum -c native/web/gemini-resources.sha256
+          for file in src/engine/shared/*.mjs; do cmp "$file" "public/shared-studio/$(basename "$file")"; done
+      - name: Install pinned Emscripten
+        run: |
+          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+      - name: Build fresh isolated automation resources
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash native/web/build.sh public/shared-studio
+          node native/web/automation-wasm-test.mjs public/shared-studio/studio.wasm
+          node native/web/automation-adapter-test.mjs public/shared-studio
+      - run: npm run build:studio
+        env:
+          VITE_MOWJ_SHARED_AUTOMATION: '1'
+          VITE_MOWJ_SHARED_PREPARATION: '0'
+          VITE_MOWJ_IPAD_PREVIEW: '1'
+      - name: Chromium actual shared offline automation PCM
+        run: |
+          set -euo pipefail
+          export SY1_CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          npm run preview -- --host 127.0.0.1 --port 4179 > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsSL http://127.0.0.1:4179/ >/dev/null && break; sleep 1; done
+          node scripts/mowj-automation-pcm-check.mjs 'http://127.0.0.1:4179/?studio=1' --shared

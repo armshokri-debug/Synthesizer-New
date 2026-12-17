@@ -12,6 +12,12 @@ export async function resolve(spec,ctx,next){
   return next(spec,ctx);
 }
 export async function load(url,ctx,next){
-  if(url.startsWith('file:')&&url.endsWith('.ts'))return {format:'module',source:ts.transpileModule(readFileSync(fileURLToPath(url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText,shortCircuit:true};
+  if(url.startsWith('file:')&&url.endsWith('.ts')){
+    const source=ts.transpileModule(readFileSync(fileURLToPath(url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    // Only explicitly enabled candidate fixtures emulate the Vite build flag.
+    const env=process.env.VITE_SY1_NATIVE_STUDIO_CANDIDATE==='1'
+      ?'import.meta.env = Object.freeze({VITE_SY1_NATIVE_STUDIO_CANDIDATE:"1"});\n':'';
+    return {format:'module',source:env+source,shortCircuit:true};
+  }
   return next(url,ctx);
 }

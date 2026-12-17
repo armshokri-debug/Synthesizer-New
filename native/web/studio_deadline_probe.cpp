@@ -23,10 +23,11 @@ static double cpu(){
  return -1;
 }
 int main(int argc,char**argv){const int seconds=argc>1?std::atoi(argv[1]):10;require(seconds>0&&seconds<=1800);
- bool strict=false,forensics=false;
+ bool strict=false,forensics=false,automation=false;
  int block=128;
  for(int arg=2;arg<argc;++arg){
   if(std::strcmp(argv[arg],"--require-deadlines")==0)strict=true;
+  else if(std::strcmp(argv[arg],"--automation")==0)automation=true;
 #if defined(__linux__)
   else if(std::strcmp(argv[arg],"--forensics")==0)forensics=true;
 #endif
@@ -37,6 +38,7 @@ int main(int argc,char**argv){const int seconds=argc>1?std::atoi(argv[1]):10;req
    block=static_cast<int>(parsed);
   }else require(false);
  }
+ std::printf("WORKLOAD automation=%d\n",automation?1:0);
  bool passed=true;
  for(double rate:{44100.,48000.}){
   constexpr double bpm=120,beats=4;const int length=int(rate*seconds);
@@ -47,6 +49,15 @@ int main(int argc,char**argv){const int seconds=argc>1?std::atoi(argv[1]):10;req
     require(sy1_web_event(tick,144,48+t*2+k,96));require(sy1_web_event(tick+180,128,48+t*2+k,0));
    }}else{for(int tick=0;tick<1920;tick+=120){int note=tick%480==0?36:42;require(sy1_web_event(tick,144,note,104));require(sy1_web_event(tick+60,128,note,0));}}
    require(sy1_web_commit_track());
+   if(automation){
+    // Dense linear and stepped lanes spanning the loop, including a final
+    // endpoint. Keep the same voices, score and mixer changes as the control.
+    for(int tick=0;tick<=1920;tick+=30){
+     const int p=tick/30;
+     require(sy1_web_automation_point(t,0,tick,.18+.18*((p+t*3)%9)/8.,p%5==0));
+     require(sy1_web_automation_point(t,1,tick,-.8+1.6*((p+t*5)%17)/16.,p%7==0));
+    }
+   }
   }
   require(sy1_web_ready(0,-9));require(sy1_web_transport(0,bpm,1,1,0,beats));
   double budget=block*1e6/rate,wallPeak=0,cpuPeak=0,peak=0;uint64_t hash=14695981039346656037ull;unsigned wallMiss=0,cpuMiss=0,clipped=0,blocks=0,cpuCount=0;std::vector<double> times,cpuTimes;times.reserve(length/block+1);cpuTimes.reserve(length/block+1);

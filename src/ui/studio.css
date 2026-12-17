@@ -3350,3 +3350,33 @@ html:not(.is-plugin) #sy1-studio .st-pr-note{font-size:11px;}
 /* Native button activation on touch screens, without a double-tap delay. */
 #sy1-studio button:not(.st-track-focus),#sy1-panel[data-studio-instrument] button{touch-action:manipulation;}
 #sy1-studio .st-tool[aria-busy="true"]{opacity:.72;}
+
+/* Professional MIDI editor: primary scope, time tools and lane visible;
+   secondary clipboard/groove/numeric controls remain in Edit tools. */
+#sy1-studio .st-pr-navigation{min-width:0;flex-wrap:wrap;}
+#sy1-studio .st-pr-toolbar{justify-content:flex-start;gap:4px 8px;}
+.st-pr .st-pr-toolbar .st-pr-tb-group{flex-wrap:wrap;min-width:0;max-width:100%;}
+.st-pr .st-pr-navigation .st-pr-select{max-width:185px;}
+.st-pr .st-pr-automation-bar{height:104px;flex:0 0 104px;}
+@media(pointer:coarse){.st-pr .st-pr-navigation select,.st-pr .st-pr-navigation button{min-height:40px;}}
+
+/* Arrangement automation: same sticky header and horizontal coordinate domain
+   as the MIDI lane, not another region or a duplicate automation store. */
+.st-arr-auto-row{display:flex;align-items:stretch;flex:0 0 auto;border-bottom:1px solid var(--st-border);}
+.st-arr-auto-row>.st-track-ctl{justify-content:center;gap:4px;font-size:.7rem;}
+.st-arr-auto-label strong{color:var(--trk-color,var(--st-accent));}
+.st-arr-auto-label span{color:var(--st-ink-dim);}
+.st-arr-auto-timeline{flex:1 0 0;position:relative;min-width:0;overflow:hidden;}
+.st-arr-auto-timeline>.st-arr-auto-dock{max-width:none;box-sizing:border-box;}
+.st-arr-auto-dock .st-auto-dock-head{min-height:30px;flex-wrap:wrap;}
+.st-arr-auto-choice{flex:0 0 auto;white-space:nowrap;}
+@media(pointer:coarse){.st-arr-auto-choice select{min-height:36px;}}
+
+/* Visible explicit MIDI tools */
+.st-pr-tool-grp{display:inline-flex;align-items:center;gap:3px;flex:none;}
+.st-pr-tool-grp .st-pr-btn{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;}
+.st-pr[data-pr-tool="pointer"] .st-pr-grid:not(.is-marquee-active){cursor:default;}
+.st-pr[data-pr-tool="pencil"] .st-pr-grid{cursor:crosshair;}
+.st-pr[data-pr-tool="velocity"] .st-pr-grid{cursor:default;}
+.st-pr-tool-grp .st-pr-btn[aria-pressed="true"]{outline:1px solid currentColor;outline-offset:-2px;}
+@media(pointer:coarse){.st-pr-tool-grp .st-pr-btn{min-height:44px;}}

@@ -24,6 +24,8 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     this.lastMixerFrame=-1;this.lastMixerId=-1;
     this.renderFrames = options.renderFrames ?? 0;
     this.remaining = this.renderFrames;
+    this.sequenceEnabled=options.sequenceCapture===true;
+    this.sequenceOrdinal=0;this.sequenceState=0;this.sequenceImmediate=false;
     this.frames = new Float64Array(queueSize);
     this.ids = new Float64Array(queueSize).fill(-1);
     this.beats = new Float64Array(queueSize);
@@ -145,6 +147,10 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       }
       this.port.postMessage({type:'parked',id:message.id,accepted,frame:this.renderedEnd??currentFrame,
         beat:this.engine.beatAt(),cycle:this.engine.cycleAt(),playing:this.engine.playing()});
+    } else if(message?.type==='sequenceArm'){
+      const accepted=this.sequenceEnabled&&this.sequenceState===0&&this.retiredSamples===null&&typeof message.immediate==='boolean';
+      if(accepted){this.sequenceState=1;this.sequenceImmediate=message.immediate;}
+      this.port.postMessage({type:'sequenceArmed',id:message.id,accepted});
     } else if (message?.type === 'capture') {
       if(!this.engine.setCapture(message.enabled===true))return this.error('Invalid Studio capture state');
     } else if (message?.type === 'panic') {
@@ -365,6 +371,24 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
     return true;
   }
 
+  sequenceBoundary(active,offset){
+    this.sequenceState=active?2:3;
+    this.port.postMessage({type:active?'sequenceStarted':'sequenceStopped',
+      ordinal:this.sequenceOrdinal+offset,frame:currentFrame+offset});
+  }
+
+  sequenceMark(outputs,from,to){
+    if(!this.sequenceEnabled)return true;
+    const [lo,hi]=outputs[1]??[];
+    if(!lo||!hi||to>lo.length||to>hi.length||this.sequenceOrdinal+to>4294967296)return false;
+    const sign=this.sequenceState===2?-1:1;
+    for(let i=from;i<to;i++){
+      const n=this.sequenceOrdinal+i;
+      lo[i]=(n%65536+1)/65536;hi[i]=sign*(Math.floor(n/65536)+1)/65536;
+    }
+    return true;
+  }
+
   process(_inputs, outputs) {
     const out = outputs[0];
     if (!out || out.length !== 2) return true;
@@ -376,12 +400,15 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
       if(!this.renderParked(left,right)){
         this.error('Stopped Studio tail render failed');left.fill(0);right.fill(0);return false;
       }
+      if(!this.sequenceMark(outputs,0,left.length)){this.error('Invalid Studio capture sideband');return false;}
+      this.sequenceOrdinal+=left.length;
       this.renderedEnd=currentFrame+left.length;return true;
     }
     if(this.parked&&this.monitor)this.monitor.previousEnd=null;
     this.parked=false;this.parkDraining=false;
     const startTime = this.monitor?.clock();
     const length = this.renderFrames ? Math.min(left.length, this.remaining) : left.length;
+    if(this.sequenceState===1&&this.sequenceImmediate)this.sequenceBoundary(true,0);
     for (let start = 0; start < length;) {
       const frame = currentFrame + start;
       let alignedId=null;
@@ -397,6 +424,8 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
         }
         const previousCycle=command.useCurrentBeat?this.engine.cycleAt():0;
         if (!this.applyTransport(command)) { this.error('Invalid transport'); break; }
+        if(this.sequenceState===1&&command.playing&&command.confirmQueue)this.sequenceBoundary(true,start);
+        if((this.sequenceState===1||this.sequenceState===2)&&!command.playing&&command.id===0)this.sequenceBoundary(false,start);
         if (bank>=0) {
           if (!this.engine.selectPageBank(bank)) { this.error('Invalid freeze bank'); break; }
           this.pageBank=bank;this.pageEpoch=command.pageEpoch;this.lastPage=-1;this.stagedSeek=null;
@@ -439,8 +468,10 @@ class SharedStudioProcessor extends AudioWorkletProcessor {
           }
         }
       }
+      if(!this.sequenceMark(outputs,start,start+count)){this.error('Invalid Studio capture sideband');break;}
       start += count;
     }
+    this.sequenceOrdinal+=length;
     if (this.failed) { left.fill(0); right.fill(0); return false; }
     this.renderedEnd = currentFrame + length;
     this.monitor?.finish(startTime, left.length, currentFrame);

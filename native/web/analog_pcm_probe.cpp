@@ -6,7 +6,7 @@
 #include <cstdlib>
 int main(int argc,char** argv){
  if(argc!=2)return 2;auto* out=std::fopen(argv[1],"wb");if(!out)return 3;
- for(double rate:{44100.,48000.,96000.})for(const char* mode:{"ladder","lowpass","bandpass","highpass"})for(int block:{32,128,257}){
+ for(double rate:{44100.,48000.,96000.})for(const char* mode:{"ladder","lowpass","bandpass","highpass"})for(int block:{32,128,257})for(bool continuous:{false,true}){
   sy1::AnalogEngine e(rate);e.setParam("filterType",mode);e.setParam("osc1Wave","sawtooth");e.setParam("osc2Wave","square");e.setParam("osc3Wave","sine");e.setParam("osc3Level",.3);e.setParam("cutoff",500.);e.setParam("res",12.);e.snapParams();
   float l[257],r[257];
   for(int i=0;i<16384;){
@@ -17,7 +17,7 @@ int main(int argc,char** argv){
    if(i==8192){e.setParam("lfoTarget","filter");e.setParam("osc1Wave","sine");}
    if(i==10240)for(int j=1;j<=12;++j)e.noteOff(j,j*2,false);
    int n=std::min(block,2048-i%2048);std::fill_n(l,n,0.f);std::fill_n(r,n,0.f);
-   e.renderContinuous(l,r,n);
+   if(continuous)e.renderContinuous(l,r,n);else e.render(l,r,n);
    for(int j=0;j<n;++j)if(!std::isfinite(l[j])||!std::isfinite(r[j]))return 4;
    if(std::fwrite(l,sizeof(float),n,out)!=size_t(n)||std::fwrite(r,sizeof(float),n,out)!=size_t(n))return 5;
    i+=n;

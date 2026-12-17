@@ -1,4 +1,5 @@
 import { extractNoteSpans } from "./midi-io";
+import { cachedNoteSpans } from "./note-span-cache";
 import { STUDIO_TICKS_PER_BAR, type StudioMidiEvent, type StudioNoteSpan } from "./types";
 
 export const MAX_REGION_EVENTS = 100_000;
@@ -248,5 +249,9 @@ export function regionEditorLength(region: MidiRegion): number {
 
 export function regionEditorNotes(region: MidiRegion): StudioNoteSpan[] {
   const length = regionEditorLength(region);
-  return extractNoteSpans(regionPlayback({ ...region, length }), length);
+  // The same immutable region object is read on every render and pointer move.
+  // Cache its extracted notes by the visible window instead of replaying the whole
+  // region on each interaction; a region edit supplies a new event array.
+  const key = `${length}:${region.offset}:${region.loop ? 1 : 0}:${region.sourceLength}`;
+  return cachedNoteSpans(region.events, key, () => extractNoteSpans(regionPlayback({ ...region, length }), length));
 }

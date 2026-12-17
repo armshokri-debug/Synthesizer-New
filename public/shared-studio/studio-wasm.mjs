@@ -1,4 +1,4 @@
-import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,FREEZE_BANK_SLOTS,MAX_WEB_LIVE} from './studio-freeze-plan.mjs';
+import {FREEZE_PAGE_FRAMES,FREEZE_PAGE_SLOTS,FREEZE_BANK_SLOTS,MAX_WEB_LIVE,splitPreparedAutomation,DEVICE_AUTOMATION_TARGETS} from './studio-freeze-plan.mjs';
 const PAGE_BANKS = 2;
 // Experimental adapter shared by the browser worklet and the offline smoke test.
 // No JS DSP: all synthesis, mixer and timeline rendering use studio_abi.cpp.
@@ -105,6 +105,27 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
   if (project?.format!=='sy1-native-studio-playback'||project.version!==1||!Array.isArray(project.tracks)||!integer(project.tracks.length,1,100)||!integer(project.focusedTrackIndex,0,project.tracks.length-1)||!num(project.masterTrimDb,-24,0)) throw Error('Invalid prepared Studio project');
   const ids = project.tracks.map(t=>t.trackId);
   if (ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==ids.length) throw Error('Invalid track identity');
+  // Validate the whole automation payload before committing any tracks.
+  // A legacy binary must reject the new lanes rather than render static PCM.
+  let automationPoints=0;
+  const automationLimit=project.editableProject?.bars===undefined?512*4*480:project.editableProject.bars*4*480;
+  if(!integer(automationLimit,1,512*4*480))throw Error('Invalid automation project length');
+  const automationPlans=project.tracks.map(track=>{
+    const lanes=splitPreparedAutomation(track,automationLimit);
+    if((automationPoints+=lanes.count)>65536)throw Error('Automation project budget exceeded');
+    if(Object.keys(lanes.mixer).length&&typeof e.sy1_web_automation_point!=='function')throw Error('Studio WASM automation ABI unavailable');
+    if(Object.keys(lanes.device).length&&typeof e.sy1_web_device_automation_point!=='function')throw Error('Studio WASM device automation ABI unavailable');
+    return lanes;
+  });
+  const installAutomation=(index,track)=>{
+    const lanes=automationPlans[index];
+    for(const [param,points] of Object.entries(lanes.mixer))
+      for(const point of points)check(e.sy1_web_automation_point(index,+(param==='pan'),point.tick,point.value,+(point.curve==='stepped')),'automation point');
+    for(const [param,points] of Object.entries(lanes.device)){
+      const def=DEVICE_AUTOMATION_TARGETS[param],base=track.nativePatch.patch[def.key];
+      for(const point of points)check(e.sy1_web_device_automation_point(index,def.id,base,point.tick,point.value,+(point.curve==='stepped')),'device automation point');
+    }
+  };
   // Preflight the fixed memory budget before allocating a single track.
   let liveCount=0, cachedBytes=0, cacheTempo=null;
   const pageChannels = new Array(ids.length);
@@ -132,17 +153,19 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
       if(f.paged){
         if(f.backing!==undefined){
           check(e.sy1_web_paged_alias(f.backing,t.volume,t.pan,+t.mute,+t.solo),'shared freeze track');
+          installAutomation(index,t);
           continue;
         }
         check(e.sy1_web_paged_begin(f.frames,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'paged allocation');
         check(e.sy1_web_frozen_commit(),'paged track commit');
         pageChannels[index]=getPageChannels(e,memory,index);
+        installAutomation(index,t);
         continue;
       }
       check(e.sy1_web_frozen_begin(f.left.length,f.bpm,t.volume,t.pan,+t.mute,+t.solo),'freeze allocation');
       new Float32Array(memory,e.sy1_web_frozen_left(),f.left.length).set(f.left);
       new Float32Array(memory,e.sy1_web_frozen_right(),f.right.length).set(f.right);
-      check(e.sy1_web_frozen_commit(),'freeze PCM');continue;
+      check(e.sy1_web_frozen_commit(),'freeze PCM');installAutomation(index,t);continue;
     }
     const p=t.nativePatch;
     if (!mixValid(t)||!integer(t.midiChannel,0,16)||!p?.patch||Array.isArray(p.patch)||typeof p.patch!=='object'||!Array.isArray(t.events)||t.events.length>100000||!Array.isArray(p.tuning)||p.tuning.length!==128) throw Error('Invalid track payload');
@@ -162,6 +185,7 @@ export function createStudioWasm(module, rate, project, mark, tables, liveBudget
     for(const event of t.events) check(e.sy1_web_event(...encodeStudioEvent(event)),'timeline event');
     mark?.('beforeLiveCommit:'+index);
     check(e.sy1_web_commit_track(),'commit track');
+    installAutomation(index,t);
     mark?.('liveTrack:'+index);
   }
   mark?.('tracksComplete');
@@ -245,6 +269,7 @@ function createRenderer(e,memory,project,pageChannels) {
     prepareParameter(track,key,value) {
       if(!integer(track,0,ids.length-1)||!liveTracks[track]||!Number.isFinite(value)||
           typeof key!=='string'||!/^[A-Za-z0-9_]{1,63}$/.test(key))return false;
+      if(Object.hasOwn(project.tracks[track].automation??{},'instrument:'+key)||Object.hasOwn(project.tracks[track].automation??{},'fx:'+key))return false;
       const address=e.sy1_web_text(0);
       const bytes=new Uint8Array(memory,address,key.length+1);
       for(let i=0;i<key.length;i++)bytes[i]=key.charCodeAt(i);

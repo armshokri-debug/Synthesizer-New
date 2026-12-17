@@ -36,9 +36,10 @@ function pwaServiceWorker() {
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
   return {
     plugins: [pwaServiceWorker()],
+    ...(mode === 'candidate' ? { build: { rollupOptions: { input: { studio: path.resolve(__dirname, 'index.html'), audioLab: path.resolve(__dirname, 'audio-input-lab.html') } } } } : {}),
     // Relative asset paths so the build works on GitHub Pages (/SYNTHESIZER/) and anywhere else.
     base: './',
     resolve: {

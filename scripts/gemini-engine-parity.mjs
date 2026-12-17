@@ -103,9 +103,30 @@ try {
       assert.equal(prePlay.resumes.length,0,'Unexpected resume before the first trusted gesture');
       assert.ok(prePlay.contexts.length<=1);
       const status=()=>page.evaluate(()=>{const e=SY1_STUDIO.engine;return {observedAt:performance.now(),playing:e.isPlaying(),tick:e.getTransportSnapshot().currentTick,start:e.getSharedStartDiagnostics(),audio:e.getSharedAudioDiagnostics(),contexts:auditContexts.map(c=>({state:c.state,time:c.currentTime,rate:c.sampleRate})),faults:auditFaults,taps:auditTaps,worklets:auditWorklets.map(w=>({...w})),status:document.querySelector('#st-status')?.textContent};});
+      // A real touchscreen gesture, not a synthetic DOM click. Verify the
+      // center hit target and enabled state without requiring two consecutive
+      // animation frames on a button that can be replaced during startup.
+      const tapPlay=async()=>{
+        const point=await page.evaluate(()=>{
+          const button=[...document.querySelectorAll('#st-play-btn')].find(b=>{
+            const r=b.getBoundingClientRect();
+            return r.width>0&&r.height>0&&getComputedStyle(b).visibility==='visible';
+          });
+          if(!button||button.disabled||button.getAttribute('aria-disabled')==='true')return null;
+          const r=button.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+          const hit=document.elementFromPoint(x,y);
+          return hit&&button.contains(hit)?{x,y}:null;
+        });
+        assert.ok(point,'Play button is not visible, enabled and hit-testable');
+        const prior=await page.evaluate(()=>auditTaps.length);
+        await page.touchscreen.tap(point.x,point.y);
+        const receipt=await page.evaluate(()=>({count:auditTaps.length,last:auditTaps.at(-1)}));
+        assert.equal(receipt.count,prior+1,'Physical tap did not reach Play exactly once');
+        assert.equal(receipt.last?.trusted,true,'Play tap was not trusted');
+      };
       const samples=[];
       for(let i=0;i<(label==='immediate'?3:1);i++){
-        try{await page.locator('#st-play-btn:visible').first().tap({timeout:5000});}
+        try{await tapPlay();}
         catch(error){
           // Do not retry or relax the trusted touch gate. Distinguish a
           // browser/geometry stall from missing audio after a delivered tap.
@@ -152,6 +173,26 @@ try {
         const restart=await status();
         assert.deepEqual(restart.faults,[]);
         console.log('GEMINI_OVERLAPPING_RESTART',JSON.stringify({browser:process.env.BROWSER,url:url.href,start:restart.start}));
+        // A project transition invalidates queued transport intent before its
+        // asynchronous storage read completes. Do not start the old project.
+        for (const action of ['play','record']) {
+          await page.evaluate(async action=>{
+            const engine=SY1_STUDIO.engine;
+            const stopping=engine.stop();
+            const pending=action==='play'?engine.togglePlayback():engine.toggleRecording({midiOnly:true});
+            engine.projectSession.invalidate();
+            await Promise.all([stopping,pending]);
+          },action);
+          await page.waitForFunction(()=>{
+            const engine=SY1_STUDIO.engine;
+            return !engine.isPlaying()&&!engine.isRecording()&&!engine.getTransportPending();
+          },null,{timeout:12000});
+          assert.deepEqual((await status()).faults,[]);
+          // Reestablish a real running graph for the next overlap.
+          await tapPlay();
+          await page.waitForFunction(()=>SY1_STUDIO.engine.isPlaying()&&SY1_STUDIO.engine.getSharedStartDiagnostics()?.firstPcmMs!=null,null,{timeout:12000});
+        }
+        console.log('PASS superseded queued Play and Record cannot restart an older project generation');
       }
       const wasmRequests=await page.evaluate(()=>performance.getEntriesByType('resource')
         .filter(entry=>new URL(entry.name).pathname.endsWith('/shared-studio/studio.wasm'))
