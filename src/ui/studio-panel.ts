@@ -58,6 +58,7 @@ import {
   updateStudioInstrumentKnobDOM,
   updateStudioVectorPadDOM
 } from "./studio-instrument";
+import { bindStudioToolbarMenus, captureStudioToolbarMenu, restoreStudioToolbarMenu } from "./studio-toolbar-menu";
 import { bindPianoRollEvents, renderPianoRollHtml, syncPianoRollScroll, isPianoRollNoteGestureActive } from "./studio-piano-roll";
 import { captureAutomationFocus, restoreAutomationFocus, isStudioAutomationGestureActive, ensureStudioAutomationDock, renderStudioAutomationHtml } from "./automation/studio-automation-dock";
 
@@ -112,7 +113,9 @@ function renderProjectInstrumentHost(container:HTMLElement):void{
   host.dataset.studioInstrument="true";container.hidden=true;container.replaceChildren();host.hidden=false;
   document.documentElement.classList.add("is-studio","is-studio-instrument");
   applySkin(getStudioMachineDef(studioEngine.getFocusedTrack().machineId).skin);
+  const toolbarMenu = captureStudioToolbarMenu(host);
   host.innerHTML=renderProjectInstrumentHtml();
+  restoreStudioToolbarMenu(host, toolbarMenu);
   if(library)host.querySelector(".synth-panel")?.appendChild(library);
   if(webCityUI()){
     cachedPlayheadEls=Array.from(host.querySelectorAll<HTMLElement>("[data-st-playhead]"));
@@ -788,6 +791,14 @@ export function renderStudioHtml(): string {
   const arrangementAutomationDefs=studioEngine.getAutomationParamDefs(focused.id);
   if(arrAutomation!=="off"&&!arrangementAutomationDefs.some(def=>def.id===arrAutomation))arrAutomation="off";
   if(arrAutomation!=="off")ensureStudioAutomationDock();
+  const arrGridControls = `<label class="st-arr-snap-field st-arr-auto-choice"><span>Automation</span><select class="st-select" id="st-arr-automation" aria-label="Arrangement automation lane">
+                  ${[["off","Hidden"],...arrangementAutomationDefs.map(def=>[def.id,def.label])].map(([value,label])=>`<option value="${escapeHtml(value)}"${arrAutomation===value?" selected":""}>${escapeHtml(label)}</option>`).join("")}
+                </select></label>
+                ${mowjWeb ? `<label class="mw-snap-field"><span>Snap</span><select id="mw-arr-snap" class="st-select" aria-label="Arrangement snap grid">${STUDIO_REGION_SNAP_OPTIONS.map(opt=>`<option value="${opt.ticks}"${studioEngine.regions.grid===opt.ticks?" selected":""}>${escapeHtml(opt.label)}</option>`).join("")}</select></label>` : ""}`;
+  const arrZoomControls = `<button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-out" aria-label="Zoom out timeline">−</button>
+                <input type="range" class="st-range st-arr-zoom-range" id="st-arr-zoom" min="1" max="4" step="0.25" value="${arrZoom.toFixed(2)}" aria-label="Arrangement horizontal zoom" />
+                <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-in" aria-label="Zoom in timeline">+</button>
+                <button type="button" class="st-btn st-tiny-btn${arrZoom === 1 ? " is-active" : ""}" data-st-action="arr-zoom-fit">Fit</button>`;
   const trackRows = tracks
     .map((t, idx) => {
       const color = trackColor(idx);
@@ -1149,14 +1160,16 @@ export function renderStudioHtml(): string {
                 }
               </div>
               <div class="st-arr-tb-right">
-                <label class="st-arr-snap-field st-arr-auto-choice"><span>Automation</span><select class="st-select" id="st-arr-automation" aria-label="Arrangement automation lane">
-                  ${[["off","Hidden"],...arrangementAutomationDefs.map(def=>[def.id,def.label])].map(([value,label])=>`<option value="${escapeHtml(value)}"${arrAutomation===value?" selected":""}>${escapeHtml(label)}</option>`).join("")}
-                </select></label>
-                ${mowjWeb ? `<label class="mw-snap-field"><span>Snap</span><select id="mw-arr-snap" class="st-select" aria-label="Arrangement snap grid">${STUDIO_REGION_SNAP_OPTIONS.map(opt=>`<option value="${opt.ticks}"${studioEngine.regions.grid===opt.ticks?" selected":""}>${escapeHtml(opt.label)}</option>`).join("")}</select></label>` : ""}
-                <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-out" aria-label="Zoom out timeline">−</button>
-                <input type="range" class="st-range st-arr-zoom-range" id="st-arr-zoom" min="1" max="4" step="0.25" value="${arrZoom.toFixed(2)}" aria-label="Arrangement horizontal zoom" />
-                <button type="button" class="st-btn st-tiny-btn" data-st-action="arr-zoom-in" aria-label="Zoom in timeline">+</button>
-                <button type="button" class="st-btn st-tiny-btn${arrZoom === 1 ? " is-active" : ""}" data-st-action="arr-zoom-fit">Fit</button>
+                ${mowjWeb ? `<details class="st-toolbar-menu" data-st-toolbar-menu="arr-grid">
+                  <summary id="st-arr-grid-menu">Grid</summary>
+                  <div class="st-toolbar-menu-panel" popover="manual" aria-labelledby="st-arr-grid-menu">${arrGridControls}</div>
+                </details>
+                <details class="st-toolbar-menu" data-st-toolbar-menu="arr-zoom">
+                  <summary id="st-arr-zoom-menu">Zoom</summary>
+                  <div class="st-toolbar-menu-panel" popover="manual" aria-labelledby="st-arr-zoom-menu">
+                    <div class="st-toolbar-menu-row">${arrZoomControls}</div>
+                  </div>
+                </details>` : arrGridControls + arrZoomControls}
               </div>
             </div>
 
@@ -1187,9 +1200,8 @@ export function renderStudioHtml(): string {
           </div>
 
           <section class="st-dock" id="st-dock" aria-label="Studio Bottom Editor">
-            ${mowjWeb ? dockTabsHtml : ""}
             <div class="st-dock-head">
-              ${mowjWeb ? "" : dockTabsHtml}
+              ${dockTabsHtml}
               <div class="st-dock-focused">
                 <span class="st-dock-track-name">${escapeHtml(focusedMachine.name)}</span>
                 <select class="st-select st-dock-preset-sel" data-st-select="preset" data-track-id="${escapeHtml(focused.id)}" aria-label="${escapeHtml(focusedMachine.name)} preset">
@@ -1402,7 +1414,10 @@ export function renderStudioPanel(): void {
   if (orientalTrackId && !studioOrientalTrack()) closeStudioOriental();
   if (arpTrackKey && !studioArpTrack()) arpTrackKey = null;
   const previousOrientalScroll = container.querySelector<HTMLElement>(".oriental-pop")?.scrollTop ?? 0;
+  const toolbarMenu = captureStudioToolbarMenu(container);
+  const restoreMenuControl = activeEl?.closest("[data-st-toolbar-menu]") && activeEl.id;
   restoreStandaloneInstrumentHost();container.innerHTML=renderStudioHtml();
+  restoreStudioToolbarMenu(container, toolbarMenu);
   const orientalPop = container.querySelector<HTMLElement>(".oriental-pop");
   if (orientalPop) orientalPop.scrollTop = previousOrientalScroll;
   document.documentElement.classList.remove("is-studio-instrument");
@@ -1442,6 +1457,8 @@ export function renderStudioPanel(): void {
   } else if (restoreAutoFocus) {
     restoreAutomationFocus(restoreAutoFocus, container);
   }
+
+  if (restoreMenuControl) container.querySelector<HTMLElement>("#" + CSS.escape(restoreMenuControl))?.focus({preventScroll:true});
 
   if (exportMenuOpen) {
     clampExportMenuToViewport(container);
@@ -1501,6 +1518,7 @@ export function initStudioPanel(opts: { onClose: () => void; instrumentHeader?:(
 
   const container = document.getElementById("sy1-studio");
   if (!container) return;
+  bindStudioToolbarMenus();
   const eventRoot=container.parentElement!;
   // The chooser must survive every Studio render. Safari requires the picker
   // to be opened in the actual user gesture, before any async save.
